@@ -1,0 +1,46 @@
+export type Provider = 'claude' | 'codex' | 'agy';
+export type AgentStatus = 'run' | 'done' | 'err' | 'stuck';
+export interface Tokens { input: number; output: number; cache: number }
+export interface DiffStat { files: number; added: number; removed: number }
+export interface Agent {
+  id: string;                 // `${provider}:${nativeId}`
+  provider: Provider; model: string | null; task: string; now: string;
+  status: AgentStatus; longToolCall: boolean;
+  tokens: Tokens | null; steps: number;
+  startedAt: number; lastEventAt: number; endedAt: number | null;
+  sessionId: string | null;   // parent Session.id, null = unmatched
+  link: 'exact' | 'heuristic' | 'none';
+  cwd: string | null; diff: DiffStat;
+}
+export interface Session {
+  id: string;                 // `${provider}:${nativeId}`
+  provider: Provider; model: string | null;
+  project: string; workspace: string; cwd: string;
+  startedAt: number; active: boolean; endedAt: number | null;
+  contextPct: number | null; tokens: Tokens | null; agentIds: string[];
+}
+export interface LimitWindow { usedPct: number; resetsAt: number | null }
+export interface Limits {
+  claude: { fiveHour: LimitWindow | null; weekly: LimitWindow | null; updatedAt: number | null };
+  codex:  { fiveHour: LimitWindow | null; weekly: LimitWindow | null; updatedAt: number | null };
+  agy:    { geminiFiveHour: LimitWindow | null; geminiWeekly: LimitWindow | null;
+            argonWeekly: LimitWindow | null; updatedAt: number | null; error: string | null };
+}
+export interface ConvLine { seq: number; kind: 'sys'|'user'|'ai'|'tool'|'out'; text: string; ts: number }
+export interface FileDiff { path: string; added: number; removed: number; unified: string }
+export interface DailyTokens { day: string; claude: number; codex: number; agy: number } // day = 'YYYY-MM-DD' local
+export interface ServerSettings { stuckMinutes: number; limitPct: number; agyIntervalMin: number; agyOnlyWhenRunning: boolean }
+export type EventKind = 'done' | 'err' | 'stuck' | 'limit';
+export type ServerMsg =
+  | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings }
+  | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
+  | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
+  | { type: 'event'; kind: EventKind; msg: string; agentId: string | null }
+  | { type: 'conv'; targetId: string; lines: ConvLine[]; older: boolean; hasMore: boolean }
+  | { type: 'diff'; targetId: string; files: FileDiff[] }
+  | { type: 'daily'; daily: DailyTokens[] } | { type: 'settings'; settings: ServerSettings };
+export type ClientMsg =
+  | { type: 'subscribe'; targetId: string } | { type: 'unsubscribe'; targetId: string }
+  | { type: 'older'; targetId: string; beforeSeq: number }
+  | { type: 'settings'; settings: ServerSettings } | { type: 'refreshAgy' };
+export const DEFAULT_SETTINGS: ServerSettings = { stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true };
