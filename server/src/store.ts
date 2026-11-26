@@ -1,0 +1,150 @@
+import { EventEmitter } from 'node:events';
+import { DEFAULT_SETTINGS } from '../../shared/types';
+import type {
+  Agent, AgentStatus, Limits, LimitWindow, ServerMsg, ServerSettings, Session,
+} from '../../shared/types';
+
+type AgentInput = Omit<Agent, 'status' | 'longToolCall'> & {
+  finished: 'done' | 'err' | null;
+  openToolCall: boolean;
+};
+type AgentRecord = { agent: Agent; openToolCall: boolean };
+type SessionRecord = { session: Session; mtime?: number };
+type EventMessage = Extract<ServerMsg, { type: 'event' }>;
+
+const minuteMs = 60_000;
+const sessionIdleMs = 10 * minuteMs;
+const statusText = { done: 'bitti', err: 'hata verdi', stuck: 'takıldı' };
+
+function sessionAt(session: Session, mtime: number, now: number): Session {
+  const active = now - mtime < sessionIdleMs;
+  const endedAt = active ? null : mtime;
+  if (session.active === active && session.endedAt === endedAt) return session;
+  return { ...session, active, endedAt };
+}
+
+function limitWindows(limits: Limits): [string, LimitWindow | null][] {
+  return [
+    ['Claude · 5 saatlik', limits.claude.fiveHour],
+    ['Claude · haftalık', limits.claude.weekly],
+    ['Codex · 5 saatlik', limits.codex.fiveHour],
+    ['Codex · haftalık', limits.codex.weekly],
+    ['agy · Gemini 5 saatlik', limits.agy.geminiFiveHour],
+    ['agy · Gemini haftalık', limits.agy.geminiWeekly],
+    ['agy · Argon haftalık', limits.agy.argonWeekly],
+  ];
+}
+
+export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
+  private readonly sessions = new Map<string, SessionRecord>();
+  private readonly agents = new Map<string, AgentRecord>();
+  private readonly aboveLimit = new Set<string>();
+  private limits: Limits = {
+    claude: { fiveHour: null, weekly: null, updatedAt: null },
+    codex: { fiveHour: null, weekly: null, updatedAt: null },
+    agy: { geminiFiveHour: null, geminiWeekly: null, argonWeekly: null, updatedAt: null, error: null },
+  };
+  private settings = { ...DEFAULT_SETTINGS };
+  private lastTickAt: number | undefined;
+
+  /** Codex and agy readers can supply transcript mtime for automatic expiry. */
+  upsertSession(session: Session, mtime?: number, now?: number): void {
+    if (session.provider === 'claude') {
+      mtime = undefined;
+    } else {
+      mtime ??= this.sessions.get(session.id)?.mtime;
+    }
+    if (mtime !== undefined) {
+      session = sessionAt(session, mtime, now ?? this.lastTickAt ?? mtime);
+    }
+    this.sessions.set(session.id, { session, mtime });
+    this.emit('msg', { type: 'session', session });
+  }
+
+  removeSession(id: string): void {
+    if (this.sessions.delete(id)) this.emit('msg', { type: 'sessionRemoved', id });
+  }
+
+  upsertAgent(input: AgentInput, now = this.lastTickAt ?? input.lastEventAt): void {
+    const { finished, openToolCall, ...fields } = input;
+    const status = finished ?? this.runningStatus(input.lastEventAt, now);
+    const agent = { ...fields, status, longToolCall: status === 'stuck' && openToolCall };
+    this.publishAgent(agent, openToolCall);
+  }
+
+  setLimits(patch: Partial<Limits>): void {
+    this.limits = { ...this.limits, ...patch };
+    const events = this.updateLimitWindows(true);
+    this.emit('msg', { type: 'limits', limits: this.limits });
+    for (const event of events) this.emit('msg', event);
+  }
+
+  tick(now: number): void {
+    this.lastTickAt = now;
+    for (const { agent, openToolCall } of this.agents.values()) {
+      if (agent.status === 'done' || agent.status === 'err') continue;
+      const status = this.runningStatus(agent.lastEventAt, now);
+      if (status !== agent.status) {
+        this.publishAgent({ ...agent, status, longToolCall: status === 'stuck' && openToolCall }, openToolCall);
+      }
+    }
+
+    for (const record of this.sessions.values()) {
+      if (record.mtime === undefined) continue;
+      const session = sessionAt(record.session, record.mtime, now);
+      if (session !== record.session) {
+        record.session = session;
+        this.emit('msg', { type: 'session', session });
+      }
+    }
+  }
+
+  snapshot(): Extract<ServerMsg, { type: 'snapshot' }> {
+    return {
+      type: 'snapshot',
+      sessions: Array.from(this.sessions.values(), ({ session }) => session),
+      agents: Array.from(this.agents.values(), ({ agent }) => agent),
+      limits: this.limits,
+      daily: [],
+      settings: this.settings,
+    };
+  }
+
+  applySettings(settings: ServerSettings): void {
+    const thresholdChanged = settings.limitPct !== this.settings.limitPct;
+    this.settings = { ...settings };
+    if (thresholdChanged) this.updateLimitWindows(false);
+    this.emit('msg', { type: 'settings', settings: this.settings });
+  }
+
+  private runningStatus(lastEventAt: number, now: number): 'run' | 'stuck' {
+    return now - lastEventAt >= this.settings.stuckMinutes * minuteMs ? 'stuck' : 'run';
+  }
+
+  private publishAgent(agent: Agent, openToolCall: boolean): void {
+    const previous: AgentStatus | undefined = this.agents.get(agent.id)?.agent.status;
+    this.agents.set(agent.id, { agent, openToolCall });
+    this.emit('msg', { type: 'agent', agent });
+
+    const { status, provider, task, id } = agent;
+    if ((previous === 'run' || previous === 'stuck') && status !== previous && status !== 'run') {
+      this.emit('msg', { type: 'event', kind: status, msg: `${provider} · ${task} ${statusText[status]}`, agentId: id });
+    }
+  }
+
+  private updateLimitWindows(notify: boolean): EventMessage[] {
+    const events: EventMessage[] = [];
+    for (const [label, window] of limitWindows(this.limits)) {
+      if (window === null) continue;
+      if (window.usedPct < this.settings.limitPct) {
+        this.aboveLimit.delete(label);
+      } else if (!this.aboveLimit.has(label)) {
+        this.aboveLimit.add(label);
+        if (notify) {
+          events.push({ type: 'event', kind: 'limit', msg: `${label} kullanım %${window.usedPct}`, agentId: null });
+        }
+      }
+    }
+    return events;
+  }
+}
