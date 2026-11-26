@@ -1,0 +1,8 @@
+{
+  "agentType": "coder",
+  "isBuiltIn": false,
+  "description": "lorem",
+  "toolUseId": "toolu_t0",
+  "model": "claude-sonnet-5-5",
+  "finished": true
+}

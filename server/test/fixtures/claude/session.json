@@ -1,0 +1,10 @@
+{
+  "pid": 4242,
+  "sessionId": "11111111-1111-4111-8111-111111111111",
+  "cwd": "C:\\Users\\u\\Desktop\\projects\\demo",
+  "startedAt": 1795636232789,
+  "kind": "interactive",
+  "name": "lorem",
+  "status": "shell",
+  "updatedAt": 1795658964278
+}
