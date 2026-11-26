@@ -83,11 +83,11 @@ function lowerBound(lines: ConvLine[], seq: number) {
 
 const pageSize = 500;
 // Without beforeSeq this is the latest page and replaces the client's view (reset).
-function page(socket: WebSocket, targetId: string, lines: ConvLine[], beforeSeq?: number) {
+function page(socket: WebSocket, targetId: string, lines: ConvLine[], beforeSeq?: number, requestId?: number) {
   const older = beforeSeq !== undefined;
   const end = older ? lowerBound(lines, beforeSeq) : lines.length;
   const start = Math.max(0, end - pageSize);
-  send(socket, { type: 'conv', targetId, lines: lines.slice(start, end), older, reset: !older, hasMore: start > 0 });
+  send(socket, { type: 'conv', targetId, lines: lines.slice(start, end), older, reset: !older, hasMore: start > 0, requestId });
 }
 
 export async function startServer(opts: Options) {
@@ -204,7 +204,8 @@ export async function startServer(opts: Options) {
           send(client, { type: 'diff', targetId: id, files: target?.model.diffs() ?? [] });
         } else if (msg.type === 'older' && 'beforeSeq' in msg &&
             typeof msg.beforeSeq === 'number' && Number.isSafeInteger(msg.beforeSeq)) {
-          page(client, id, target?.model.conv() ?? [], msg.beforeSeq);
+          page(client, id, target?.model.conv() ?? [], msg.beforeSeq,
+            'requestId' in msg && typeof msg.requestId === 'number' ? msg.requestId : undefined);
         }
       }
     }

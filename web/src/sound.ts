@@ -53,10 +53,11 @@ export function unlockAudio() {
   } catch { /* Leave the dashboard usable when audio is unavailable. */ }
 }
 
-export function beep(kind: EventKind, volume: number) {
+export async function beep(kind: EventKind, volume: number) {
   const context = audio;
   if (!context || volume === 0) return;
   try {
+    if (context.state === 'suspended') await context.resume();
     const start = context.currentTime;
     for (const [frequency, offset] of TONES[kind]) {
       const oscillator = context.createOscillator();

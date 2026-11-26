@@ -209,7 +209,8 @@ export function App() {
         setDialog(null);
         return;
       }
-      if (event.isComposing || event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (dialog || event.isComposing || event.defaultPrevented || event.repeat ||
+          event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
       const target = event.target;
       if (target instanceof HTMLElement &&
           (target.isContentEditable || target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'))) return;

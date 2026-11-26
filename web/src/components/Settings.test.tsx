@@ -1,0 +1,43 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, test, vi } from 'vitest';
+import { DEFAULT_SETTINGS } from '@shared/types';
+import { DEFAULT_SOUND } from '../sound';
+import { send } from '../ws';
+import { Settings } from './Settings';
+
+vi.mock('../ws', () => ({ send: vi.fn() }));
+
+const snapshot = { ...DEFAULT_SETTINGS, projectsRoot: 'C:/original' };
+const props = { connected: true, sound: DEFAULT_SOUND, onSoundChange: vi.fn(), onClose: vi.fn(), onUsage: vi.fn() };
+
+function editRoot(value: string) {
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Proje klasörü' });
+  fireEvent.change(input, { target: { value } });
+  fireEvent.blur(input);
+  return input;
+}
+
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); });
+
+test('sends the trimmed projects root and keeps its matching echo', () => {
+  vi.useFakeTimers();
+  const { rerender } = render(<Settings {...props} settings={snapshot} />);
+  const input = editRoot('  C:/next  ');
+  const echoed = { ...snapshot, projectsRoot: 'C:/next' };
+  expect(send).toHaveBeenCalledWith({ type: 'settings', settings: echoed });
+  rerender(<Settings {...props} settings={echoed} />);
+  act(() => vi.advanceTimersByTime(3000));
+  expect(input.value).toBe(echoed.projectsRoot);
+});
+
+test('restores the latest snapshot when an optimistic update receives no matching echo', () => {
+  vi.useFakeTimers();
+  const { rerender } = render(<Settings {...props} settings={snapshot} />);
+  const input = editRoot('C:/pending');
+  const latest = { ...snapshot, projectsRoot: 'C:/server' };
+  rerender(<Settings {...props} settings={latest} />);
+  act(() => vi.advanceTimersByTime(2999));
+  expect(input.value).toBe('C:/pending');
+  act(() => vi.advanceTimersByTime(1));
+  expect(input.value).toBe(latest.projectsRoot);
+});

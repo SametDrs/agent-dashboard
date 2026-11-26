@@ -24,6 +24,9 @@ type TerminalProps = {
 
 type Size = { w: number; h: number };
 const sizeKey = 'ad-term';
+const transcriptLimit = 5000;
+const olderTimeout = 10_000;
+let nextOlderRequestId = 0;
 
 function loadSize(): Size | null {
   try {
@@ -49,52 +52,63 @@ function TranscriptLine({ line }: { line: ConvLine }) {
 
 function TerminalContent({ target, connected, initialTab }: Omit<TerminalProps, 'onClose'>) {
   const [tab, setTab] = useState(initialTab);
-  const [transcript, setTranscript] = useState<{ lines: ConvLine[]; generation: number }>({ lines: [], generation: 0 });
+  const [lines, setLines] = useState<ConvLine[]>([]);
+  const heldLines = useRef(lines);
   const [files, setFiles] = useState<FileDiff[]>([]);
   const body = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const scrollTop = useRef(0);
-  const prependFrom = useRef<number | null>(null);
-  const generation = useRef(0);
-  const pendingOlder = useRef<number | null>(null);
+  const prependAnchor = useRef<HTMLElement | null>(null);
+  const pendingOlder = useRef<{ id: number; timer: ReturnType<typeof setTimeout> }>();
   const hasMore = useRef(false);
-  const oldestSeq = useRef<number>();
+  const windowEnd = useRef<'live' | 'history' | 'loading'>('live');
   const { id, tokens, duration, project } = target;
+
+  function clearOlder() {
+    clearTimeout(pendingOlder.current?.timer);
+    pendingOlder.current = undefined;
+  }
 
   useEffect(() => {
     if (!connected) return;
-    pendingOlder.current = null;
     hasMore.current = false;
     const stop = onTerminal(message => {
       if (message.targetId !== id) return;
       if (message.type === 'diff') {
         setFiles(message.files);
-      } else if (message.reset) {
-        const nextGeneration = ++generation.current;
-        hasMore.current = message.hasMore;
-        oldestSeq.current = message.lines[0]?.seq;
-        prependFrom.current = null;
-        setTranscript({ lines: message.lines, generation: nextGeneration });
+        return;
+      }
+      if (message.reset) {
+        clearOlder();
+        windowEnd.current = 'live';
+        hasMore.current = message.hasMore || message.lines.length > transcriptLimit;
+        prependAnchor.current = null;
+        heldLines.current = message.lines.slice(-transcriptLimit);
       } else if (message.older) {
-        const requestedGeneration = pendingOlder.current;
-        pendingOlder.current = null;
-        if (requestedGeneration !== generation.current) return;
+        if (!pendingOlder.current || message.requestId !== pendingOlder.current.id) return;
+        clearOlder();
         hasMore.current = message.hasMore;
         if (!message.lines.length) return;
-        oldestSeq.current = message.lines[0].seq;
-        if (body.current && !body.current.classList.contains('nopad')) {
-          prependFrom.current = body.current.scrollHeight;
-          scrollTop.current = body.current.scrollTop;
+        prependAnchor.current ??= (body.current?.firstElementChild as HTMLElement | null) ?? null;
+        const prepended = [...message.lines, ...heldLines.current];
+        if (prepended.length > transcriptLimit) windowEnd.current = 'history';
+        heldLines.current = prepended.slice(0, transcriptLimit);
+      } else if (windowEnd.current === 'live' && message.lines.length) {
+        const appended = [...heldLines.current, ...message.lines];
+        if (appended.length > transcriptLimit) {
+          clearOlder();
+          hasMore.current = true;
         }
-        setTranscript(current => ({ ...current, lines: [...message.lines, ...current.lines] }));
-      } else if (message.lines.length) {
-        // An append's hasMore refers to the server's append offset, not the client's oldest line.
-        setTranscript(current => ({ ...current, lines: [...current.lines, ...message.lines] }));
+        heldLines.current = appended.slice(-transcriptLimit);
+      } else {
+        return;
       }
+      setLines(heldLines.current);
     });
     send({ type: 'subscribe', targetId: id });
     return () => {
       stop();
+      clearOlder();
       send({ type: 'unsubscribe', targetId: id });
     };
   }, [connected, id]);
@@ -102,22 +116,21 @@ function TerminalContent({ target, connected, initialTab }: Omit<TerminalProps, 
   useLayoutEffect(() => {
     const viewport = body.current;
     if (!viewport || tab !== 'conv') return;
-    if (prependFrom.current !== null) {
-      scrollTop.current += viewport.scrollHeight - prependFrom.current;
-      prependFrom.current = null;
-    }
+    const anchor = prependAnchor.current;
+    const first = viewport.firstElementChild as HTMLElement | null;
+    if (anchor && first && viewport.contains(anchor)) scrollTop.current += anchor.offsetTop - first.offsetTop;
+    prependAnchor.current = null;
     viewport.scrollTop = follow.current ? viewport.scrollHeight : scrollTop.current;
     scrollTop.current = viewport.scrollTop;
-  }, [transcript, tab]);
+  }, [lines, tab]);
 
   function requestOlder() {
-    const first = transcript.lines[0];
-    if (!connected || !first || !hasMore.current || pendingOlder.current !== null) return;
-    if (generation.current !== transcript.generation || first.seq !== oldestSeq.current) return;
-    // Keep a stale request pending until its reply arrives. The protocol has no request ID.
-    pendingOlder.current = generation.current;
+    const first = lines[0];
+    if (!connected || !first || !hasMore.current || pendingOlder.current || first !== heldLines.current[0]) return;
+    const requestId = ++nextOlderRequestId;
+    pendingOlder.current = { id: requestId, timer: setTimeout(clearOlder, olderTimeout) };
     follow.current = false;
-    send({ type: 'older', targetId: id, beforeSeq: first.seq });
+    send({ type: 'older', targetId: id, beforeSeq: first.seq, requestId });
   }
 
   return (
@@ -135,21 +148,27 @@ function TerminalContent({ target, connected, initialTab }: Omit<TerminalProps, 
         <span>süre <b>{duration}</b></span>
         <span title={project}>dizin <b>{project}</b></span>
       </div>
-      <div className={tab === 'diff' ? 'tbody nopad' : 'tbody'} id="tbody" ref={body} tabIndex={0}
+      <div className="tbody" id="tbody" ref={body} hidden={tab !== 'conv'} tabIndex={0}
         onScroll={({ currentTarget }) => {
           if (tab !== 'conv') return;
           scrollTop.current = currentTarget.scrollTop;
           follow.current = currentTarget.scrollHeight - currentTarget.clientHeight - currentTarget.scrollTop <= 1;
           if (currentTarget.scrollTop <= 0) requestOlder();
+          else if (connected && follow.current && windowEnd.current === 'history') {
+            // Paging far back can evict the live end of the window. Reload it when scrolling to the bottom.
+            windowEnd.current = 'loading';
+            hasMore.current = false;
+            clearOlder();
+            send({ type: 'subscribe', targetId: id });
+          }
         }}
         onWheel={({ currentTarget, deltaY }) => {
           if (tab === 'conv' && deltaY < 0 && currentTarget.scrollTop <= 0) requestOlder();
         }}>
-        {tab === 'diff' ? <DiffView files={files} /> : <>
-          {transcript.lines.map(line => <TranscriptLine key={`${transcript.generation}:${line.seq}`} line={line} />)}
-          <span className="cursor" aria-hidden="true" />
-        </>}
+        {lines.map(line => <TranscriptLine key={line.seq} line={line} />)}
+        <span className="cursor" aria-hidden="true" />
       </div>
+      {tab === 'diff' && <div className="tbody nopad" tabIndex={0}><DiffView files={files} /></div>}
     </>
   );
 }

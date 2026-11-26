@@ -142,9 +142,9 @@ test('scans recent sources, links agents, streams complete UTF-8 lines and pages
   const latest = await client.next('conv');
   expect(latest.lines).toHaveLength(500);
   expect(latest).toMatchObject({ older: false, reset: true, hasMore: true });
-  client.send({ type: 'older', targetId, beforeSeq: latest.lines[0].seq });
+  client.send({ type: 'older', targetId, beforeSeq: latest.lines[0].seq, requestId: 7 });
   const older = await client.next('conv');
-  expect(older).toMatchObject({ older: true, reset: false, hasMore: true });
+  expect(older).toMatchObject({ older: true, reset: false, hasMore: true, requestId: 7 });
   expect(older.lines.map(l => l.seq)).toEqual(Array.from({ length: 500 }, (_, i) => i + 5));
   client.send({ type: 'older', targetId, beforeSeq: 5 });
   expect(await client.next('conv')).toMatchObject({ hasMore: false, lines: Array.from({ length: 5 }, (_, seq) => expect.objectContaining({ seq })) });

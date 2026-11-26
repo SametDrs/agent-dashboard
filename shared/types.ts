@@ -40,12 +40,12 @@ export type ServerMsg =
   | { type: 'event'; kind: EventKind; msg: string; agentId: string | null }
   // reset: replace the held lines (subscribe, transcript replaced, lines changed in place);
   // older: prepend a page requested with 'older'; neither: append lines after the last seq.
-  | { type: 'conv'; targetId: string; lines: ConvLine[]; older: boolean; reset: boolean; hasMore: boolean }
+  | { type: 'conv'; targetId: string; lines: ConvLine[]; older: boolean; reset: boolean; hasMore: boolean; requestId?: number }
   | { type: 'diff'; targetId: string; files: FileDiff[] }
   | { type: 'daily'; daily: DailyTokens[] } | { type: 'settings'; settings: ServerSettings };
 export type ClientMsg =
   | { type: 'subscribe'; targetId: string } | { type: 'unsubscribe'; targetId: string }
-  | { type: 'older'; targetId: string; beforeSeq: number }
+  | { type: 'older'; targetId: string; beforeSeq: number; requestId?: number }
   | { type: 'settings'; settings: ServerSettings } | { type: 'refreshAgy' };
 export const DEFAULT_SETTINGS: Omit<ServerSettings, 'projectsRoot'> = {
   stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,

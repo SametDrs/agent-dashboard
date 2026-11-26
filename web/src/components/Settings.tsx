@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS } from '@shared/types';
 import { beep, type SoundSettings } from '../sound';
 import { send } from '../ws';
 
+const settingsEchoTimeout = 3000;
 const soundEvents: [EventKind, string][] = [
   ['done', 'Ajan bitti'], ['err', 'Ajan hata verdi'], ['stuck', 'Ajan takıldı'], ['limit', 'Limit eşiği aşıldı'],
 ];
@@ -67,19 +68,25 @@ function sameSettings(a: ServerSettings, b: ServerSettings) {
 
 export function Settings({ settings, connected, sound, onSoundChange, onClose, onUsage }: SettingsProps) {
   const pending = useRef<ServerSettings[]>([]);
+  const latestSettings = useRef(settings);
+  const echoTimer = useRef<ReturnType<typeof setTimeout>>();
   const [current, setCurrent] = useState(settings);
   const serverDisabled = !settings || !connected;
   const fields = current ?? { ...DEFAULT_SETTINGS, projectsRoot: '' };
 
   useLayoutEffect(() => {
+    latestSettings.current = settings;
     if (!connected || !settings) pending.current = [];
     else {
       // Settings are broadcast back by the server in the order they are applied.
       const acknowledged = pending.current.findLastIndex(sent => sameSettings(sent, settings));
       if (acknowledged >= 0) pending.current.splice(0, acknowledged + 1);
     }
+    if (!pending.current.length) clearTimeout(echoTimer.current);
     setCurrent(pending.current.at(-1) ?? settings);
   }, [settings, connected]);
+
+  useLayoutEffect(() => () => clearTimeout(echoTimer.current), []);
 
   function update(update: Partial<ServerSettings>) {
     if (serverDisabled || !settings) return;
@@ -88,6 +95,11 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
     if (sameSettings(base, next)) return;
     pending.current.push(next);
     setCurrent(next);
+    clearTimeout(echoTimer.current);
+    echoTimer.current = setTimeout(() => {
+      pending.current = [];
+      setCurrent(latestSettings.current);
+    }, settingsEchoTimeout);
     send({ type: 'settings', settings: next });
   }
 
@@ -129,7 +141,7 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
           <div className="opt">
             <label htmlFor="projectsroot">Proje klasörü</label>
             <SettingInput id="projectsroot" label="Proje klasörü" value={fields.projectsRoot} disabled={serverDisabled}
-              onCommit={input => update({ projectsRoot: input.value })} />
+              onCommit={input => update({ projectsRoot: input.value.trim() })} />
           </div>
           <h5>Eşikler</h5>
           <div className="opt">
