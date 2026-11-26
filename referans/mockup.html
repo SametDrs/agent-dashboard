@@ -1,0 +1,645 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Dashboard — Mockup v4</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#0b0d12; --panel:#12151c; --panel2:#171b24; --line:#232836;
+    --text:#e6e8ee; --muted:#8a91a3; --dim:#5b6274;
+    --claude:#d97757; --codex:#6d8cff; --agy:#e6d3a8;
+    --warn:#f5a524; --err:#f04c5c; --run:#22c55e; --done:#38bdf8;
+    --mono:'JetBrains Mono',monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font:14px/1.45 Inter,system-ui,sans-serif;min-height:100vh}
+  @keyframes p{50%{opacity:.3}}
+  button{font:inherit}
+  .app{display:grid;grid-template-columns:280px 1fr;min-height:100vh}
+
+  /* ---------- sidebar ---------- */
+  aside.side{background:#0e1016;border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow:auto}
+  .brand{display:flex;align-items:center;justify-content:space-between;padding:16px 16px 12px}
+  .brand b{font-size:15px}
+  .live-pill{display:flex;gap:6px;align-items:center;font:11px var(--mono);color:var(--run)}
+  .live-pill i{width:7px;height:7px;border-radius:50%;background:var(--run);animation:p 1.4s infinite}
+  .sec{padding:8px 12px}
+  .sec h4{font-size:11px;font-weight:600;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;padding:6px 6px 8px;display:flex;justify-content:space-between}
+  .sess{display:grid;grid-template-columns:32px 1fr auto;gap:10px;align-items:center;padding:9px 8px;border-radius:9px;cursor:pointer;border:1px solid transparent;margin-bottom:2px}
+  .sess:hover{background:var(--panel)}
+  .sess.on{background:var(--panel2);border-color:var(--line)}
+  .sess .mascot{width:32px;height:32px;border-radius:8px}
+  .sess .mascot svg{width:24px;height:24px}
+  .sess .t{font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sess .s{font:11px var(--mono);color:var(--dim)}
+  .sess .ctx{height:3px;background:var(--line);border-radius:9px;margin-top:5px;overflow:hidden}
+  .sess .ctx div{height:100%}
+  .badge{font:11px var(--mono);background:var(--panel2);border:1px solid var(--line);color:var(--muted);padding:1px 7px;border-radius:99px}
+  .badge.hot{color:var(--run);border-color:#22c55e44;background:#22c55e12}
+  .sess.ended{opacity:.5}
+  .wsh{display:flex;align-items:center;gap:6px;font:11px var(--mono);color:var(--muted);padding:6px 6px;cursor:pointer;border-radius:6px;user-select:none}
+  .wsh:hover{color:var(--text)}
+  .wsh em{font-style:normal;margin-left:auto;color:var(--dim)}
+  .wsh .car{transition:.15s;display:inline-block;width:10px}
+  .wsg.col .car{transform:rotate(-90deg)}
+  .wsg.col .wsl{display:none}
+  .wsl{padding-left:8px;border-left:1px solid var(--line);margin:0 0 6px 10px}
+  .all .mascot{font:600 13px var(--mono);color:var(--muted)}
+  .side-foot{margin-top:auto;padding:12px;border-top:1px solid var(--line);display:grid;gap:6px}
+  .side-btn{display:flex;align-items:center;gap:10px;width:100%;background:none;border:0;color:var(--muted);padding:8px;border-radius:8px;cursor:pointer;font-size:13px;text-align:left}
+  .side-btn:hover{background:var(--panel);color:var(--text)}
+  .side-btn kbd{margin-left:auto;font:10px var(--mono);color:var(--dim)}
+  .ws{font:11px var(--mono);color:var(--dim);padding:4px 8px}
+
+  /* ---------- main ---------- */
+  main{padding:20px 24px;display:grid;gap:18px;align-content:start;min-width:0}
+  .limits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .lim{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:grid;grid-template-columns:40px 1fr;gap:12px;align-items:start}
+  .lim h3{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;display:flex;justify-content:space-between;margin-bottom:2px}
+  .lim.claude h3 b{color:var(--claude)} .lim.codex h3 b{color:var(--codex)} .lim.agy h3 b{color:var(--agy)}
+  .lim .mascot{width:40px;height:40px}
+  .lim .mascot svg{width:30px;height:30px}
+  .row{display:grid;grid-template-columns:88px 1fr 36px;gap:10px;align-items:center;margin-top:7px;font-size:12px}
+  .row span:first-child{color:var(--muted)}
+  .row span:last-child{text-align:right;font-family:var(--mono)}
+  .row small{display:block;font-size:10px;color:var(--dim);font-family:var(--mono)}
+  .bar{height:6px;background:var(--panel2);border-radius:99px;overflow:hidden}
+  .bar div{height:100%;border-radius:99px}
+  .src{font-size:10px;color:var(--dim);margin-top:8px;font-family:var(--mono)}
+
+  .sesshead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+  .sesshead h2{font-size:16px}
+  .sesshead .meta{display:flex;gap:16px;flex-wrap:wrap;font:12px var(--mono);color:var(--dim);margin-top:2px}
+  .sesshead .meta b{color:var(--text);font-weight:500}
+  .btn{background:var(--panel2);border:1px solid var(--line);color:var(--text);font:12px var(--mono);padding:7px 12px;border-radius:8px;cursor:pointer}
+  .btn:hover{border-color:#3a4256}
+
+  .toolbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+  .tabs{display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:4px;flex-wrap:wrap}
+  .tabs button{background:none;border:0;color:var(--muted);padding:6px 12px;border-radius:7px;font-size:13px;cursor:pointer}
+  .tabs button.on{background:var(--panel2);color:var(--text)}
+  .tabs em{font-style:normal;color:var(--dim);margin-left:4px}
+  .meta2{color:var(--muted);font-size:12px;font-family:var(--mono)}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;cursor:pointer;transition:.15s;position:relative;overflow:hidden}
+  .card:hover{border-color:#343b4f;transform:translateY(-1px)}
+  .card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px}
+  .card.claude::before{background:var(--claude)} .card.codex::before{background:var(--codex)} .card.agy::before{background:var(--agy)}
+  .card.stuck{border-color:#f5a52455;background:linear-gradient(180deg,#f5a52414,transparent 70%),var(--panel)}
+  .card.run{border-color:#22c55e40;background:linear-gradient(180deg,#22c55e14,transparent 70%),var(--panel)}
+  .card.done{border-color:#38bdf833;background:linear-gradient(180deg,#38bdf810,transparent 70%),var(--panel)}
+  .card.err{border-color:#f04c5c55;background:linear-gradient(180deg,#f04c5c1c,transparent 70%),var(--panel)}
+  .head{display:grid;grid-template-columns:48px 1fr auto;gap:12px;align-items:center;margin-bottom:10px}
+  .mascot{width:48px;height:48px;border-radius:10px;background:var(--panel2);display:grid;place-items:center;flex:none}
+  .mascot svg{width:36px;height:36px}
+  .card.run .mascot svg{animation:bob 1.2s steps(2) infinite}
+  .card.run.agy .mascot svg{animation:float 2.4s ease-in-out infinite}
+  .card.stuck .mascot svg{animation:none;opacity:.6}
+  @keyframes bob{50%{transform:translateY(-2px)}}
+  @keyframes float{50%{transform:translateY(-4px) rotate(-4deg)}}
+  .prov{font-size:11px;font-weight:600;font-family:var(--mono)}
+  .claude .prov{color:var(--claude)} .codex .prov{color:var(--codex)} .agy .prov{color:var(--agy)}
+  .task{font-weight:600;font-size:14px;line-height:1.3}
+  .st{font-size:12px;display:flex;align-items:center;gap:6px;color:var(--muted);align-self:start;white-space:nowrap}
+  .st i{width:8px;height:8px;border-radius:50%}
+  .st.run i{background:var(--run);animation:p 1.4s infinite} .st.done i{background:var(--done)} .st.err i{background:var(--err)}
+  .st.stuck i{background:var(--warn)}
+  .st.run{color:var(--run)} .st.done{color:var(--done)} .st.err{color:var(--err)} .st.stuck{color:var(--warn)}
+  .now{font-family:var(--mono);font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:12px}
+  .now::before{content:"› ";color:var(--dim)}
+  .stuck .now{color:var(--warn)}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;border-top:1px solid var(--line);padding-top:10px}
+  .stats div{font-size:11px;color:var(--dim)}
+  .stats b{display:block;font-family:var(--mono);font-size:13px;color:var(--text);font-weight:500}
+  .gh{grid-column:1/-1;font:12px var(--mono);color:var(--dim);margin:6px 0 -4px}
+  .gh:first-child{margin-top:0}
+  .scount{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;font:12px var(--mono);color:var(--muted)}
+  .scount span{display:flex;align-items:center;gap:5px}.scount i{width:7px;height:7px;border-radius:50%}
+  .sctx{height:4px;background:var(--line);border-radius:2px;margin-top:10px;overflow:hidden}.sctx div{height:100%}
+  .dchip{background:#ffffff0a;border:1px solid var(--line);border-radius:6px;padding:1px 7px;color:var(--muted);font:11px var(--mono);cursor:pointer}
+  .dchip:hover{color:var(--text);border-color:#3a4256}.dchip .a{color:#3fb950}.dchip .d{color:#f85149}
+  .foot{align-items:center;display:flex;justify-content:space-between;margin-top:10px;font-size:11px;color:var(--dim);font-family:var(--mono)}
+  .empty{border:1px dashed var(--line);border-radius:12px;padding:32px;text-align:center;color:var(--dim);font-size:13px;grid-column:1/-1}
+
+  /* ---------- chart ---------- */
+  .chartbox{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;position:relative}
+  .chartbox .ch{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+  .chartbox h3{font-size:14px}
+  .legend{display:flex;gap:14px;font-size:12px;color:var(--muted)}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+  .linkbtn{background:none;border:0;color:var(--muted);font:12px var(--mono);cursor:pointer;text-decoration:underline;text-underline-offset:3px}
+  #chart svg{width:100%;height:220px;display:block}
+  .tip{position:absolute;pointer-events:none;background:#0b0d12;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12px var(--mono);color:var(--text);opacity:0;transition:opacity .1s;min-width:150px;z-index:2}
+  .tip div{display:flex;justify-content:space-between;gap:14px}
+  .tip i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px}
+  table.tv{width:100%;border-collapse:collapse;font:12px var(--mono);margin-top:6px}
+  table.tv th,table.tv td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;color:var(--text)}
+  table.tv th:first-child,table.tv td:first-child{text-align:left}
+  table.tv th{color:var(--muted);font-weight:500}
+
+  /* ---------- modals ---------- */
+  .shade{position:fixed;inset:0;background:#000a;backdrop-filter:blur(3px);opacity:0;pointer-events:none;transition:.2s;display:grid;place-items:center;padding:24px 16px;z-index:10}
+  .shade.open{opacity:1;pointer-events:auto}
+  .term{width:min(960px,100%);height:min(640px,100%);resize:both;min-width:420px;min-height:280px;max-width:calc(100vw - 32px);max-height:calc(100vh - 48px);background:#07090c;border:1px solid #2a3040;border-radius:12px;box-shadow:0 30px 80px #000c;display:flex;flex-direction:column;overflow:hidden;font-family:var(--mono)}
+  .tbar{display:flex;align-items:center;gap:8px;padding:10px 14px;background:#11141b;border-bottom:1px solid #222836;font-size:12px;color:var(--muted)}
+  .dots{display:flex;gap:6px;margin-right:8px}
+  .dots i{width:12px;height:12px;border-radius:50%}
+  .dots i:nth-child(1){background:#ff5f57;cursor:pointer}.dots i:nth-child(2){background:#febc2e;cursor:pointer}.dots i:nth-child(3){background:#28c840;cursor:pointer}
+  .term.max{width:calc(100vw - 32px)!important;height:calc(100vh - 48px)!important;resize:none}
+  .term::after{content:'';position:absolute;right:3px;bottom:3px;width:10px;height:10px;border-right:2px solid #3a4256;border-bottom:2px solid #3a4256;pointer-events:none}
+  .term{position:relative}
+  .tbar .title{flex:1;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .tbar .ro{color:var(--warn)}
+  .ttabs{display:flex;gap:2px;padding:0 12px;border-bottom:1px solid #222836;background:#0b0e13}
+  .ttabs button{background:none;border:0;border-bottom:2px solid transparent;color:var(--dim);padding:8px 12px;font:12px var(--mono);cursor:pointer}
+  .ttabs button.on{color:var(--text);border-bottom-color:var(--run)}
+  .tstat{display:flex;gap:18px;padding:8px 16px;border-bottom:1px dashed #222836;font-size:12px;color:var(--dim);flex-wrap:wrap}
+  .tstat b{color:var(--text);font-weight:500}
+  .tbody{flex:1;overflow:auto;padding:14px 18px;font-size:13px;line-height:1.6;color:#c9cfdc}
+  .tbody .l{white-space:pre-wrap;word-break:break-word}
+  .c-user{color:#e6e8ee}.c-user::before{content:"❯ ";color:var(--claude)}
+  .c-ai::before{content:"● ";color:var(--codex)}
+  .c-tool{color:var(--warn)}.c-tool::before{content:"⏺ "}
+  .c-out{color:#7d8597;padding-left:18px;border-left:1px solid #222836;margin-left:6px}
+  .c-add{color:#4ade80}.c-sys{color:var(--dim)}
+  .cursor{display:inline-block;width:8px;height:15px;background:var(--run);vertical-align:-2px;animation:p 1s steps(1) infinite}
+  .diffwrap{display:grid;grid-template-columns:220px 1fr;height:100%;min-height:0}
+  .files{border-right:1px solid #222836;overflow:auto;padding:8px}
+  .files div{padding:6px 8px;border-radius:6px;font-size:12px;cursor:pointer;color:var(--muted);display:flex;justify-content:space-between;gap:6px}
+  .files div.on{background:#151922;color:var(--text)}
+  .files em{font-style:normal}.files .a{color:#4ade80}.files .d{color:#f87171}
+  .diff{overflow:auto;font-size:12.5px;line-height:1.6;padding:8px 0}
+  .diff div{white-space:pre;padding:0 14px}
+  .diff .h{color:#7aa2f7;background:#7aa2f70d}
+  .diff .a{color:#4ade80;background:#4ade800f}
+  .diff .d{color:#f87171;background:#f871710f}
+  .diff .n{color:#7d8597}
+  .tbody.nopad{padding:0}
+
+  .settings{width:min(480px,100%);background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:0 30px 80px #000c;overflow:hidden}
+  .settings .sh{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid var(--line)}
+  .settings .sh h3{font-size:15px}
+  .x{background:none;border:0;color:var(--muted);font-size:20px;cursor:pointer}
+  .settings .sb{padding:8px 18px 18px}
+  .settings h5{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin:14px 0 6px}
+  .opt{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px;gap:12px}
+  .opt small{display:block;color:var(--dim);font-size:11px}
+  .opt .r{display:flex;align-items:center;gap:8px}
+  .sw{position:relative;width:36px;height:20px;flex:none}
+  .sw input{opacity:0;width:0;height:0}
+  .sw span{position:absolute;inset:0;background:var(--line);border-radius:99px;cursor:pointer;transition:.15s}
+  .sw span::after{content:"";position:absolute;width:14px;height:14px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.15s}
+  .sw input:checked+span{background:var(--run)}
+  .sw input:checked+span::after{transform:translateX(16px)}
+  .play{background:none;border:1px solid var(--line);color:var(--muted);border-radius:6px;padding:2px 7px;cursor:pointer;font-size:11px}
+  .num{width:64px;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:4px 8px;font:12px var(--mono)}
+  input[type=range]{accent-color:var(--run);width:140px}
+  .sb.disabled .ev{opacity:.4;pointer-events:none}
+
+  /* ---------- mini mod (gerçekte Document PiP penceresi) ---------- */
+  .mini{position:fixed;right:20px;bottom:20px;width:280px;background:#0e1016;border:1px solid #2a3040;border-radius:12px;box-shadow:0 20px 50px #000c;font-family:var(--mono);font-size:12px;z-index:20;display:none}
+  body.minion .mini{display:block}
+  .mini .mt{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted)}
+  .mini .mb{padding:8px 10px;display:grid;gap:8px}
+  .mrow{display:grid;grid-template-columns:20px 54px 1fr 34px;gap:8px;align-items:center}
+  .mrow svg{width:18px;height:18px}
+  .mrow .bar{height:5px}
+  .mrow span:last-child{text-align:right}
+  .mfoot{display:flex;justify-content:space-between;border-top:1px solid var(--line);padding:8px 10px;color:var(--muted)}
+  .mfoot b{color:var(--run);font-weight:500}
+  .mfoot .w{color:var(--warn)}
+
+  /* toast for sound event */
+  .toast{position:fixed;left:50%;top:16px;transform:translate(-50%,-20px);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 14px;font:12px var(--mono);opacity:0;transition:.25s;z-index:30}
+  .toast.on{opacity:1;transform:translate(-50%,0)}
+
+  @media (max-width:1100px){.limits{grid-template-columns:1fr}}
+  @media (max-width:760px){
+    .app{grid-template-columns:1fr}
+    aside.side{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}
+    main{padding:16px}
+    .stats{grid-template-columns:repeat(2,1fr)}
+    .diffwrap{grid-template-columns:1fr}.files{border-right:0;border-bottom:1px solid #222836;max-height:120px}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><b>Agent Dashboard</b><span class="live-pill"><i></i><span id="lat">120</span>ms</span></div>
+    <div class="sec">
+      <div class="sess all on" data-s="all" onclick="pick('all')">
+        <div class="mascot">∑</div>
+        <div><div class="t">Tüm oturumlar</div><div class="s" id="allsub"></div></div>
+        <span class="badge hot" id="allhot"></span>
+      </div>
+    </div>
+    <div class="sec" id="active"><h4>Aktif oturumlar <span id="actn"></span></h4></div>
+    <div class="sec" id="ended"><h4>Bugün kapanan <span id="endn"></span></h4></div>
+    <div class="side-foot">
+      <button class="side-btn" onclick="document.body.classList.toggle('minion')">▣ Mini mod <kbd>M</kbd></button>
+      <button class="side-btn" onclick="openS()">⚙ Ayarlar <kbd>,</kbd></button>
+      <div class="ws">ws://localhost:4317 · bağlı</div>
+    </div>
+  </aside>
+
+  <main>
+    <section class="limits">
+      <div class="lim claude">
+        <div class="mascot" data-m="claude"></div>
+        <div>
+          <h3><b>Claude</b><span>Max</span></h3>
+          <div class="row"><span>5 saat<small>2s 05dk</small></span><div class="bar"><div style="width:48%;background:var(--claude)"></div></div><span>48%</span></div>
+          <div class="row"><span>Haftalık<small>4g 11s</small></span><div class="bar"><div style="width:26%;background:var(--claude)"></div></div><span>26%</span></div>
+          <div class="src">kaynak: doğrulanacak</div>
+        </div>
+      </div>
+      <div class="lim codex">
+        <div class="mascot" data-m="codex"></div>
+        <div>
+          <h3><b>Codex</b><span>GPT</span></h3>
+          <div class="row"><span>5 saat<small>2s 41dk</small></span><div class="bar"><div style="width:22%;background:var(--codex)"></div></div><span>22%</span></div>
+          <div class="row"><span>Haftalık<small>5g 18s</small></span><div class="bar"><div style="width:14%;background:var(--codex)"></div></div><span>14%</span></div>
+          <div class="src">kaynak: ~/.codex/sessions · anlık</div>
+        </div>
+      </div>
+      <div class="lim agy">
+        <div class="mascot" data-m="agy"></div>
+        <div>
+          <h3><b>agy</b><span>Antigravity</span></h3>
+          <div class="row"><span>Gemini 5s<small>1s 12dk</small></span><div class="bar"><div style="width:82%;background:var(--warn)"></div></div><span>82%</span></div>
+          <div class="row"><span>Gemini hafta<small>3g 4s</small></span><div class="bar"><div style="width:31%;background:var(--agy)"></div></div><span>31%</span></div>
+          <div class="row"><span>Argon hafta<small>3g 4s</small></span><div class="bar"><div style="width:8%;background:var(--agy)"></div></div><span>8%</span></div>
+          <div class="src">kaynak: agy /usage · 3 dk önce ⟳</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="sesshead" id="sesshead"></section>
+
+    <div class="toolbar" id="toolbar">
+      <div class="tabs" id="tabs"></div>
+      <div class="meta2">bugün: <span id="today">412.0</span>k token</div>
+    </div>
+
+    <section class="grid" id="grid"></section>
+
+  </main>
+</div>
+
+<!-- terminal -->
+<div class="shade" id="tshade" onclick="if(event.target===this)closeT()">
+  <div class="term" id="term">
+    <div class="tbar">
+      <div class="dots"><i onclick="closeT()" title="Kapat"></i><i onclick="termReset()" title="Varsayılan boyut"></i><i onclick="termMax()" title="Tam ekran"></i></div>
+      <div class="title" id="ttitle"></div>
+      <span class="ro">salt okunur</span>
+    </div>
+    <div class="ttabs"><button class="on" id="tt1" onclick="ttab(1)">Konuşma</button><button id="tt2" onclick="ttab(2)">Değişiklikler (2)</button></div>
+    <div class="tstat" id="tstat"></div>
+    <div class="tbody" id="tbody"></div>
+  </div>
+</div>
+
+<!-- ayarlar -->
+<div class="shade" id="sshade" onclick="if(event.target===this)closeS()">
+  <div class="settings">
+    <div class="sh"><h3>Ayarlar</h3><button class="x" onclick="closeS()">×</button></div>
+    <div class="sb" id="sb">
+      <h5>Ses</h5>
+      <div class="opt"><div>Sesli uyarılar<small>Olaylarda kısa ses çal</small></div><label class="sw"><input type="checkbox" id="snd" checked onchange="saveS()"><span></span></label></div>
+      <div class="opt ev"><div>Ses düzeyi</div><input type="range" id="vol" min="0" max="100" value="50" onchange="saveS()"></div>
+      <div class="opt ev"><div>Ajan bitti</div><div class="r"><button class="play" onclick="beep('done')">▶</button><label class="sw"><input type="checkbox" data-ev="done" checked onchange="saveS()"><span></span></label></div></div>
+      <div class="opt ev"><div>Ajan hata verdi</div><div class="r"><button class="play" onclick="beep('err')">▶</button><label class="sw"><input type="checkbox" data-ev="err" checked onchange="saveS()"><span></span></label></div></div>
+      <div class="opt ev"><div>Ajan takıldı</div><div class="r"><button class="play" onclick="beep('stuck')">▶</button><label class="sw"><input type="checkbox" data-ev="stuck" checked onchange="saveS()"><span></span></label></div></div>
+      <div class="opt ev"><div>Limit eşiği aşıldı</div><div class="r"><button class="play" onclick="beep('limit')">▶</button><label class="sw"><input type="checkbox" data-ev="limit" checked onchange="saveS()"><span></span></label></div></div>
+      <h5>Veri</h5>
+      <div class="opt" style="cursor:pointer" onclick="closeS();openU()"><div>Token kullanımı<small>Son 7 gün, sağlayıcı bazında</small></div><div class="r" style="color:var(--muted)">›</div></div>
+      <h5>Eşikler</h5>
+      <div class="opt"><div>Takılma süresi<small>Bu kadar dakika yeni satır gelmezse işaretle</small></div><div class="r"><input class="num" type="number" id="stuckmin" value="5" min="1" onchange="saveS()"> dk</div></div>
+      <div class="opt"><div>Limit uyarısı<small>Herhangi bir pencere bu yüzdeyi geçince</small></div><div class="r"><input class="num" type="number" id="limpct" value="80" min="10" max="100" onchange="saveS()"> %</div></div>
+      <h5>agy kota sorgusu</h5>
+      <div class="opt"><div>Sorgu aralığı<small>Her /usage çağrısı az miktarda kota harcar</small></div><div class="r"><input class="num" type="number" id="agyint" value="2" min="1" onchange="saveS()"> dk</div></div>
+      <div class="opt"><div>Yalnızca ajan çalışırken sorgula</div><label class="sw"><input type="checkbox" id="agyrun" checked onchange="saveS()"><span></span></label></div>
+    </div>
+  </div>
+</div>
+
+<!-- token kullanımı -->
+<div class="shade" id="ushade" onclick="if(event.target===this)closeU()">
+  <div class="settings" style="width:min(820px,100%)">
+    <div class="sh"><h3><button class="x" style="font-size:15px;margin-right:6px" onclick="closeU();openS()">‹</button>Token kullanımı</h3><button class="x" onclick="closeU()">×</button></div>
+    <section class="chartbox" style="border:0;border-radius:0">
+      <div class="ch">
+        <h3 style="color:var(--muted);font-weight:500">Son 7 gün</h3>
+        <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+          <div class="legend"><span><i style="background:var(--claude)"></i>Claude</span><span><i style="background:var(--codex)"></i>Codex</span><span><i style="background:var(--agy)"></i>agy</span></div>
+          <button class="linkbtn" id="tvbtn" onclick="toggleTable()">tablo</button>
+        </div>
+      </div>
+      <div id="chart"></div>
+      <div class="tip" id="tip"></div>
+    </section>
+  </div>
+</div>
+
+<!-- mini mod -->
+<div class="mini">
+  <div class="mt"><span>● agent-dashboard</span><button class="x" style="font-size:16px" onclick="document.body.classList.remove('minion')">×</button></div>
+  <div class="mb">
+    <div class="mrow"><span data-m2="claude"></span><span>Claude</span><div class="bar"><div style="width:48%;background:var(--claude)"></div></div><span>48%</span></div>
+    <div class="mrow"><span data-m2="codex"></span><span>Codex</span><div class="bar"><div style="width:22%;background:var(--codex)"></div></div><span>22%</span></div>
+    <div class="mrow"><span data-m2="agy"></span><span>agy</span><div class="bar"><div style="width:82%;background:var(--warn)"></div></div><span>82%</span></div>
+  </div>
+  <div class="mfoot"><span><b>●</b> 4 çalışıyor</span><span class="w">1 takıldı</span><span>1 hata</span></div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* ============ maskotlar (ayaksız, Clawd duruşu) ============ */
+const M = {
+  claude:{c:{X:'#d97757',E:'#1a1a1a'},g:[
+    '............',
+    '..XXXXXXXX..',
+    '..XXXXXXXX..',
+    '..XEXXXXEX..',
+    'XXXEXXXXEXXX',
+    'XXXXXXXXXXXX',
+    '..XXXXXXXX..',
+    '..XXXXXXXX..',
+    '..X.X..X.X..',
+    '..X.X..X.X..',
+    '............']},
+  codex:{c:{X:'#6d8cff',L:'#a5b8ff',D:'#0d1533',W:'#dbe3ff'},g:[
+    '.....LL.....',
+    '.....XX.....',
+    '..XXXXXXXX..',
+    '..XDDDDDDX..',
+    '..XDWDDWDX..',
+    'XXXDDDDDDXXX',
+    'XXXDDWWDDXXX',
+    '..XDDDDDDX..',
+    '..XXXXXXXX..',
+    '..XXXXXXXX..',
+    '............']},
+  agy:{c:{W:'#fff7e6',G:'#b8a47c',B:'#3b3020',L:'#fff1c9',X:'#e6d3a8'},g:[
+    '............',
+    '...WWWWWW...',
+    '..WWWWWWWW..',
+    '..WBBBBBBW..',
+    '..WBLBBBBW..',
+    'GGWBBBBBBWGG',
+    'GGWWWWWWWWGG',
+    '..WWWXXWWW..',
+    '..WWWWWWWW..',
+    '..WWWWWWWW..',
+    '............']}
+};
+function svg(k){const {c,g}=M[k];const w=g[0].length,h=g.length;let r='';
+  g.forEach((row,y)=>[...row].forEach((ch,x)=>{if(c[ch])r+=`<rect x="${x}" y="${y}" width="1.02" height="1.02" fill="${c[ch]}"/>`}));
+  return `<svg viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges">${r}</svg>`}
+document.querySelectorAll('[data-m]').forEach(e=>e.innerHTML=svg(e.dataset.m));
+document.querySelectorAll('[data-m2]').forEach(e=>e.innerHTML=svg(e.dataset.m2));
+
+/* ============ örnek veri ============ */
+const S = [
+  {id:'s1',ws:'~\Desktop\projects',p:'claude',model:'opus-5.5',proj:'agent-dashboard',since:'04:02',ctx:38,ended:false,agents:[
+    {p:'claude',model:'sonnet-5.5',task:"Mockup'ı React'e taşı",now:'Edit src/components/AgentCard.tsx',st:'run',in:61.4,out:'4.8k',cache:'52.0k',t:391,steps:22},
+    {p:'codex',model:'gpt-6.2-sol',task:'WebSocket sunucusunu yaz',now:'shell  npm test -- ws',st:'run',in:33.9,out:'2.6k',cache:'20.4k',t:205,steps:11},
+    {p:'agy',model:'hydrogen-medium',task:'Codex JSONL ayrıştırıcıyı incele',now:'Tamamlandı: 3 bulgu',st:'done',in:19.2,out:'1.0k',cache:'—',t:74,steps:5},
+  ]},
+  {id:'s2',ws:'~\Desktop\projects',p:'claude',model:'opus-5.5',proj:'SD-YouTube-v2',since:'03:10',ctx:71,ended:false,agents:[
+    {p:'codex',model:'gpt-6.2-sol',task:'Auth middleware testlerini yaz',now:'apply_patch src/auth/middleware.test.ts',st:'run',in:48.2,out:'3.1k',cache:'31.0k',t:252,steps:14},
+    {p:'agy',model:'neon-high',task:'Video kartı bileşenini düzenle',now:'6 dk sessiz · son: read_file VideoCard.tsx',st:'stuck',in:22.7,out:'1.4k',cache:'—',t:468,steps:6},
+    {p:'agy',model:'hydrogen-medium',task:'Lint hatalarını temizle',now:'print-timeout aşıldı (600 sn)',st:'err',in:31.5,out:'2.2k',cache:'—',t:600,steps:19},
+    {p:'claude',model:'haiku-5.5',task:'Kod tabanında auth akışını bul',now:'Tamamlandı: 9 konum',st:'done',in:18.3,out:'1.1k',cache:'14.2k',t:38,steps:7},
+  ]},
+  {id:'s3',ws:'~\Desktop',p:'codex',model:'gpt-6.2-sol',proj:'notlar',since:'03:48',ctx:22,ended:false,agents:[
+    {p:'codex',model:'gpt-6-luna',task:'Klip başlıklarını özetle',now:'Okunuyor: data/clips.json',st:'run',in:9.8,out:'0.6k',cache:'4.1k',t:47,steps:3},
+  ]},
+  {id:'s4',ws:'~\Desktop\projects',p:'claude',model:'opus-5.5',proj:'geuss-song',since:'01:15',ctx:0,ended:true,agents:[
+    {p:'codex',model:'gpt-6.1-terra',task:'README güncellemesi',now:'Tamamlandı: 2 dosya değişti',st:'done',in:12.9,out:'0.8k',cache:'9.1k',t:52,steps:4},
+  ]},
+];
+const NAME={claude:'Claude',codex:'Codex',agy:'agy'};
+const STL={run:'çalışıyor',done:'bitti',err:'hata',stuck:'takıldı?'};
+const ctxColor=v=>v>=80?'var(--err)':v>=60?'var(--warn)':'var(--run)';
+const fmtT=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+const isLive=a=>a.st==='run'||a.st==='stuck';
+let cur='all', tab='run', collapsed={};
+function toggleWs(e){collapsed[e.dataset.ws]=!collapsed[e.dataset.ws];render()}
+
+/* ============ sidebar ============ */
+function sessEl(s){
+  const run=s.agents.filter(isLive).length;
+  const warn=s.agents.some(a=>a.st==='stuck'||a.st==='err');
+  return `<div class="sess ${s.ended?'ended':''}" data-s="${s.id}" onclick="pick('${s.id}')">
+    <div class="mascot">${svg(s.p)}</div>
+    <div style="min-width:0"><div class="t">${s.proj}${warn?' <span style="color:var(--warn)">•</span>':''}</div>
+      <div class="s">${NAME[s.p]} · ${s.model} · ${s.since}</div>
+      ${s.ended?'':`<div class="ctx"><div style="width:${s.ctx}%;background:${ctxColor(s.ctx)}"></div></div>`}</div>
+    <span class="badge ${run?'hot':''}">${run?run+'/':''}${s.agents.length}</span></div>`}
+function renderSide(){
+  const act=S.filter(s=>!s.ended),end=S.filter(s=>s.ended);
+  document.querySelectorAll('#active .sess,#ended .sess').forEach(e=>e.remove());
+  document.querySelectorAll('#active .wsg').forEach(e=>e.remove());
+  const groups={};act.forEach(s=>(groups[s.ws]=groups[s.ws]||[]).push(s));
+  document.getElementById('active').insertAdjacentHTML('beforeend',Object.entries(groups).map(([ws,list])=>
+    `<div class="wsg ${collapsed[ws]?'col':''}"><div class="wsh" data-ws="${ws}" onclick="toggleWs(this)"><span class="car">▾</span>📁 ${ws}<em>${list.length}</em></div><div class="wsl">${list.map(sessEl).join('')}</div></div>`).join(''));
+  document.getElementById('ended').insertAdjacentHTML('beforeend',end.map(sessEl).join(''));
+  document.getElementById('actn').textContent=act.length;document.getElementById('endn').textContent=end.length;
+  const ag=act.flatMap(s=>s.agents);
+  document.getElementById('allsub').textContent=`${act.length} aktif · ${ag.length} ajan`;
+  document.getElementById('allhot').textContent=ag.filter(isLive).length;
+}
+
+/* ============ ana alan ============ */
+const DIFFSUM={a:0,d:0};
+function agentsOf(){const list=cur==='all'?S.filter(s=>!s.ended):[S.find(s=>s.id===cur)];return list.flatMap(s=>s.agents.map(a=>({...a,proj:s.proj})))}
+function render(){
+  renderSide();
+  document.querySelectorAll('.sess').forEach(e=>e.classList.toggle('on',e.dataset.s===cur));
+  const h=document.getElementById('sesshead');
+  if(cur==='all'){
+    const ag=S.filter(s=>!s.ended).flatMap(s=>s.agents);
+    h.innerHTML=`<div><h2>Tüm aktif oturumlar</h2><div class="meta"><span><b>${S.filter(s=>!s.ended).length}</b> oturum</span><span><b>${ag.length}</b> alt ajan</span><span><b>${ag.filter(a=>a.st==='run').length}</b> çalışıyor</span><span><b style="color:var(--warn)">${ag.filter(a=>a.st==='stuck').length}</b> takıldı</span></div></div>`;
+  }else{
+    const s=S.find(x=>x.id===cur);
+    h.innerHTML=`<div style="display:flex;gap:12px;align-items:center"><div class="mascot" style="width:40px;height:40px">${svg(s.p)}</div><div><h2>${s.proj}</h2>
+      <div class="meta"><span>${NAME[s.p]} · <b>${s.model}</b></span><span>başlangıç <b>${s.since}</b></span>${s.ended?'<span>kapandı</span>':`<span>bağlam <b style="color:${ctxColor(s.ctx)}">${s.ctx}%</b></span>`}</div></div></div>
+      <button class="btn" onclick="openT({p:'${s.p}',model:'${s.model}',task:'Ana oturum',proj:'${s.proj}',in:NaN,out:'—',cache:'—',t:0})">Ana oturumu aç ›</button>`;
+  }
+  document.getElementById('toolbar').style.display=cur==='all'?'none':'';
+  if(cur==='all'){renderSessions();return}
+  const all=agentsOf();
+  const cnt={run:all.filter(isLive).length,stuck:all.filter(a=>a.st==='stuck').length,done:all.filter(a=>a.st==='done').length,err:all.filter(a=>a.st==='err').length,all:all.length};
+  document.getElementById('tabs').innerHTML=[['run','Çalışan'],['stuck','Takılan'],['done','Biten'],['err','Hatalı'],['all','Tümü']]
+    .map(([k,l])=>`<button class="${tab===k?'on':''}" onclick="tab='${k}';render()">${l}<em>${cnt[k]}</em></button>`).join('');
+  const list=tab==='all'?all:tab==='run'?all.filter(isLive):all.filter(a=>a.st===tab);
+  window._list=list;
+  document.getElementById('grid').innerHTML=list.length?list.map((a,i)=>`
+    <div class="card ${a.p} ${a.st}" onclick="openT(_list[${i}])">
+      <div class="head"><div class="mascot">${svg(a.p)}</div><div><div class="prov">${a.p} · ${a.model}</div><div class="task">${a.task}</div></div>
+        <span class="st ${a.st}"><i></i>${STL[a.st]}</span></div>
+      <div class="now">${a.now}</div>
+      <div class="stats"><div>Giriş<b ${a.st==='run'?'data-live':''}>${(+a.in).toFixed(1)}k</b></div><div>Çıkış<b>${a.out}</b></div><div>Önbellek<b>${a.cache}</b></div><div>Süre<b ${isLive(a)?'data-tt':''}>${fmtT(a.t)}</b></div></div>
+      <div class="foot"><span>${a.proj} · ${a.steps} adım</span><span class="dchip" title="Değişiklikleri aç" onclick="event.stopPropagation();openT(_list[${i}]);ttab(2)">± 2 dosya <span class="a">+${DIFFSUM.a}</span> <span class="d">-${DIFFSUM.d}</span></span></div>
+    </div>`).join(''):`<div class="empty">Bu filtrede ajan yok.</div>`;
+}
+function pick(id){cur=id;tab='all';render()}
+function sessState(s){const a=s.agents;return a.some(x=>x.st==='err')?'err':a.some(x=>x.st==='stuck')?'stuck':a.some(x=>x.st==='run')?'run':'done'}
+function renderSessions(){
+  const act=S.filter(s=>!s.ended),groups={};act.forEach(s=>(groups[s.ws]=groups[s.ws]||[]).push(s));
+  const dot=(c,n,l)=>n?`<span><i style="background:${c}"></i>${n} ${l}</span>`:'';
+  document.getElementById('grid').innerHTML=Object.entries(groups).map(([ws,list])=>`<div class="gh">📁 ${ws}</div>`+list.map(s=>{
+    const a=s.agents,c=k=>a.filter(x=>x.st===k).length,tok=a.reduce((t,x)=>t+(+x.in||0),0);
+    return `<div class="card ${s.p} ${sessState(s)}" onclick="pick('${s.id}')">
+      <div class="head"><div class="mascot">${svg(s.p)}</div><div><div class="prov">${NAME[s.p]} · ${s.model}</div><div class="task">${s.proj}</div></div>
+        <span class="badge ${c('run')?'hot':''}">${a.length} ajan</span></div>
+      <div class="scount">${dot('var(--run)',c('run'),'çalışıyor')}${dot('var(--warn)',c('stuck'),'takıldı')}${dot('var(--done)',c('done'),'bitti')}${dot('var(--err)',c('err'),'hata')}${a.length?'':'<span>alt ajan yok</span>'}</div>
+      <div class="sctx"><div style="width:${s.ctx}%;background:${ctxColor(s.ctx)}"></div></div>
+      <div class="foot"><span>bağlam ${s.ctx}% · başlangıç ${s.since}</span><span>${tok.toFixed(1)}k giriş</span></div>
+    </div>`}).join('')).join('');
+}
+render();
+
+/* ============ 7 günlük grafik ============ */
+const DAYS=['20 Kas','21 Kas','22 Kas','23 Kas','24 Kas','25 Kas','26 Kas'];
+const DATA={claude:[180,240,310,150,420,380,210],agy:[60,95,140,40,160,120,70],codex:[20,35,80,90,150,210,130]};
+const ORDER=['claude','codex','agy'];  // alt → üst; krem turuncuya komşu olmasın diye en üstte (CVD doğrulandı)
+const COL={claude:'#d97757',agy:'#e6d3a8',codex:'#6d8cff'};
+let tableView=false;
+function drawChart(){
+  const el=document.getElementById('chart');
+  if(tableView){
+    el.innerHTML=`<table class="tv"><tr><th>Gün</th>${ORDER.map(k=>`<th>${NAME[k]}</th>`).join('')}<th>Toplam</th></tr>`+
+      DAYS.map((d,i)=>`<tr><td>${d}</td>${ORDER.map(k=>`<td>${DATA[k][i]}k</td>`).join('')}<td>${ORDER.reduce((s,k)=>s+DATA[k][i],0)}k</td></tr>`).join('')+'</table>';return}
+  const W=760,H=220,pl=44,pr=8,pt=10,pb=26,iw=W-pl-pr,ih=H-pt-pb;
+  const tot=DAYS.map((_,i)=>ORDER.reduce((s,k)=>s+DATA[k][i],0));
+  const max=Math.ceil(Math.max(...tot)/200)*200;
+  const bw=iw/DAYS.length, w=Math.min(44,bw*.55);
+  let g='';
+  for(let v=0;v<=max;v+=200){const y=pt+ih-(v/max)*ih;
+    g+=`<line x1="${pl}" x2="${W-pr}" y1="${y}" y2="${y}" stroke="#232836" stroke-width="1"/><text x="${pl-8}" y="${y+4}" text-anchor="end" fill="#5b6274" font-size="11" font-family="JetBrains Mono">${v}k</text>`}
+  DAYS.forEach((d,i)=>{
+    const x=pl+bw*i+(bw-w)/2; let y0=pt+ih;
+    ORDER.forEach((k,j)=>{
+      const hgt=(DATA[k][i]/max)*ih, y=y0-hgt, top=j===ORDER.length-1;
+      const hh=Math.max(0,hgt-(j>0?2:0));  // 2px yüzey boşluğu
+      g+= top ? `<path d="M${x},${y0}V${y+4}a4,4 0 0 1 4,-4h${w-8}a4,4 0 0 1 4,4V${y0}Z" transform="translate(0,${j>0?-2:0})" fill="${COL[k]}"/>`
+              : `<rect x="${x}" y="${y0-hh}" width="${w}" height="${hh}" fill="${COL[k]}"/>`;
+      y0=y;
+    });
+    g+=`<text x="${x+w/2}" y="${H-8}" text-anchor="middle" fill="#8a91a3" font-size="11" font-family="JetBrains Mono">${d}</text>`;
+    g+=`<rect x="${pl+bw*i}" y="${pt}" width="${bw}" height="${ih}" fill="transparent" data-i="${i}" class="hit"/>`;
+  });
+  el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Son 7 gün sağlayıcı bazında token kullanımı">${g}</svg>`;
+  const tip=document.getElementById('tip'),box=el.parentElement;
+  el.querySelectorAll('.hit').forEach(r=>{
+    r.addEventListener('mousemove',e=>{const i=+r.dataset.i;
+      tip.innerHTML=`<div style="color:var(--muted);margin-bottom:4px">${DAYS[i]}</div>`+[...ORDER].reverse().map(k=>`<div><span><i style="background:${COL[k]}"></i>${NAME[k]}</span><span>${DATA[k][i]}k</span></div>`).join('')+`<div style="border-top:1px solid var(--line);margin-top:4px;padding-top:4px"><span>Toplam</span><span>${tot[i]}k</span></div>`;
+      const b=box.getBoundingClientRect();let x=e.clientX-b.left+14;if(x+170>b.width)x-=190;
+      tip.style.left=x+'px';tip.style.top=(e.clientY-b.top-20)+'px';tip.style.opacity=1;r.setAttribute('fill','#ffffff08')});
+    r.addEventListener('mouseleave',()=>{tip.style.opacity=0;r.setAttribute('fill','transparent')});
+  });
+}
+function toggleTable(){tableView=!tableView;document.getElementById('tvbtn').textContent=tableView?'grafik':'tablo';drawChart()}
+drawChart();
+
+/* ============ terminal ============ */
+const LOG=[
+  ['c-sys','session 01a21560 · sandbox workspace-write'],
+  ['c-user','src/auth/middleware.ts için birim testleri yaz. DONE WHEN: npm test -- auth geçer.'],
+  ['c-ai','Önce mevcut middleware yapısına bakıyorum.'],
+  ['c-tool','shell  rg -n "export function" src/auth'],
+  ['c-out','src/auth/middleware.ts:12: export function requireAuth(\nsrc/auth/middleware.ts:41: export function optionalAuth('],
+  ['c-ai','İki fonksiyon var. Geçerli, süresi dolmuş ve eksik token için test ekliyorum.'],
+  ['c-tool','apply_patch  src/auth/middleware.test.ts'],
+  ['c-add','+ describe("requireAuth", () => {\n+   it("rejects expired token", async () => { ... })'],
+  ['c-tool','shell  npm test -- auth'],
+  ['c-out','PASS  src/auth/middleware.test.ts\n  ✓ accepts valid token (12 ms)\n  ✓ rejects expired token (4 ms)'],
+];
+const DIFF={
+  'src/auth/middleware.test.ts':{a:24,d:0,l:[['h','@@ -0,0 +1,24 @@'],['a','+import { requireAuth } from "./middleware";'],['a','+'],['a','+describe("requireAuth", () => {'],['a','+  it("accepts valid token", async () => {'],['a','+    const res = await call(requireAuth, validToken);'],['a','+    expect(res.status).toBe(200);'],['a','+  });'],['a','+  it("rejects expired token", async () => {'],['a','+    const res = await call(requireAuth, expiredToken);'],['a','+    expect(res.status).toBe(401);'],['a','+  });'],['a','+});']]},
+  'src/auth/middleware.ts':{a:3,d:1,l:[['h','@@ -38,7 +38,9 @@ export function requireAuth('],['n','   const token = readBearer(req);'],['d','-  if (!token) return res.status(401).end();'],['a','+  if (!token) {'],['a','+    return res.status(401).json({ error: "missing_token" });'],['a','+  }'],['n','   const payload = verify(token);']]}
+};
+Object.values(DIFF).forEach(v=>{DIFFSUM.a+=v.a;DIFFSUM.d+=v.d});render();
+const tb=document.getElementById('tbody');let li=0,timer,curFile=Object.keys(DIFF)[0];
+function line(){if(li>=LOG.length){clearInterval(timer);return}
+  const [c,t]=LOG[li++];const d=document.createElement('div');d.className='l '+c;d.textContent=t;
+  tb.querySelector('.cursor')?.remove();tb.appendChild(d);
+  const k=document.createElement('span');k.className='cursor';tb.appendChild(k);tb.scrollTop=tb.scrollHeight}
+function showConv(){tb.classList.remove('nopad');tb.innerHTML='';li=0;clearInterval(timer);for(let i=0;i<4;i++)line();timer=setInterval(line,900)}
+function showDiff(){clearInterval(timer);tb.classList.add('nopad');
+  const f=DIFF[curFile];
+  tb.innerHTML=`<div class="diffwrap"><div class="files">${Object.entries(DIFF).map(([n,v])=>`<div class="${n===curFile?'on':''}" onclick="curFile='${n}';showDiff()"><span>${n.split('/').pop()}</span><em><span class="a">+${v.a}</span> <span class="d">-${v.d}</span></em></div>`).join('')}</div>
+    <div class="diff">${f.l.map(([c,t])=>`<div class="${c}">${t.replace(/</g,'&lt;')}</div>`).join('')}</div></div>`}
+function ttab(n){document.getElementById('tt1').classList.toggle('on',n===1);document.getElementById('tt2').classList.toggle('on',n===2);n===1?showConv():showDiff()}
+const termEl=document.getElementById('term');
+try{const z=JSON.parse(localStorage.getItem('ad-term')||'null');if(z){termEl.style.width=z.w+'px';termEl.style.height=z.h+'px'}}catch(e){}
+new ResizeObserver(()=>{if(!termEl.classList.contains('max')&&termEl.offsetWidth)try{localStorage.setItem('ad-term',JSON.stringify({w:termEl.offsetWidth,h:termEl.offsetHeight}))}catch(e){}}).observe(termEl);
+function termMax(){termEl.classList.toggle('max')}
+function termReset(){termEl.classList.remove('max');termEl.style.width='';termEl.style.height='';try{localStorage.removeItem('ad-term')}catch(e){}}
+function openT(a){
+  document.getElementById('ttitle').textContent=`${a.p} · ${a.model} — ${a.task}`;
+  document.getElementById('tstat').innerHTML=`<span>giriş <b>${isNaN(+a.in)?'—':(+a.in).toFixed(1)+'k'}</b></span><span>çıkış <b>${a.out}</b></span><span>önbellek <b>${a.cache}</b></span><span>süre <b>${a.t?fmtT(a.t):'—'}</b></span><span>dizin <b>${a.proj}</b></span>`;
+  ttab(1);document.getElementById('tshade').classList.add('open')}
+function closeT(){document.getElementById('tshade').classList.remove('open');clearInterval(timer)}
+
+/* ============ ayarlar + ses ============ */
+const DEF={snd:true,vol:50,ev:{done:true,err:true,stuck:true,limit:true},stuckmin:5,limpct:80,agyint:2,agyrun:true};
+let cfg=DEF;
+try{cfg={...DEF,...JSON.parse(localStorage.getItem('ad-cfg')||'{}')}}catch(e){}
+function loadS(){
+  document.getElementById('snd').checked=cfg.snd;document.getElementById('vol').value=cfg.vol;
+  document.querySelectorAll('[data-ev]').forEach(i=>i.checked=cfg.ev[i.dataset.ev]);
+  ['stuckmin','limpct','agyint'].forEach(k=>document.getElementById(k).value=cfg[k]);
+  document.getElementById('agyrun').checked=cfg.agyrun;
+  document.getElementById('sb').classList.toggle('disabled',!cfg.snd)}
+function saveS(){
+  cfg.snd=document.getElementById('snd').checked;cfg.vol=+document.getElementById('vol').value;
+  document.querySelectorAll('[data-ev]').forEach(i=>cfg.ev[i.dataset.ev]=i.checked);
+  ['stuckmin','limpct','agyint'].forEach(k=>cfg[k]=+document.getElementById(k).value);
+  cfg.agyrun=document.getElementById('agyrun').checked;
+  document.getElementById('sb').classList.toggle('disabled',!cfg.snd);
+  try{localStorage.setItem('ad-cfg',JSON.stringify(cfg))}catch(e){}}
+function openS(){loadS();document.getElementById('sshade').classList.add('open')}
+function closeS(){document.getElementById('sshade').classList.remove('open')}
+function openU(){document.getElementById('ushade').classList.add('open');drawChart()}
+function closeU(){document.getElementById('ushade').classList.remove('open')}
+let ac;
+const TONES={done:[[660,0],[880,.12]],err:[[330,0],[220,.16]],stuck:[[520,0],[520,.2]],limit:[[740,0],[740,.12],[740,.24]]};
+function beep(kind){
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+    const v=cfg.vol/100*0.25;
+    TONES[kind].forEach(([f,t])=>{const o=ac.createOscillator(),g=ac.createGain();o.type='sine';o.frequency.value=f;
+      const s=ac.currentTime+t;g.gain.setValueAtTime(0,s);g.gain.linearRampToValueAtTime(v,s+.01);g.gain.exponentialRampToValueAtTime(.0001,s+.14);
+      o.connect(g).connect(ac.destination);o.start(s);o.stop(s+.15)})}catch(e){}}
+function event_(kind,msg){
+  const t=document.getElementById('toast');t.textContent=msg;t.classList.add('on');setTimeout(()=>t.classList.remove('on'),2500);
+  if(cfg.snd&&cfg.ev[kind])beep(kind)}
+
+/* ============ kısayollar ============ */
+document.addEventListener('keydown',e=>{
+  if(e.target.tagName==='INPUT')return;
+  if(e.key==='Escape'){closeT();closeS();closeU()}
+  if(e.key==='m'||e.key==='M')document.body.classList.toggle('minion');
+  if(e.key===',')openS()});
+
+/* ============ anlık güncelleme simülasyonu ============ */
+let today=412.0;
+setInterval(()=>{
+  document.querySelectorAll('[data-live]').forEach(b=>{b.textContent=(parseFloat(b.textContent)+Math.random()*0.6).toFixed(1)+'k'});
+  document.querySelectorAll('[data-tt]').forEach(b=>{const [m,s]=b.textContent.split(':').map(Number);b.textContent=fmtT(m*60+s+1)});
+  today+=Math.random()*1.2;document.getElementById('today').textContent=today.toFixed(1);
+  document.getElementById('lat').textContent=80+Math.floor(Math.random()*80);
+},1000);
+// 12 sn sonra bir ajan biter → ses + bildirim (tarayıcı sesi ilk tıklamadan sonra açar)
+setTimeout(()=>{const a=S[2].agents[0];a.st='done';a.now='Tamamlandı: 14 başlık özetlendi';render();event_('done','✓ codex · gpt-6-luna bitti — Klip başlıklarını özetle')},12000);
+</script>
+</body>
+</html>
