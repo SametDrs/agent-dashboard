@@ -24,6 +24,7 @@ const portInUse = 'Port 4317 kullanımda';
 // the process a few seconds after a console close, so shutdown is bounded.
 const shutdownSignals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const;
 const shutdownTimeoutMs = 8000;
+const wsCloseTimeoutMs = 1000;
 const contentTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
@@ -257,12 +258,23 @@ export async function startServer(opts: Options) {
     if (owner) await attempt(() => uninstallBridge(roots.statuslinePs1, backup));
     await attempt(() => poller?.stop());
     await attempt(() => watcher?.close());
+    await attempt(() => daily?.save());
+    await attempt(async () => {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          timer = setTimeout(resolve, wsCloseTimeoutMs);
+          ws.close(error => error ? reject(error) : resolve());
+          for (const client of ws.clients) client.close();
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    });
     for (const client of ws.clients) await attempt(() => client.terminate());
     // Also cover incomplete HTTP requests and upgrades whose WS shutdown failed.
     for (const socket of connections) await attempt(() => socket.destroy());
-    await attempt(() => new Promise<void>((resolve, reject) => ws.close(error => error ? reject(error) : resolve())));
     subscriptions.clear();
-    await attempt(() => daily?.save());
     // Keep the port reserved until restoration and persistence have finished.
     if (http.listening) await attempt(() => new Promise<void>((resolve, reject) => {
       http.close(error => error ? reject(error) : resolve());

@@ -41,7 +41,7 @@ export interface AgyConversation {
   cascadeId: string; cwd: string | null; model: TranscriptModel; maxIdx: number; mtime: number;
 }
 
-/** Steps can be updated in place (status changes): re-read this many steps before sinceIdx. */
+/** Look back this many indices when loading a standalone partial view. */
 const REREAD = 5;
 const DONE = 3, CANCELLED = 6, ERROR = 7;
 
@@ -117,23 +117,33 @@ export class AgyModel implements TranscriptModel {
    * Steps are keyed by idx: re-ingesting an updated step replaces the old one. An update can
    * change, add or remove lines whose seq is not above the last conv() seq before this call
    * (status change of an earlier step, growing AI text). Those are not appends, so they are
-   * recorded for takeRewritten().
+   * recorded for takeRewritten(). A full snapshot also invalidates steps missing from the source.
    */
-  ingest(records: unknown[]): void {
-    const before = this.sorted();
-    const top = before.length ? lastSeq(before) : -1;
+  ingest(records: unknown[], full = false): void {
+    const top = lastSeq(this.sorted());
+    const next = full ? new Map<number, StepState>() : this.byIdx;
     for (const rec of records) {
       try {
         const st = this.step(rec as AgyStepRow);
         if (!st) continue;
         if (!this.rewritten && rewrites(this.byIdx.get(st.idx), st, top)) this.rewritten = true;
-        this.byIdx.set(st.idx, st);
+        next.set(st.idx, st);
         this.cache = null;
       } catch { /* unknown record ignored */ }
     }
+    if (full) {
+      for (const idx of this.byIdx.keys()) {
+        if (!next.has(idx)) {
+          this.rewritten = true;
+          break;
+        }
+      }
+      this.byIdx = next;
+      this.cache = null;
+    }
   }
 
-  /** True if lines at or below an earlier last seq changed since the previous call; clears the flag. */
+  /** Clears and returns the flag for changed lines at or below the old cursor or deleted steps. */
   takeRewritten(): boolean {
     const rewritten = this.rewritten;
     this.rewritten = false;
@@ -221,26 +231,29 @@ export class AgyModel implements TranscriptModel {
 }
 
 /** Never throws: busy/locked/missing/corrupt db -> null. */
-export function readAgyConversation(dbFile: string, sinceIdx?: number, model = new AgyModel()): AgyConversation | null {
+export function readAgyConversation(dbFile: string, sinceIdx?: number, model?: AgyModel): AgyConversation | null {
   let db: DatabaseSync | null = null;
   try {
     const mtime = fs.statSync(dbFile).mtimeMs;
     db = new DatabaseSync(dbFile, { readOnly: true });
+    // A cached model needs the complete snapshot to catch edits and deletes at any index.
+    const partial = sinceIdx !== undefined && model === undefined;
     const steps = db.prepare(
       'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps WHERE idx > ? ORDER BY idx',
-    ).all(sinceIdx === undefined ? -1 : Math.max(0, sinceIdx - REREAD) - 1) as unknown as AgyStepRow[];
+    ).all(partial ? Math.max(0, sinceIdx - REREAD) - 1 : -1) as unknown as AgyStepRow[];
     const gen = (db.prepare('SELECT data FROM gen_metadata ORDER BY idx').all() as unknown as { data: Uint8Array }[])
       .map((r) => r.data);
     const traj = db.prepare('SELECT data FROM trajectory_metadata_blob').all() as unknown as { data: Uint8Array }[];
-    const maxIdx = steps.reduce((m, r) => Math.max(m, r.idx), sinceIdx ?? -1);
+    const maxIdx = Math.max(steps.at(-1)?.idx ?? -1, partial ? sinceIdx : -1);
 
     let cwd: string | null = null;
     for (const t of traj) {
       const m = Buffer.from(t.data).toString('utf8').match(URI_RE);
       if (m) { cwd = uriToPath(m[0]); break; }
     }
+    model ??= new AgyModel();
     model.setGen(gen);
-    model.ingest(steps);
+    model.ingest(steps, !partial);
     return {
       cascadeId: path.basename(dbFile, '.db'),
       cwd, model, maxIdx, mtime,

@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -13,7 +14,8 @@ import { sameFile, startServer } from '../src/index';
 import { paths } from '../src/paths';
 import { JsonlTail } from '../src/util/jsonlTail';
 import { DatabaseSync } from '../src/util/sqlite';
-import { aiStep, buildAgyDb, errStep, genRow, userStep } from './helpers/agyFixture';
+import { localDay } from '../src/watcher';
+import { aiStep, buildAgyDb, errStep, genRow, userStep, type FixtureStep } from './helpers/agyFixture';
 
 vi.mock('../src/agyUsage', async importOriginal => ({
   ...await importOriginal<typeof import('../src/agyUsage')>(),
@@ -269,6 +271,45 @@ test('an append during the initial scan reaches the same history and daily cache
   expect((await client.next('conv')).lines.map(l => l.text)).toEqual(['baseline', 'racing append', 'after read']);
 });
 
+test('shutdown saves the daily cache before closing a stalled WebSocket', async () => {
+  await enableIpc();
+  const file = join(paths(home).claudeProjects, 'demo', 'shutdown.jsonl');
+  const today = new Date();
+  await put(file, usage('shutdown', today));
+  server = await startServer(options());
+  const client = await connect();
+  expect((await client.next('snapshot')).daily.at(-1)?.claude).toBe(5);
+
+  const cache = join(options().dataDir, 'daily-tokens.json');
+  let persistedAtClose: string | undefined;
+  let teardownStarted = false;
+  function recordTeardown() {
+    if (teardownStarted) return;
+    teardownStarted = true;
+    persistedAtClose = existsSync(cache) ? readFileSync(cache, 'utf8') : undefined;
+  }
+  // Simulate a close handshake that never finishes.
+  const close = vi.spyOn(WebSocket.prototype, 'close').mockImplementation(recordTeardown);
+  const realTerminate = WebSocket.prototype.terminate;
+  const terminate = vi.spyOn(WebSocket.prototype, 'terminate').mockImplementation(function (this: WebSocket) {
+    recordTeardown();
+    realTerminate.call(this);
+  });
+  const closing = server.close();
+  try {
+    await vi.waitFor(() => expect(teardownStarted).toBe(true));
+    expect(JSON.parse(persistedAtClose ?? '{}')[file]).toMatchObject({
+      provider: 'claude', perDay: { [localDay(today.getTime())]: 5 },
+    });
+    expect(close).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(terminate).toHaveBeenCalledOnce(), { timeout: 2000 });
+    await closing;
+  } finally {
+    client.ws.terminate();
+    await closing;
+  }
+});
+
 test('shutdown finishes remaining cleanup when bridge restoration reports an error', async () => {
   const count = process.listenerCount('SIGTERM');
   server = await startServer(options());
@@ -287,9 +328,8 @@ test('shutdown finishes remaining cleanup when bridge restoration reports an err
   server = await startServer({ ...options(), port });
 });
 
-// Real loopback TCP; `origin` sets the browser Origin header.
-async function tcp(origin?: string) {
-  const ws = new WebSocket(`ws://127.0.0.1:${server!.port}/ws`, origin === undefined ? {} : { origin });
+async function handshake(origin?: string) {
+  const ws = new WebSocket(`ws://127.0.0.1:${server!.port}/ws`, { origin, createConnection: () => connectPipe(pipe) });
   sockets.push(ws);
   const inbox: ServerMsg[] = [];
   ws.on('message', bytes => inbox.push(JSON.parse(bytes.toString())));
@@ -302,28 +342,17 @@ async function tcp(origin?: string) {
 }
 
 test('agy steps updated in place reach subscribers as a reset, appends stay incremental', async () => {
-  const roots = paths(home);
-  const db = join(roots.agyConversations, 'live.db');
   const sec = Math.floor(Date.now() / 1000);
-  await mkdir(roots.agyConversations, { recursive: true });
   // idx 2 is a tool execution still running (no line yet) while idx 3 already exists.
-  buildAgyDb(db, { workspaceUri: 'file:///C:/demo', gen: [], steps: [
+  const { targetId, write } = await startAgyFixture([
     userStep('go', sec), aiStep('plan', sec, { name: 'run', args: '{}' }),
     { ...errStep('unused', sec), status: 1, err: null }, aiStep('later', sec),
-  ] });
-  server = await startServer(options());
-  const client = await tcp();
-  expect(client.opened).toBe(true);
-  const conv = async () => {
-    await vi.waitFor(() => expect(client.inbox.some(m => m.type === 'conv')).toBe(true), { timeout: 3000, interval: 10 });
-    return client.inbox.splice(client.inbox.findIndex(m => m.type === 'conv'), 1)[0] as Extract<ServerMsg, { type: 'conv' }>;
-  };
-  client.ws.send(JSON.stringify({ type: 'subscribe', targetId: 'agy:live' }));
+  ]);
+  const client = await connect();
+  await client.next('snapshot');
+  const conv = () => client.next('conv', 3000);
+  client.send({ type: 'subscribe', targetId });
   expect(await conv()).toMatchObject({ reset: true, older: false });
-  const write = (sql: string, ...args: (number | Buffer | null)[]) => {
-    const handle = new DatabaseSync(db);
-    try { handle.prepare(sql).run(...args); } finally { handle.close(); }
-  };
   // seq 8 (idx 2) is below the cursor 12 (idx 3): an append-only stream would skip it.
   write('UPDATE steps SET status = 7, error_details = ? WHERE idx = 2', errStep('boom', sec).err);
   const reset = await conv();
@@ -340,17 +369,74 @@ test('agy steps updated in place reach subscribers as a reset, appends stay incr
   expect(await conv()).toMatchObject({ reset: false, older: false, lines: [expect.objectContaining({ seq: 16, text: 'appended' })] });
 });
 
+async function startAgyFixture(steps: FixtureStep[]) {
+  await enableIpc();
+  const dir = paths(home).agyConversations;
+  await mkdir(dir, { recursive: true });
+  const db = join(dir, 'cascade.db');
+  buildAgyDb(db, { workspaceUri: 'file:///C:/demo', gen: [], steps });
+  server = await startServer(options());
+  return {
+    targetId: 'agy:cascade',
+    write(sql: string, ...args: (number | Buffer | null)[]) {
+      const handle = new DatabaseSync(db);
+      try { handle.prepare(sql).run(...args); } finally { handle.close(); }
+    },
+  };
+}
+
+test('agy subscribers reset when a step well before the tail emits an error', async () => {
+  const sec = Math.floor(Date.now() / 1000);
+  const steps = Array.from({ length: 11 }, (_, i) => aiStep('step ' + i, sec));
+  steps[2] = { ...errStep('unused', sec), status: 1, err: null };
+  const { targetId, write } = await startAgyFixture(steps);
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'subscribe', targetId });
+  expect((await client.next('conv')).lines.map(l => l.seq)).not.toContain(8);
+
+  write('UPDATE steps SET status = 7, error_details = ? WHERE idx = 2', errStep('late failure', sec).err);
+  expect(await client.next('conv')).toMatchObject({
+    targetId, reset: true, lines: expect.arrayContaining([
+      expect.objectContaining({ seq: 8, kind: 'out', text: 'late failure' }),
+      expect.objectContaining({ seq: 40, text: 'step 10' }),
+    ]),
+  });
+});
+
+test('agy rollbacks reset existing subscriptions and update fresh subscriptions', async () => {
+  const sec = Math.floor(Date.now() / 1000);
+  const { targetId, write } = await startAgyFixture([
+    userStep('go', sec), aiStep('keep', sec), aiStep('discard', sec), aiStep('discard too', sec),
+  ]);
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'subscribe', targetId });
+  expect((await client.next('conv')).lines).toHaveLength(4);
+
+  write('DELETE FROM steps WHERE idx >= 2');
+  const reset = await client.next('conv');
+  expect(reset).toMatchObject({ targetId, reset: true, older: false });
+  expect(reset.lines.map(l => l.text)).toEqual(['go', 'keep']);
+
+  const fresh = await connect();
+  await fresh.next('snapshot');
+  fresh.send({ type: 'subscribe', targetId });
+  expect((await fresh.next('conv')).lines).toEqual(reset.lines);
+});
+
 test('WebSocket accepts only the server origin or no origin', async () => {
+  await enableIpc();
   server = await startServer(options());
   const port = server.port;
   for (const origin of [undefined, `http://127.0.0.1:${port}`, `http://localhost:${port}`, `http://LOCALHOST:${port}`]) {
-    const client = await tcp(origin);
+    const client = await handshake(origin);
     expect(client.opened, String(origin)).toBe(true);
     await vi.waitFor(() => expect(client.inbox.some(m => m.type === 'snapshot')).toBe(true));
   }
   for (const origin of ['http://localhost:3000', `https://127.0.0.1:${port}`, `http://[::1]:${port}`,
     `http://evil.test:${port}`, 'null', 'not a url', `http://localhost:${port + 1}`]) {
-    expect((await tcp(origin)).opened, origin).toBe(false);
+    expect((await handshake(origin)).opened, origin).toBe(false);
   }
 });
 

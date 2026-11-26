@@ -46,7 +46,6 @@ interface Transcript {
   model: ClaudeTranscript | CodexRollout | AgyModel;
   fields: ReturnType<typeof summarize>;
   tail?: JsonlTail;
-  maxIdx?: number;
   identity: string;
   mtime: number;
   days: Record<string, number>;
@@ -273,10 +272,10 @@ export class DashboardWatcher {
     // Subscribers need the full page again when lines they already hold changed.
     let resend = reset;
     if (entry.model instanceof AgyModel) {
-      const result = readAgyConversation(file, entry.maxIdx, entry.model);
+      const result = readAgyConversation(file, undefined, entry.model);
       if (!result) return;
-      resend ||= entry.model.takeRewritten();
-      entry.maxIdx = result.maxIdx;
+      const rewritten = entry.model.takeRewritten();
+      resend ||= rewritten;
       entry.cwd = result.cwd;
       // gen_metadata exposes a conversation total, without a verified call date.
       if (reset && !replaced) entry.days = this.daily.perDay(file);
