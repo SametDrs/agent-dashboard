@@ -41,6 +41,8 @@ export interface AgyConversation {
   cascadeId: string; cwd: string | null; model: TranscriptModel; maxIdx: number; mtime: number;
 }
 
+/** Steps can be updated in place (status changes): re-read this many steps before sinceIdx. */
+const REREAD = 5;
 const DONE = 3, CANCELLED = 6, ERROR = 7;
 
 function num(f: PbField | undefined): number | null {
@@ -56,18 +58,21 @@ function oneLine(s: string, n = 120): string {
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 }
 
+interface StepState {
+  idx: number; ts: number; status: number; type: number; hasToolCall: boolean;
+  lines: { kind: ConvLine['kind']; text: string }[]; task: string; now: string;
+}
+
 export class AgyModel implements TranscriptModel {
-  private lines: ConvLine[] = [];
-  private _task = '';
-  private _now = '';
-  private _steps = 0;
-  private _start = 0;
-  private _last = 0;
+  private byIdx = new Map<number, StepState>();
+  private cache: StepState[] | null = null;
   private _model: string | null = null;
   private _tokens: Tokens | null = null;
-  private lastStatus: number | null = null;
-  private lastType: number | null = null;
-  private lastHasToolCall = false;
+
+  private sorted(): StepState[] {
+    return this.cache ??= [...this.byIdx.values()].sort((x, y) => x.idx - y.idx);
+  }
+  private last(): StepState | undefined { const s = this.sorted(); return s[s.length - 1]; }
 
   setGen(rows: Uint8Array[]): void {
     let tok: Tokens | null = null;
@@ -86,32 +91,28 @@ export class AgyModel implements TranscriptModel {
     this._model = model;
   }
 
+  /** Steps are keyed by idx: re-ingesting an updated step replaces the old one. */
   ingest(records: unknown[]): void {
     for (const rec of records) {
-      try { this.step(rec as AgyStepRow); } catch { /* unknown record ignored */ }
+      try {
+        const st = this.step(rec as AgyStepRow);
+        if (st) { this.byIdx.set(st.idx, st); this.cache = null; }
+      } catch { /* unknown record ignored */ }
     }
   }
 
-  private step(r: AgyStepRow): void {
-    if (!r || typeof r.idx !== 'number') return;
+  private step(r: AgyStepRow): StepState | null {
+    if (!r || typeof r.idx !== 'number') return null;
     const meta = decode(Buffer.from(r.metadata ?? []));
     const payload = decode(Buffer.from(r.step_payload ?? []));
-    const ts = tsOf(meta) ?? 0;
-    if (ts) {
-      if (!this._start || ts < this._start) this._start = ts;
-      if (ts > this._last) this._last = ts;
-    }
-    this._steps++;
-    this.lastStatus = r.status;
-    this.lastType = r.step_type;
-    this.lastHasToolCall = false;
-    const push = (kind: ConvLine['kind'], text: string) => {
-      if (text) this.lines.push({ seq: r.idx, kind, text, ts });
+    const st: StepState = {
+      idx: r.idx, ts: tsOf(meta) ?? 0, status: r.status, type: r.step_type, hasToolCall: false, lines: [], task: '', now: '',
     };
+    const push = (kind: ConvLine['kind'], text: string) => { if (text) st.lines.push({ kind, text }); };
     switch (r.step_type) {
       case 14: {
         const text = str(get(payload, '19.2')) ?? str(get(payload, '19.3.1')) ?? '';
-        if (!this._task && text) this._task = oneLine(text, 200);
+        if (text) st.task = oneLine(text, 200);
         push('user', text);
         break;
       }
@@ -120,12 +121,12 @@ export class AgyModel implements TranscriptModel {
         push('ai', text);
         const name = str(get(payload, '20.7.2'));
         if (name) {
-          this.lastHasToolCall = true;
-          this._now = name;
+          st.hasToolCall = true;
+          st.now = name;
           push('tool', `${name} ${oneLine(str(get(payload, '20.7.3')) ?? '', 200)}`.trim());
         } else {
           const s = str(get(payload, '20.1'));
-          if (s) this._now = oneLine(s);
+          if (s) st.now = oneLine(s);
         }
         break;
       }
@@ -142,26 +143,41 @@ export class AgyModel implements TranscriptModel {
       }
       default: break;
     }
+    return st;
   }
 
   tokens(): Tokens | null { return this._tokens; }
   model(): string | null { return this._model; }
-  task(): string { return this._task; }
-  now(): string { return this._now; }
-  steps(): number { return this._steps; }
-  startedAt(): number { return this._start; }
-  lastEventAt(): number { return this._last; }
+  task(): string { return this.sorted().find((s) => s.task)?.task ?? ''; }
+  now(): string { return [...this.sorted()].reverse().find((s) => s.now)?.now ?? ''; }
+  steps(): number { return this.byIdx.size; }
+  startedAt(): number {
+    let m = 0;
+    for (const s of this.byIdx.values()) if (s.ts && (!m || s.ts < m)) m = s.ts;
+    return m;
+  }
+  lastEventAt(): number {
+    let m = 0;
+    for (const s of this.byIdx.values()) if (s.ts > m) m = s.ts;
+    return m;
+  }
   finished(): 'done' | 'err' | null {
-    if (this.lastStatus === ERROR) return 'err';
-    if (this.lastStatus === DONE && this.lastType === 15 && !this.lastHasToolCall) return 'done';
+    const l = this.last();
+    if (!l) return null;
+    if (l.status === ERROR) return 'err';
+    if (l.status === DONE && l.type === 15 && !l.hasToolCall) return 'done';
     return null;
   }
   openToolCall(): boolean {
-    if (this.lastStatus === null) return false;
-    if (this.lastStatus !== DONE && this.lastStatus !== CANCELLED && this.lastStatus !== ERROR) return true;
-    return this.lastType === 15 && this.lastHasToolCall;
+    const l = this.last();
+    if (!l) return false;
+    if (l.status !== DONE && l.status !== CANCELLED && l.status !== ERROR) return true;
+    return l.type === 15 && l.hasToolCall;
   }
-  conv(): ConvLine[] { return this.lines; }
+  /** seq = idx * 4 + position inside the step: unique and monotonic. */
+  conv(): ConvLine[] {
+    return this.sorted().flatMap((s) => s.lines.map((l, i) => ({ seq: s.idx * 4 + i, kind: l.kind, text: l.text, ts: s.ts })));
+  }
   diffs(): FileDiff[] { return []; }
 }
 
@@ -173,15 +189,15 @@ export function readAgyConversation(dbFile: string, sinceIdx?: number): AgyConve
     db = new DatabaseSync(dbFile, { readOnly: true });
     const steps = db.prepare(
       'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps WHERE idx > ? ORDER BY idx',
-    ).all(sinceIdx ?? -1) as unknown as AgyStepRow[];
+    ).all(sinceIdx === undefined ? -1 : Math.max(0, sinceIdx - REREAD) - 1) as unknown as AgyStepRow[];
     const gen = (db.prepare('SELECT data FROM gen_metadata ORDER BY idx').all() as unknown as { data: Uint8Array }[])
       .map((r) => r.data);
     const traj = db.prepare('SELECT data FROM trajectory_metadata_blob').all() as unknown as { data: Uint8Array }[];
-    const maxRow = db.prepare('SELECT MAX(idx) AS m FROM steps').get() as unknown as { m: number | null };
+    const maxIdx = steps.reduce((m, r) => Math.max(m, r.idx), sinceIdx ?? -1);
 
     let cwd: string | null = null;
     for (const t of traj) {
-      const m = Buffer.from(t.data).toString('latin1').match(/file:\/\/\/([ -~]+)/);
+      const m = Buffer.from(t.data).toString('utf8').match(URI_RE);
       if (m) { cwd = uriToPath(m[0]); break; }
     }
     const model = new AgyModel();
@@ -189,7 +205,7 @@ export function readAgyConversation(dbFile: string, sinceIdx?: number): AgyConve
     model.ingest(steps);
     return {
       cascadeId: path.basename(dbFile, '.db'),
-      cwd, model, maxIdx: maxRow?.m ?? -1, mtime,
+      cwd, model, maxIdx, mtime,
     };
   } catch {
     return null;
@@ -197,6 +213,9 @@ export function readAgyConversation(dbFile: string, sinceIdx?: number): AgyConve
     try { db?.close(); } catch { /* ignore */ }
   }
 }
+
+/** file:/// URI up to the first char that cannot be part of a URI (non-ASCII letters are kept). */
+const URI_RE = /file:\/\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%¡-￼]+/;
 
 function uriToPath(uri: string): string {
   let p = uri.replace(/^file:\/\/\//, '');

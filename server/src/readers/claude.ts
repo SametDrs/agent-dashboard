@@ -85,41 +85,66 @@ function toolSummary(name: string, input: unknown): string {
   return typeof v === 'string' ? `${name} ${oneLine(v)}` : name;
 }
 
-/** Minimal line diff: trims common prefix/suffix, the middle is removed then added. */
+function splitLines(s: string): string[] {
+  if (s === '') return [];
+  const l = s.split('\n');
+  if (s.endsWith('\n')) l.pop();
+  return l;
+}
+/** Minimal line diff: trims common prefix/suffix; the middle is removed then added. */
 export function lineDiff(oldS: string, newS: string): { removed: string[]; added: string[]; ctxBefore: string[]; ctxAfter: string[] } {
-  const a = oldS === '' ? [] : oldS.split('\n');
-  const b = newS === '' ? [] : newS.split('\n');
+  const a = splitLines(oldS);
+  const b = splitLines(newS);
   let s = 0;
   while (s < a.length && s < b.length && a[s] === b[s]) s++;
   let e = 0;
   while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
   return { ctxBefore: a.slice(0, s), removed: a.slice(s, a.length - e), added: b.slice(s, b.length - e), ctxAfter: a.slice(a.length - e) };
 }
-/** LCS-based body for the changed middle (falls back to remove-all/add-all when huge). */
-function midOps(a: string[], b: string[]): string[] {
-  if (a.length * b.length > 4_000_000) return [...a.map((l) => '-' + l), ...b.map((l) => '+' + l)];
-  const w = b.length + 1;
-  const t = new Uint32Array((a.length + 1) * w);
-  for (let i = a.length - 1; i >= 0; i--)
-    for (let j = b.length - 1; j >= 0; j--)
-      t[i * w + j] = a[i] === b[j] ? t[(i + 1) * w + j + 1] + 1 : Math.max(t[(i + 1) * w + j], t[i * w + j + 1]);
-  const out: string[] = [];
-  let i = 0, j = 0;
-  while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j]) { out.push(' ' + a[i]); i++; j++; }
-    else if (j < b.length && (i === a.length || t[i * w + j + 1] >= t[(i + 1) * w + j])) out.push('+' + b[j++]);
-    else out.push('-' + a[i++]);
+const MAX_EDITS = 1500;
+/** Myers O(ND) diff ops, or null when the edit distance exceeds maxD. */
+function myers(a: string[], b: string[], maxD: number): string[] | null {
+  const n = a.length, m = b.length, max = Math.min(n + m, maxD), off = max + 1;
+  let v = new Int32Array(2 * max + 3);
+  const trace: Int32Array[] = [];
+  for (let d = 0; d <= max; d++) {
+    trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let x = (k === -d || (k !== d && v[off + k - 1] < v[off + k + 1])) ? v[off + k + 1] : v[off + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) { x++; y++; }
+      v[off + k] = x;
+      if (x >= n && y >= m) {
+        const out: string[] = [];
+        for (let dd = d; dd > 0; dd--) {
+          const pv = trace[dd];
+          const kk = x - y;
+          const pk = (kk === -dd || (kk !== dd && pv[off + kk - 1] < pv[off + kk + 1])) ? kk + 1 : kk - 1;
+          const px = pv[off + pk], py = px - pk;
+          while (x > px && y > py) { out.push(' ' + a[x - 1]); x--; y--; }
+          if (x === px) out.push('+' + b[--y]); else out.push('-' + a[--x]);
+        }
+        while (x > 0) out.push(' ' + a[--x]);
+        return out.reverse();
+      }
+    }
   }
-  return out;
+  return null;
 }
-function hunk(oldS: string, newS: string): { text: string; added: number; removed: number } {
+/** Body for the changed middle; remove-all/add-all fallback when the diff is too costly. */
+function midOps(a: string[], b: string[]): string[] {
+  const fallback = () => [...a.map((l) => '-' + l), ...b.map((l) => '+' + l)];
+  if (!a.length || !b.length) return fallback();
+  return myers(a, b, a.length * b.length > 4_000_000 ? MAX_EDITS : Math.max(a.length + b.length, 1)) ?? fallback();
+}
+function hunk(oldS: string, newS: string, baseLine = 1): { text: string; added: number; removed: number } {
   const d = lineDiff(oldS, newS);
   const ctxB = d.ctxBefore.slice(-3), ctxA = d.ctxAfter.slice(0, 3);
   const mid = midOps(d.removed, d.added);
   const body = [...ctxB.map((l) => ' ' + l), ...mid, ...ctxA.map((l) => ' ' + l)];
   const added = mid.filter((l) => l[0] === '+').length, removed = mid.filter((l) => l[0] === '-').length;
   const oldN = body.filter((l) => l[0] !== '+').length, newN = body.filter((l) => l[0] !== '-').length;
-  const start = d.ctxBefore.length - ctxB.length + 1;
+  const start = baseLine + d.ctxBefore.length - ctxB.length;
   return { text: `@@ -${start},${oldN} +${start},${newN} @@\n${body.join('\n')}`, added, removed };
 }
 
@@ -139,6 +164,7 @@ export class ClaudeTranscript implements TranscriptModel {
   private fileDiffs = new Map<string, FileDiff>();
   private cli: CliCall[] = [];
   private cliById = new Map<string, CliCall>();
+  private pendingDiffs = new Map<string, { path: string; edits: [string, string][] }>();
 
   ingest(records: unknown[]): void {
     for (const r of records) {
@@ -163,19 +189,24 @@ export class ClaudeTranscript implements TranscriptModel {
     }
     const msg = r.message;
     if (r.type === 'assistant') return this.assistant(r, msg, ts);
-    if (r.isMeta === true) return;
+    const meta = r.isMeta === true;
     const c = msg.content;
-    if (typeof c === 'string') return this.userText(c, ts);
+    if (typeof c === 'string') return meta ? undefined : this.userText(c, ts);
     if (!Array.isArray(c)) return;
     for (const b of c) {
       if (!isObj(b)) continue;
-      if (b.type === 'text' && typeof b.text === 'string') this.userText(b.text, ts);
+      if (b.type === 'text' && typeof b.text === 'string') { if (!meta) this.userText(b.text, ts); }
       else if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
         this.open.delete(b.tool_use_id);
         const text = resultText(b.content);
-        this.push('out', text, ts);
+        if (!meta) this.push('out', text, ts);
+        const pend = this.pendingDiffs.get(b.tool_use_id);
+        if (pend) {
+          this.pendingDiffs.delete(b.tool_use_id);
+          if (b.is_error !== true) this.applyDiff(pend.path, pend.edits);
+        }
         const call = this.cliById.get(b.tool_use_id);
-        if (call) call.resultSessionId = text.match(/session id:\s*([0-9a-f]{8}-[0-9a-f-]{27})/i)?.[1] ?? null;
+        if (call) call.resultSessionId = text.match(/session id:\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)?.[1] ?? null;
       }
     }
   }
@@ -188,7 +219,14 @@ export class ClaudeTranscript implements TranscriptModel {
 
   private assistant(r: Obj, msg: Obj, ts: number): void {
     if (typeof msg.model === 'string' && !msg.model.startsWith('<')) this._model = msg.model;
-    if (typeof msg.id === 'string' && isObj(msg.usage)) this.usage.set(msg.id, msg.usage);
+    if (typeof msg.id === 'string' && isObj(msg.usage)) {
+      const prev = this.usage.get(msg.id) ?? {};
+      const merged: Obj = { ...prev };
+      for (const [k, v] of Object.entries(msg.usage)) {
+        if (typeof v === 'number' && Number.isFinite(v)) merged[k] = Math.max(numOr(prev[k], -Infinity), v);
+      }
+      this.usage.set(msg.id, merged);
+    }
     this.lastStop = typeof msg.stop_reason === 'string' ? msg.stop_reason : null;
     this.lastApiError = r.isApiErrorMessage === true;
     if (!Array.isArray(msg.content)) return;
@@ -198,29 +236,35 @@ export class ClaudeTranscript implements TranscriptModel {
         this.push('ai', b.text, ts);
         this._now = oneLine(b.text);
       } else if (b.type === 'tool_use' && typeof b.id === 'string' && typeof b.name === 'string') {
-        if (!this.toolIds.has(b.id)) this.toolIds.add(b.id);
+        if (this.toolIds.has(b.id)) continue;
+        this.toolIds.add(b.id);
         this.open.add(b.id);
         const summary = toolSummary(b.name, b.input);
         this._now = summary;
         this.push('tool', summary, ts);
-        this.collectDiff(b.name, b.input);
-        this.collectCli(b.id, b.input, ts);
+        this.collectDiff(b.id, b.name, b.input);
+        this.collectCli(b.id, b.name, b.input, ts);
       }
     }
   }
 
-  private collectCli(id: string, input: unknown, ts: number): void {
-    if (!isObj(input) || typeof input.command !== 'string') return;
+  private collectCli(id: string, name: string, input: unknown, ts: number): void {
+    if ((name !== 'Bash' && name !== 'PowerShell') || !isObj(input) || typeof input.command !== 'string') return;
     const command = input.command;
-    const provider = /\bcodex(\.cmd|\.exe)?\s+exec\b/.test(command) ? 'codex'
-      : /(^|[\s;|&(])agy(\.exe|\.cmd)?(\s|$)/.test(command) ? 'agy' : null;
+    let provider: 'codex' | 'agy' | null = null;
+    const re = /(?:^|[;&|\n])[ \t]*(?:&[ \t]*)?["']?(?:[^\s;&|"'\n]*[\\/])?(codex|agy)(?:\.exe|\.cmd)?["']?(?=\s|$)/gi;
+    for (const m of command.matchAll(re)) {
+      const prog = m[1].toLowerCase();
+      if (prog === 'agy') { provider = 'agy'; break; }
+      if (/^\s+exec\b/i.test(command.slice(m.index + m[0].length))) { provider = 'codex'; break; }
+    }
     if (!provider) return;
     const call: CliCall = { provider, ts, command, resultSessionId: null, toolUseId: id };
     this.cli.push(call);
     this.cliById.set(id, call);
   }
 
-  private collectDiff(name: string, input: unknown): void {
+  private collectDiff(id: string, name: string, input: unknown): void {
     if (!isObj(input) || typeof input.file_path !== 'string') return;
     const edits: [string, string][] = [];
     if (name === 'Edit' && typeof input.old_string === 'string' && typeof input.new_string === 'string') edits.push([input.old_string, input.new_string]);
@@ -229,7 +273,10 @@ export class ClaudeTranscript implements TranscriptModel {
       for (const e of input.edits) if (isObj(e) && typeof e.old_string === 'string' && typeof e.new_string === 'string') edits.push([e.old_string, e.new_string]);
     }
     if (!edits.length) return;
-    const p = input.file_path;
+    this.pendingDiffs.set(id, { path: input.file_path, edits });
+  }
+
+  private applyDiff(p: string, edits: [string, string][]): void {
     const fd = this.fileDiffs.get(p) ?? { path: p, added: 0, removed: 0, unified: `--- a/${p}\n+++ b/${p}` };
     for (const [o, n] of edits) {
       const h = hunk(o, n);

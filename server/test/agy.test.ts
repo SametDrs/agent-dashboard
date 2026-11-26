@@ -2,7 +2,7 @@ import { test, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readAgyConversation } from '../src/readers/agy';
+import { AgyModel, readAgyConversation } from '../src/readers/agy';
 import { aiStep, buildAgyDb, errStep, genRow, userStep } from './helpers/agyFixture';
 
 let dir: string, db: string;
@@ -37,10 +37,33 @@ test('locked/missing/garbage db returns null, no throw', () => {
   fs.writeFileSync(bad, 'not a database at all');
   expect(readAgyConversation(bad)).toBeNull();
 });
-test('sinceIdx only ingests newer steps', () => {
-  const c = readAgyConversation(db, 1)!;
-  expect(c.model.steps()).toBe(2);
-  expect(c.maxIdx).toBe(3);
+test('sinceIdx re-reads a few steps before it; maxIdx comes from rows read', () => {
+  const f = path.join(dir, 'many.db');
+  buildAgyDb(f, { workspaceUri: 'file:///C:/x', gen: [], steps: Array.from({ length: 10 }, (_, i) => userStep('m' + i, i + 1)) });
+  const c = readAgyConversation(f, 9)!;
+  expect(c.model.steps()).toBe(6); // idx 4..9
+  expect(c.maxIdx).toBe(9);
+  expect(readAgyConversation(db, 1)!.maxIdx).toBe(3);
+});
+test('step updated in place replaces by idx, no duplicates; seq unique and monotonic', () => {
+  const row = (i: number, st: ReturnType<typeof aiStep>, status = 3) => ({
+    idx: i, step_type: st.step_type, status, metadata: st.metadata, error_details: st.err, step_payload: st.payload,
+  });
+  const m = new AgyModel();
+  m.ingest([row(0, userStep('lorem', 1)), row(1, aiStep('thinking', 2, { name: 'read_file', args: '{}' }), 1)]);
+  expect(m.openToolCall()).toBe(true);
+  m.ingest([row(1, aiStep('thinking', 2, { name: 'read_file', args: '{}' }), 3), row(2, aiStep('bye', 3))]);
+  expect(m.steps()).toBe(3);
+  expect(m.conv().map((l) => l.kind)).toEqual(['user', 'ai', 'tool', 'ai']);
+  const seqs = m.conv().map((l) => l.seq);
+  expect(new Set(seqs).size).toBe(seqs.length);
+  expect([...seqs].sort((x, y) => x - y)).toEqual(seqs);
+  expect(m.finished()).toBe('done');
+});
+test('workspace URI is percent-decoded, keeps non-ASCII, stops at non-URI char', () => {
+  const f = path.join(dir, 'uri.db');
+  buildAgyDb(f, { workspaceUri: 'file:///C:/Users/M%C3%BCnchen/a%20b/M\u00fcnchen"zz', gen: [], steps: [userStep('x', 1)] });
+  expect(readAgyConversation(f)!.cwd).toBe('C:\\Users\\M\u00fcnchen\\a b\\M\u00fcnchen');
 });
 test('tokens null when no usage rows', () => {
   const f = path.join(dir, 'nousage.db');

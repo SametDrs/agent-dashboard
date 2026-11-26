@@ -55,7 +55,6 @@ function readWindow(value: unknown, minutes: number): LimitWindow | null {
 function wholeFileHunk(content: string, add: boolean): string {
   const diff = add ? lineDiff('', content) : lineDiff(content, '');
   const lines = add ? diff.added : diff.removed;
-  if (content.endsWith('\n')) lines.pop();
   if (!lines.length) return '';
   const range = `1,${lines.length}`;
   return [add ? `@@ -0,0 +${range} @@` : `@@ -${range} +0,0 @@`,
