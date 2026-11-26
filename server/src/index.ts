@@ -17,7 +17,7 @@ import { loadSettings, parseSettings, saveSettings } from './settings';
 import { Store } from './store';
 import { DashboardWatcher, localDay } from './watcher';
 
-interface Options { home: string; port: number; dataDir: string; installBridge: boolean; distDir?: string }
+interface Options { home: string; port: number; dataDir: string; installBridge: boolean; distDir?: string; devOrigins?: boolean }
 const defaultDist = fileURLToPath(new URL('../../web/dist/', import.meta.url));
 const portInUse = 'Port 4317 kullanımda';
 // SIGHUP = console window closed, SIGBREAK = Ctrl+Break on Windows. Windows kills
@@ -226,12 +226,13 @@ export async function startServer(opts: Options) {
     if (!address || typeof address === 'string') throw new Error('Missing TCP address');
     // Only pages served by this server may connect: any other site, including another
     // local app on a different port, must not read transcripts or write settings.
-    // Requests without Origin come from non-browser clients and stay allowed.
+    // Vite origins are accepted only in development. Non-browser clients can omit Origin.
     const origins = new Set([`http://127.0.0.1:${address.port}`, `http://localhost:${address.port}`].map(o => new URL(o).origin));
+    const devOrigins = opts.devOrigins ? new Set(['http://localhost:5173', 'http://127.0.0.1:5173']) : undefined;
     http.on('upgrade', (req, socket, head) => {
       if (!ready || req.url !== '/ws') { socket.destroy(); return; }
       const origin = req.headers.origin;
-      if (origin !== undefined) {
+      if (origin !== undefined && !devOrigins?.has(origin)) {
         let allowed = false;
         try { allowed = origins.has(new URL(origin).origin); } catch { /* malformed or "null" */ }
         if (!allowed) { socket.destroy(); return; }
@@ -328,7 +329,8 @@ export function sameFile(a: string, b: string, platform = process.platform) {
 
 if (process.argv[1] && sameFile(process.argv[1], fileURLToPath(import.meta.url))) {
   const home = homedir();
-  void startServer({ home, port: 4317, dataDir: paths(home).dataDir, installBridge: true }).catch(error => {
+  const devOrigins = process.env.npm_lifecycle_event === 'dev:server' && process.argv[2] === '--dev-origins';
+  void startServer({ home, port: 4317, dataDir: paths(home).dataDir, installBridge: true, devOrigins }).catch(error => {
     if (error instanceof Error && error.name === 'AbortError') return;
     if (!(error instanceof Error && error.message === portInUse)) console.error(error);
     process.exitCode = 1;

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "dev:server": "tsx server/src/index.ts",
+    "dev:server": "tsx server/src/index.ts --dev-origins",
     "build": "vite build",
     "start": "tsx server/src/index.ts",
     "unbridge": "tsx scripts/unbridge.ts"

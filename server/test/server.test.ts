@@ -440,6 +440,19 @@ test('WebSocket accepts only the server origin or no origin', async () => {
   }
 });
 
+test.each([false, true])('Vite WebSocket origins require devOrigins (%s)', async devOrigins => {
+  await enableIpc();
+  server = await startServer({ ...options(), ...(devOrigins ? { devOrigins: true } : {}) });
+  for (const origin of ['http://localhost:5173', 'http://127.0.0.1:5173']) {
+    const client = await handshake(origin);
+    expect(client.opened, origin).toBe(devOrigins);
+    if (devOrigins) await vi.waitFor(() => expect(client.inbox.some(m => m.type === 'snapshot')).toBe(true));
+  }
+  for (const origin of ['https://localhost:5173', 'http://localhost:5174', 'http://localhost:5173/path']) {
+    expect((await handshake(origin)).opened, origin).toBe(false);
+  }
+});
+
 const shutdownSignals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'];
 for (const name of ['SIGHUP', 'SIGBREAK'] as const) {
   test(`${name} restores the bridge, removes listeners and exits`, async () => {
