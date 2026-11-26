@@ -14,8 +14,7 @@ Workflow: duo-orchestration (Claude + Codex, cross-family review, critical swap 
 | T6 agy usage poller | 79e05c2 | Sol high |
 
 ## Next
-1. **Astra high (ro) review of fb1fe7d** (critical swap rule; one swap used — if still failing, tell the user).
-   Files: server/src/bridge/statusline.ts, scripts/unbridge.ts, server/test/bridge.test.ts.
+1. T5 closed: Astra review of fb1fe7d → user chose to fix stale-lock race, uninstall lock and reader filter (Opus fix + manager fix for final-attempt 'busy'); rest documented below.
 2. T7 linking → T8 store/status machine → T9 daily tokens → T10 watcher/WS/lifecycle (Astra xhigh + reviewer-critical) → T11 web shell (1:1 from referans/mockup.html) → T12 terminal/settings/chart/sounds/mini → T13 E2E + README.
 3. Phase-end batched cross-family review.
 
@@ -28,6 +27,20 @@ Workflow: duo-orchestration (Claude + Codex, cross-family review, critical swap 
 - Real `~/.claude/statusline.ps1` currently has NO agent-dashboard block (verified grep count 0 on 2026-11-26).
 - At the end: restore and verify byte-identical (`fc /b` vs backup), delete the backup only after that.
 - Tests must never touch the real file.
+
+## Known bridge limitations (accepted 2026-11-26, Astra review of fb1fe7d)
+Accepted as edge cases for a single-user local tool; revisit only if they bite.
+- Two separate checkouts use separate locks for the same `statusline.ps1` → both can claim ownership (statusline.ts ~262).
+- Foreign-owner liveness checks PID only; Windows PID reuse can block install/recovery until that process exits (~209).
+- BOM-less script embeds the outDir path as raw UTF-8; non-ASCII paths may break under PowerShell 5.1 legacy code page (~35).
+- Marker detection also matches marker lines inside PowerShell here-strings (~57).
+- An editor save between the expected-byte check and rename can be overwritten on uninstall (~121).
+
+Open findings from the Astra review of the lock-takeover fix (deferred by user to phase-end review; consider replacing the file lock with port-based single-instance + unbridge-only lock):
+- removeStaleLock: a claimant paused >5s between `wx` claim create and PID write can be skipped → two contenders may both take over (~243).
+- releaseLock: two concurrent uninstalls in one process can both see `self`; the second unlink may delete another process's fresh lock (~281).
+- Eight claimants crashing mid-takeover exhaust `maxClaimGenerations` → uninstall returns `not-owner` forever (~236).
+- Crash after stale-lock delete but before claim cleanup leaves the claim file on disk (~253).
 
 ## Gotchas
 - `node:sqlite` must be imported via `server/src/util/sqlite.ts` (vitest strips `node:`).

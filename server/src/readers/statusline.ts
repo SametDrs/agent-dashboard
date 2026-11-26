@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import { isStatuslineSnapshot } from '../bridge/statusline';
 import type { LimitWindow } from '../../../shared/types';
 
 interface Statusline {
@@ -26,6 +28,8 @@ function limit(value: unknown): LimitWindow | null {
 }
 
 export function readStatusline(file: string): Statusline | null {
+  // The bridge stages complete `<guid>.tmp` files next to the snapshots before publishing them.
+  if (!isStatuslineSnapshot(path.basename(file))) return null;
   try {
     // The handle pins the same snapshot for both JSON and mtime across a concurrent rename.
     const fd = fs.openSync(file, 'r');

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -162,8 +162,11 @@ interface Owner { pid: number; startedAt: number }
 const self: Owner = { pid: process.pid, startedAt: Math.round(performance.timeOrigin) };
 const processStartedAt = Date.now() - process.uptime() * 1000;
 const youngLockMs = 5_000;
+const maxClaimGenerations = 8;
 
-type LockState = { kind: 'none' } | { kind: 'self' | 'live' | 'stale'; bytes: Buffer };
+/** `id` names the file itself (device, inode/file ID, birth and modification time), not just its path. */
+type LockFile = { bytes: Buffer; id: string };
+type LockState = { kind: 'none' } | ({ kind: 'self' | 'live' | 'stale' } & LockFile);
 
 function alive(pid: number): boolean {
   try {
@@ -175,12 +178,14 @@ function alive(pid: number): boolean {
 }
 
 async function lockState(lock: string): Promise<LockState> {
-  let bytes: Buffer, mtimeMs: number;
+  let bytes: Buffer, mtimeMs: number, id: string;
   try {
     const handle = await withRetry(() => fs.open(lock, 'r'));
     try {
       bytes = await handle.readFile();
-      mtimeMs = (await handle.stat()).mtimeMs;
+      const stat = await handle.stat({ bigint: true });
+      mtimeMs = Number(stat.mtimeMs);
+      id = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}:${stat.mtimeNs}`;
     } finally {
       await handle.close();
     }
@@ -197,29 +202,66 @@ async function lockState(lock: string): Promise<LockState> {
   }
   const pid = owner?.pid;
   if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) {
-    return { kind: Date.now() - mtimeMs > youngLockMs ? 'stale' : 'live', bytes };
+    return { kind: Date.now() - mtimeMs > youngLockMs ? 'stale' : 'live', bytes, id };
   }
   if (pid === self.pid) {
-    if (owner?.startedAt === self.startedAt) return { kind: 'self', bytes };
+    if (owner?.startedAt === self.startedAt) return { kind: 'self', bytes, id };
     // Same pid but started before this process: a dead previous incarnation. Otherwise
     // it is another isolate (worker) of this very process and still counts as live.
     const startedAt = owner?.startedAt;
-    return { kind: typeof startedAt === 'number' && startedAt < processStartedAt - 1000 ? 'stale' : 'live', bytes };
+    return { kind: typeof startedAt === 'number' && startedAt < processStartedAt - 1000 ? 'stale' : 'live', bytes, id };
   }
-  return { kind: alive(pid) ? 'live' : 'stale', bytes };
+  return { kind: alive(pid) ? 'live' : 'stale', bytes, id };
 }
 
-async function removeLockIfUnchanged(lock: string, bytes: Buffer): Promise<void> {
-  try {
-    if ((await fs.readFile(lock)).equals(bytes)) await withRetry(() => fs.rm(lock));
-  } catch (error) {
-    if (errorCode(error) !== 'ENOENT') throw error;
+const sameFile = (state: LockState, file: LockFile) =>
+  state.kind !== 'none' && state.id === file.id && state.bytes.equals(file.bytes);
+
+/**
+ * Deletes the stale lock `stale` unless it was already replaced. A check followed by a
+ * delete by name is not enough: two contenders can both judge the same file stale, and
+ * the slower one would then delete the fresh lock the faster one created meanwhile.
+ *
+ * So the deletion happens under a claim file named after that exact stale file and
+ * created exclusively (`wx`): only one live contender can hold it. While it is held,
+ * `lock` cannot stop being the stale file (nobody else may delete it, and `wx` creation
+ * needs the name to be free), so a re-check under the claim stays true until the delete.
+ * Once `lock` is no longer that file it can never become it again, which makes any claim
+ * on it moot. A claim whose holder died mid-takeover is skipped by moving on to the next
+ * generation, never deleted, so two contenders cannot race on deleting it either.
+ */
+async function removeStaleLock(lock: string, stale: LockFile): Promise<void> {
+  const key = createHash('sha256').update(stale.id).update('\0').update(stale.bytes).digest('hex').slice(0, 32);
+  const deadClaims: string[] = [];
+  for (let generation = 0; generation < maxClaimGenerations; generation++) {
+    const claim = `${lock}.${key}.${generation}.claim`;
+    try {
+      await withRetry(() => fs.writeFile(claim, JSON.stringify(self), { flag: 'wx', mode: 0o600 }));
+    } catch (error) {
+      if (errorCode(error) !== 'EEXIST') throw error;
+      // Live (or still being written): another contender is deleting this very lock.
+      if ((await lockState(claim)).kind !== 'stale') return;
+      deadClaims.push(claim);
+      continue;
+    }
+    let settled = false;
+    try {
+      if (sameFile(await lockState(lock), stale)) await withRetry(() => fs.rm(lock, { force: true }));
+      settled = true;
+    } finally {
+      // Ours goes in any case; dead ones only once `lock` is provably no longer the stale file.
+      for (const file of settled ? [claim, ...deadClaims] : [claim]) {
+        await withRetry(() => fs.rm(file, { force: true })).catch(() => {});
+      }
+    }
+    return;
   }
 }
 
 /** 'acquired' = created by this call, 'held' = already ours, 'busy' = live foreign owner. */
 async function acquireLock(lock: string): Promise<'acquired' | 'held' | 'busy'> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const maxAttempts = 3;
+  for (let attempt = 0; ; attempt++) {
     try {
       await withRetry(() => fs.writeFile(lock, JSON.stringify(self), { flag: 'wx', mode: 0o600 }));
       return 'acquired';
@@ -229,14 +271,17 @@ async function acquireLock(lock: string): Promise<'acquired' | 'held' | 'busy'> 
     const state = await lockState(lock);
     if (state.kind === 'self') return 'held';
     if (state.kind === 'live') return 'busy';
-    if (state.kind === 'stale') await removeLockIfUnchanged(lock, state.bytes);
+    // The last stale removal is always followed by one more create attempt, so a
+    // successful takeover on the final attempt is never reported as 'busy'.
+    if (attempt >= maxAttempts) return 'busy';
+    if (state.kind === 'stale') await removeStaleLock(lock, state);
   }
-  return 'busy';
 }
 
+/** Only our own lock is removed here; nobody else deletes a live lock, so it cannot change underneath. */
 async function releaseLock(lock: string): Promise<void> {
   const state = await lockState(lock);
-  if (state.kind === 'self' || state.kind === 'stale') await removeLockIfUnchanged(lock, state.bytes);
+  if (state.kind === 'self') await withRetry(() => fs.rm(lock, { force: true }));
 }
 
 export interface BridgeInstall {
@@ -296,8 +341,17 @@ export type UninstallResult = 'restored' | 'removed-block' | 'absent' | 'not-own
 /** Returns 'not-owner' without touching anything while another live instance owns the bridge. */
 export async function uninstallBridge(ps1: string, backup: string): Promise<UninstallResult> {
   const lock = backup + '.lock';
-  if ((await lockState(lock)).kind === 'live') return 'not-owner';
-  const result = await removeBlock(ps1, backup);
+  await fs.mkdir(path.dirname(lock), { recursive: true });
+  // Hold the lock while removing, or a dashboard starting meanwhile could claim the block we delete.
+  const acquired = await acquireLock(lock);
+  if (acquired === 'busy') return 'not-owner';
+  let result: UninstallResult;
+  try {
+    result = await removeBlock(ps1, backup);
+  } catch (error) {
+    if (acquired === 'acquired') await releaseLock(lock).catch(() => {});
+    throw error;
+  }
   // The file is already clean; a lock left behind becomes stale once this process exits.
   await releaseLock(lock).catch(() => {});
   return result;

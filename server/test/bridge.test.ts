@@ -419,3 +419,82 @@ test('install removes only stale bridge temps from outDir; readers accept only J
   expect(isStatuslineSnapshot('session.json')).toBe(true);
   expect(isStatuslineSnapshot(guid(1))).toBe(false);
 });
+
+// ---- review findings: lock takeover and uninstall races ----
+
+type BridgeModule = typeof import('../src/bridge/statusline');
+
+/** A second module instance with its own owner identity: same live pid, later start (like another isolate). */
+async function otherInstance(): Promise<BridgeModule> {
+  vi.resetModules();
+  Object.defineProperty(performance, 'timeOrigin', { value: performance.timeOrigin + 10_000, configurable: true });
+  try {
+    return await import('../src/bridge/statusline');
+  } finally {
+    Reflect.deleteProperty(performance, 'timeOrigin');
+  }
+}
+
+/** Pauses the first call of `method` on `file` until `resume()`; `reached` resolves when it is paused. */
+function pauseFirst(method: 'rm' | 'unlink' | 'readFile', file: string) {
+  let reachedResolve!: () => void, resume!: () => void;
+  const reached = new Promise<void>(r => (reachedResolve = r));
+  const gate = new Promise<void>(r => (resume = r));
+  const real = (fs[method] as (...args: unknown[]) => Promise<unknown>).bind(fs);
+  let first = true;
+  vi.spyOn(fs, method).mockImplementation((async (target: unknown, ...rest: unknown[]) => {
+    if (first && target === file) {
+      first = false;
+      reachedResolve();
+      await gate;
+    }
+    return real(target, ...rest);
+  }) as never);
+  return { reached, resume };
+}
+
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid!;
+const claimsIn = async (d: string) => (await fs.readdir(d)).filter(n => n !== path.basename(lock()) && n.startsWith(path.basename(lock())));
+
+test('two contenders that both judged one lock stale cannot both take it over', async () => {
+  const other = await otherInstance();
+  await fs.mkdir(path.dirname(backup), { recursive: true });
+  await fs.writeFile(lock(), JSON.stringify({ pid: deadPid(), startedAt: 1 }));
+  // The slow contender is held right before it deletes the stale lock.
+  const rm = pauseFirst('rm', lock());
+  const unlink = pauseFirst('unlink', lock());
+  const slow = other.installBridge(ps1, outDir, backup);
+  await Promise.race([rm.reached, unlink.reached]);
+  const fast = await install();
+  rm.resume();
+  unlink.resume();
+  const results = [fast, await slow];
+  expect(results.filter(r => r.owner)).toHaveLength(1);
+  const holder = JSON.parse(await fs.readFile(lock(), 'utf8'));
+  expect(holder.startedAt === Math.round(performance.timeOrigin)).toBe(fast.owner);
+  expect((await fs.readFile(ps1, 'utf8')).split(start)).toHaveLength(2);
+  expect(await claimsIn(path.dirname(backup))).toEqual([]);
+});
+
+test('unbridge holds the lock while removing an orphaned block, so a starting dashboard cannot claim it', async () => {
+  await install();
+  await fs.rm(lock()); // the owner vanished without its lock
+  const dashboard = await otherInstance();
+  const read = pauseFirst('readFile', ps1);
+  const unbridging = uninstall();
+  await read.reached;
+  const started = await dashboard.installBridge(ps1, outDir, backup);
+  read.resume();
+  expect(await unbridging).toBe('restored');
+  expect(started).toEqual({ installed: false, owner: false });
+  expect(await fs.readFile(ps1)).toEqual(original);
+  await expect(fs.stat(lock())).rejects.toMatchObject({ code: 'ENOENT' });
+  // A stale lock is taken over by uninstall itself, then released.
+  vi.restoreAllMocks();
+  await install();
+  await fs.writeFile(lock(), JSON.stringify({ pid: deadPid(), startedAt: 1 }));
+  expect(await uninstall()).toBe('restored');
+  expect(await fs.readFile(ps1)).toEqual(original);
+  expect(await claimsIn(path.dirname(backup))).toEqual([]);
+  await expect(fs.stat(lock())).rejects.toMatchObject({ code: 'ENOENT' });
+});

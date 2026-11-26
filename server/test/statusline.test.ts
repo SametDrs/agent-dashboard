@@ -47,3 +47,14 @@ test('missing file, partial JSON or invalid session ID returns null', () => {
     expect(readStatusline(file)).toBeNull();
   }
 });
+
+test('only published *.json snapshots are read, never a complete bridge temp', () => {
+  const content = JSON.stringify({ session_id: 'fixture', context_window: { used_percentage: 5 } });
+  for (const name of ['0123abcd-aaaa-bbbb-cccc-dddddddddddd.tmp', 'fixture.json.tmp', 'fixture']) {
+    const other = path.join(dir, name);
+    fs.writeFileSync(other, content);
+    expect(readStatusline(other)).toBeNull();
+  }
+  fs.writeFileSync(file, content);
+  expect(readStatusline(file)).toMatchObject({ sessionId: 'fixture', contextPct: 5 });
+});
