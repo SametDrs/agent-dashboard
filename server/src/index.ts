@@ -1,11 +1,12 @@
 import { once } from 'node:events';
+import { realpathSync } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import type { ConvLine, ServerMsg } from '../../shared/types';
 import { AgyUsagePoller, runAgyUsage } from './agyUsage';
@@ -19,6 +20,10 @@ import { DashboardWatcher, localDay } from './watcher';
 interface Options { home: string; port: number; dataDir: string; installBridge: boolean; distDir?: string }
 const defaultDist = fileURLToPath(new URL('../../web/dist/', import.meta.url));
 const portInUse = 'Port 4317 kullanımda';
+// SIGHUP = console window closed, SIGBREAK = Ctrl+Break on Windows. Windows kills
+// the process a few seconds after a console close, so shutdown is bounded.
+const shutdownSignals = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const;
+const shutdownTimeoutMs = 8000;
 const contentTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
@@ -76,10 +81,12 @@ function lowerBound(lines: ConvLine[], seq: number) {
 }
 
 const pageSize = 500;
+// Without beforeSeq this is the latest page and replaces the client's view (reset).
 function page(socket: WebSocket, targetId: string, lines: ConvLine[], beforeSeq?: number) {
-  const end = beforeSeq === undefined ? lines.length : lowerBound(lines, beforeSeq);
+  const older = beforeSeq !== undefined;
+  const end = older ? lowerBound(lines, beforeSeq) : lines.length;
   const start = Math.max(0, end - pageSize);
-  send(socket, { type: 'conv', targetId, lines: lines.slice(start, end), older: beforeSeq !== undefined, hasMore: start > 0 });
+  send(socket, { type: 'conv', targetId, lines: lines.slice(start, end), older, reset: !older, hasMore: start > 0 });
 }
 
 export async function startServer(opts: Options) {
@@ -123,11 +130,12 @@ export async function startServer(opts: Options) {
       const seq = cursors.get(targetId);
       if (seq === undefined || client.readyState !== WebSocket.OPEN) continue;
       lines ??= target.model.conv();
+      // reset: the transcript was replaced or lines at or below the cursor changed in place.
       if (reset) page(client, targetId, lines);
       else {
         const first = lowerBound(lines, seq + 1);
         for (let i = first; i < lines.length && client.readyState === WebSocket.OPEN; i += pageSize) {
-          send(client, { type: 'conv', targetId, lines: lines.slice(i, i + pageSize), older: false, hasMore: i > 0 });
+          send(client, { type: 'conv', targetId, lines: lines.slice(i, i + pageSize), older: false, reset: false, hasMore: i > 0 });
         }
       }
       cursors.set(targetId, lines.at(-1)?.seq ?? -1);
@@ -213,24 +221,24 @@ export async function startServer(opts: Options) {
       });
       send(client, store.snapshot());
     });
+    const address = http.address();
+    if (!address || typeof address === 'string') throw new Error('Missing TCP address');
+    // Only pages served by this server may connect: any other site, including another
+    // local app on a different port, must not read transcripts or write settings.
+    // Requests without Origin come from non-browser clients and stay allowed.
+    const origins = new Set([`http://127.0.0.1:${address.port}`, `http://localhost:${address.port}`].map(o => new URL(o).origin));
     http.on('upgrade', (req, socket, head) => {
       if (!ready || req.url !== '/ws') { socket.destroy(); return; }
-      // A browser on another site must not be able to subscribe to local transcripts.
-      if (req.headers.origin) {
-        try {
-          const origin = new URL(req.headers.origin);
-          if (!['http:', 'https:'].includes(origin.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) {
-            socket.destroy();
-            return;
-          }
-        } catch { socket.destroy(); return; }
+      const origin = req.headers.origin;
+      if (origin !== undefined) {
+        let allowed = false;
+        try { allowed = origins.has(new URL(origin).origin); } catch { /* malformed or "null" */ }
+        if (!allowed) { socket.destroy(); return; }
       }
       ws.handleUpgrade(req, socket, head, client => ws.emit('connection', client));
     });
     store.on('msg', broadcast);
     ready = true;
-    const address = http.address();
-    if (!address || typeof address === 'string') throw new Error('Missing TCP address');
     return address.port;
   }
 
@@ -245,6 +253,8 @@ export async function startServer(opts: Options) {
     }
     clearInterval(tick);
     store.off('msg', broadcast);
+    // Restore the user's statusline first: a console close leaves only seconds.
+    if (owner) await attempt(() => uninstallBridge(roots.statuslinePs1, backup));
     await attempt(() => poller?.stop());
     await attempt(() => watcher?.close());
     for (const client of ws.clients) await attempt(() => client.terminate());
@@ -252,15 +262,13 @@ export async function startServer(opts: Options) {
     for (const socket of connections) await attempt(() => socket.destroy());
     await attempt(() => new Promise<void>((resolve, reject) => ws.close(error => error ? reject(error) : resolve())));
     subscriptions.clear();
-    if (owner) await attempt(() => uninstallBridge(roots.statuslinePs1, backup));
     await attempt(() => daily?.save());
     // Keep the port reserved until restoration and persistence have finished.
     if (http.listening) await attempt(() => new Promise<void>((resolve, reject) => {
       http.close(error => error ? reject(error) : resolve());
       http.closeAllConnections();
     }));
-    process.off('SIGINT', signal);
-    process.off('SIGTERM', signal);
+    for (const name of shutdownSignals) process.off(name, signal);
     if (errors.length) throw new AggregateError(errors, 'Dashboard shutdown failed');
   }
   function close() {
@@ -268,11 +276,26 @@ export async function startServer(opts: Options) {
     abort.abort();
     return closing ??= dispose();
   }
-  function signal() {
-    void close().catch(error => { console.error(error); process.exitCode = 1; });
+  let signaled = false;
+  function signal(name: NodeJS.Signals) {
+    if (signaled) {
+      console.error(`${name}: forcing exit`);
+      process.exit(1);
+      return;
+    }
+    signaled = true;
+    // Kept referenced: a stalled shutdown with no other handles must still exit 1
+    // here rather than drain silently. Cleared before the normal exit below.
+    const timer = setTimeout(() => {
+      console.error('Shutdown timed out: forcing exit');
+      process.exit(1);
+    }, shutdownTimeoutMs);
+    void close().then(() => undefined, error => { console.error(error); return 1; }).then(code => {
+      clearTimeout(timer);
+      process.exit(code);
+    });
   }
-  process.on('SIGINT', signal);
-  process.on('SIGTERM', signal);
+  for (const name of shutdownSignals) process.on(name, signal);
   try {
     const port = await starting;
     abort.signal.throwIfAborted();
@@ -283,7 +306,15 @@ export async function startServer(opts: Options) {
   }
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+/** Same file after resolving junctions/symlinks; drive letter and case insensitive on win32. */
+export function sameFile(a: string, b: string, platform = process.platform) {
+  try {
+    const [x, y] = [realpathSync(path.resolve(a)), realpathSync(path.resolve(b))];
+    return platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+  } catch { return false; }
+}
+
+if (process.argv[1] && sameFile(process.argv[1], fileURLToPath(import.meta.url))) {
   const home = homedir();
   void startServer({ home, port: 4317, dataDir: paths(home).dataDir, installBridge: true }).catch(error => {
     if (error instanceof Error && error.name === 'AbortError') return;

@@ -63,11 +63,33 @@ interface StepState {
   lines: { kind: ConvLine['kind']; text: string }[]; task: string; now: string;
 }
 
+/** Lines per step in seq space (a step emits at most 2). */
+const SEQ_STRIDE = 4;
+
+function lastSeq(sorted: StepState[]): number {
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const s = sorted[i];
+    if (s.lines.length) return s.idx * SEQ_STRIDE + s.lines.length - 1;
+  }
+  return -1;
+}
+
+/** Whether replacing `old` with `next` changes any conv() line with seq <= top. */
+function rewrites(old: StepState | undefined, next: StepState, top: number): boolean {
+  const n = Math.max(old?.lines.length ?? 0, next.lines.length);
+  for (let i = 0; i < n && next.idx * SEQ_STRIDE + i <= top; i++) {
+    const a = old?.lines[i], b = next.lines[i];
+    if (!a || !b || a.kind !== b.kind || a.text !== b.text || old!.ts !== next.ts) return true;
+  }
+  return false;
+}
+
 export class AgyModel implements TranscriptModel {
   private byIdx = new Map<number, StepState>();
   private cache: StepState[] | null = null;
   private _model: string | null = null;
   private _tokens: Tokens | null = null;
+  private rewritten = false;
 
   private sorted(): StepState[] {
     return this.cache ??= [...this.byIdx.values()].sort((x, y) => x.idx - y.idx);
@@ -91,14 +113,31 @@ export class AgyModel implements TranscriptModel {
     this._model = model;
   }
 
-  /** Steps are keyed by idx: re-ingesting an updated step replaces the old one. */
+  /**
+   * Steps are keyed by idx: re-ingesting an updated step replaces the old one. An update can
+   * change, add or remove lines whose seq is not above the last conv() seq before this call
+   * (status change of an earlier step, growing AI text). Those are not appends, so they are
+   * recorded for takeRewritten().
+   */
   ingest(records: unknown[]): void {
+    const before = this.sorted();
+    const top = before.length ? lastSeq(before) : -1;
     for (const rec of records) {
       try {
         const st = this.step(rec as AgyStepRow);
-        if (st) { this.byIdx.set(st.idx, st); this.cache = null; }
+        if (!st) continue;
+        if (!this.rewritten && rewrites(this.byIdx.get(st.idx), st, top)) this.rewritten = true;
+        this.byIdx.set(st.idx, st);
+        this.cache = null;
       } catch { /* unknown record ignored */ }
     }
+  }
+
+  /** True if lines at or below an earlier last seq changed since the previous call; clears the flag. */
+  takeRewritten(): boolean {
+    const rewritten = this.rewritten;
+    this.rewritten = false;
+    return rewritten;
   }
 
   private step(r: AgyStepRow): StepState | null {
@@ -176,7 +215,7 @@ export class AgyModel implements TranscriptModel {
   }
   /** seq = idx * 4 + position inside the step: unique and monotonic. */
   conv(): ConvLine[] {
-    return this.sorted().flatMap((s) => s.lines.map((l, i) => ({ seq: s.idx * 4 + i, kind: l.kind, text: l.text, ts: s.ts })));
+    return this.sorted().flatMap((s) => s.lines.map((l, i) => ({ seq: s.idx * SEQ_STRIDE + i, kind: l.kind, text: l.text, ts: s.ts })));
   }
   diffs(): FileDiff[] { return []; }
 }

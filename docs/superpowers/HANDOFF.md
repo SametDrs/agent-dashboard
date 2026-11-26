@@ -42,6 +42,16 @@ Open findings from the Astra review of the lock-takeover fix (deferred by user t
 - Eight claimants crashing mid-takeover exhaust `maxClaimGenerations` → uninstall returns `not-owner` forever (~236).
 - Crash after stale-lock delete but before claim cleanup leaves the claim file on disk (~253).
 
+## T10 notes (2026-11-26)
+- WS protocol: `conv` ServerMsg has `reset: boolean` — `true` = replace the client's lines (subscribe or in-place agy rewrite), `older` reply = prepend, otherwise append. T12 client MUST handle it; a reset drops older pages the client loaded.
+- WS Origin allowlist is exactly `http://127.0.0.1:<port>` and `http://localhost:<port>`. When T11 adds a Vite dev proxy for `/ws`, add `http://localhost:5173` (dev only).
+- Signals SIGINT/SIGTERM/SIGHUP/SIGBREAK shut down; second signal or 8 s timeout forces exit(1). Tests that emit signals must mock `process.exit`.
+- Deferred findings (Astra review of the T10 fix; revisit at phase end):
+  - startServer calls process.exit after its own cleanup; two in-process instances on different ports could kill each other's cleanup (index.ts ~295). Port is fixed 4317 in practice.
+  - `older` requests carry no reset generation; a reset + many appends between client request and server handling can skip lines (index.ts ~206). Handle in T12 client (e.g. drop `older` replies after a reset).
+  - Origin parsing accepts allowed origin followed by a path (index.ts ~235).
+  - Lowercased realpath entry check can conflate files in case-sensitive Windows dirs (index.ts ~313).
+
 ## Gotchas
 - `node:sqlite` must be imported via `server/src/util/sqlite.ts` (vitest strips `node:`).
 - `codex exec resume` runs read-only → do fixes with a fresh `-s workspace-write` call.

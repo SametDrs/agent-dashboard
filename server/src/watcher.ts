@@ -1,4 +1,3 @@
-import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
@@ -102,6 +101,19 @@ function watchAnchor(dir: string) {
   return dir;
 }
 
+// events.once() rejects on any 'error' before 'ready'. chokidar errors can be
+// transient (EPERM on a busy file), so they are logged by the caller's error
+// listener and startup keeps waiting; only an abort ends the wait early.
+function ready(watcher: FSWatcher, signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) { reject(signal.reason); return; }
+    const done = () => { signal.removeEventListener('abort', aborted); resolve(); };
+    const aborted = () => { watcher.off('ready', done); reject(signal.reason); };
+    watcher.once('ready', done);
+    signal.addEventListener('abort', aborted, { once: true });
+  });
+}
+
 export class DashboardWatcher {
   private readonly transcripts = new Map<string, Transcript>();
   private readonly lives = new Map<string, ClaudeLive>();
@@ -171,7 +183,7 @@ export class DashboardWatcher {
     this.watcher.on('error', error => console.error('Watcher:', error));
     // Collect initial add events first. Queue live reads behind that baseline
     // so an append racing a baseline read always uses the same tail offset.
-    await once(this.watcher, 'ready', { signal });
+    await ready(this.watcher, signal);
     this.scanning = false;
     const baseline = this.flush(signal);
     this.work = baseline.catch(() => {});
@@ -258,9 +270,12 @@ export class DashboardWatcher {
         cwd: null, identity, mtime, days: {},
       };
     }
+    // Subscribers need the full page again when lines they already hold changed.
+    let resend = reset;
     if (entry.model instanceof AgyModel) {
       const result = readAgyConversation(file, entry.maxIdx, entry.model);
       if (!result) return;
+      resend ||= entry.model.takeRewritten();
       entry.maxIdx = result.maxIdx;
       entry.cwd = result.cwd;
       // gen_metadata exposes a conversation total, without a verified call date.
@@ -290,7 +305,7 @@ export class DashboardWatcher {
     entry.fields = summarize(entry.model);
     this.transcripts.set(file, entry);
     if (!cached) this.daily.update(file, mtime, entry.days, kind);
-    if (entry.id) changes.set(entry.id, reset);
+    if (entry.id) changes.set(entry.id, resend || !!changes.get(entry.id));
   }
 
   private reconcile() {

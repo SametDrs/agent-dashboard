@@ -36,7 +36,9 @@ export type ServerMsg =
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
   | { type: 'event'; kind: EventKind; msg: string; agentId: string | null }
-  | { type: 'conv'; targetId: string; lines: ConvLine[]; older: boolean; hasMore: boolean }
+  // reset: replace the held lines (subscribe, transcript replaced, lines changed in place);
+  // older: prepend a page requested with 'older'; neither: append lines after the last seq.
+  | { type: 'conv'; targetId: string; lines: ConvLine[]; older: boolean; reset: boolean; hasMore: boolean }
   | { type: 'diff'; targetId: string; files: FileDiff[] }
   | { type: 'daily'; daily: DailyTokens[] } | { type: 'settings'; settings: ServerSettings };
 export type ClientMsg =

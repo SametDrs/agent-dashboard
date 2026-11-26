@@ -60,6 +60,39 @@ test('step updated in place replaces by idx, no duplicates; seq unique and monot
   expect([...seqs].sort((x, y) => x - y)).toEqual(seqs);
   expect(m.finished()).toBe('done');
 });
+test('takeRewritten flags in-place changes at or below the previous last seq, not appends', () => {
+  const row = (i: number, st: ReturnType<typeof aiStep>, status = st.status) => ({
+    idx: i, step_type: st.step_type, status, metadata: st.metadata, error_details: st.err, step_payload: st.payload,
+  });
+  const m = new AgyModel();
+  const running = { ...errStep('x', 3), err: null };
+  m.ingest([row(0, userStep('go', 1)), row(1, aiStep('plan', 2, { name: 'run', args: '{}' })), row(2, running, 1)]);
+  expect(m.takeRewritten()).toBe(false);
+  // An unchanged re-read (REREAD) plus a new step and the running step erroring in one batch: all appends.
+  m.ingest([row(1, aiStep('plan', 2, { name: 'run', args: '{}' })), row(2, errStep('early', 3)), row(3, aiStep('next', 4))]);
+  expect(m.takeRewritten()).toBe(false);
+  expect(m.conv().map((l) => l.seq)).toEqual([0, 4, 5, 8, 12]);
+  // Error text of an already sent step changes.
+  m.ingest([row(2, errStep('late', 3))]);
+  expect(m.takeRewritten()).toBe(true);
+  expect(m.takeRewritten()).toBe(false);
+  // Growing AI text of the newest sent step.
+  m.ingest([row(3, aiStep('next and more', 4))]);
+  expect(m.takeRewritten()).toBe(true);
+  // A tool call added to the newest step lands above the last seq: append.
+  m.ingest([row(3, aiStep('next and more', 4, { name: 'grep', args: '{}' }))]);
+  expect(m.takeRewritten()).toBe(false);
+  // A line removed at the last seq.
+  m.ingest([row(3, aiStep('next and more', 4)), row(4, aiStep('tail', 5))]);
+  expect(m.takeRewritten()).toBe(true);
+  // A step with lines inserted below the last seq.
+  m.ingest([row(6, aiStep('after gap', 7))]);
+  expect(m.takeRewritten()).toBe(false);
+  m.ingest([row(5, aiStep('gap', 6))]);
+  expect(m.takeRewritten()).toBe(true);
+  m.ingest([row(4, aiStep('tail', 9))]); // timestamp change of a sent line
+  expect(m.takeRewritten()).toBe(true);
+});
 test('workspace URI is percent-decoded, keeps non-ASCII, stops at non-URI char', () => {
   const f = path.join(dir, 'uri.db');
   buildAgyDb(f, { workspaceUri: 'file:///C:/Users/M%C3%BCnchen/a%20b/M\u00fcnchen"zz', gen: [], steps: [userStep('x', 1)] });
