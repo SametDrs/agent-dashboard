@@ -14,6 +14,8 @@ Workflow: duo-orchestration (Claude + Codex, cross-family review, critical swap 
 | T6 agy usage poller | 79e05c2 | Sol high |
 
 ## Next
+0. Status 2026-11-26 17:20: T1–T10 done and pushed to private repo github.com/SametDrs/agent-dashboard (166 passed, 1 skipped, tsc clean). Resume at T11.
+   Known agy reader limit: a same-length payload edit is detected only if another signature field changes.
 1. T5 closed: Astra review of fb1fe7d → user chose to fix stale-lock race, uninstall lock and reader filter (Opus fix + manager fix for final-attempt 'busy'); rest documented below.
 2. T7 linking → T8 store/status machine → T9 daily tokens → T10 watcher/WS/lifecycle (Astra xhigh + reviewer-critical) → T11 web shell (1:1 from referans/mockup.html) → T12 terminal/settings/chart/sounds/mini → T13 E2E + README.
 3. Phase-end batched cross-family review.

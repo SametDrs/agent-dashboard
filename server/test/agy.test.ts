@@ -1,8 +1,10 @@
-import { test, expect, beforeAll, afterAll } from 'vitest';
+import { test, expect, beforeAll, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AgyModel, readAgyConversation } from '../src/readers/agy';
+import * as protobuf from '../src/util/protobuf';
+import { DatabaseSync } from '../src/util/sqlite';
 import { aiStep, buildAgyDb, errStep, genRow, userStep } from './helpers/agyFixture';
 
 let dir: string, db: string;
@@ -44,6 +46,57 @@ test('sinceIdx re-reads a few steps before it; maxIdx comes from rows read', () 
   expect(c.model.steps()).toBe(6); // idx 4..9
   expect(c.maxIdx).toBe(9);
   expect(readAgyConversation(db, 1)!.maxIdx).toBe(3);
+});
+test('cached refresh decodes only changed and new steps', () => {
+  const f = path.join(dir, 'refresh.db');
+  const steps = [userStep('go', 1), aiStep('first', 2), aiStep('last', 3)];
+  buildAgyDb(f, { workspaceUri: 'file:///C:/x', gen: [], steps });
+  const model = readAgyConversation(f)!.model as AgyModel;
+  const changed = aiStep('first and more', 2);
+  const added = aiStep('new', 4);
+  const writer = new DatabaseSync(f);
+  try {
+    writer.prepare('UPDATE steps SET step_payload = ? WHERE idx = 1').run(changed.payload);
+    writer.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (?, ?, ?, ?, ?)')
+      .run(3, added.step_type, added.status, added.metadata, added.payload);
+  } finally {
+    writer.close();
+  }
+
+  const decode = vi.spyOn(protobuf, 'decode');
+  try {
+    const refreshed = readAgyConversation(f, undefined, model)!;
+    expect(refreshed.model).toBe(model);
+    expect(refreshed.maxIdx).toBe(3);
+    expect(model.conv().map((line) => line.text)).toEqual(['go', 'first and more', 'last', 'new']);
+    expect(decode.mock.calls.map(([bytes]) => bytes)).toEqual([changed.metadata, changed.payload, added.metadata, added.payload]);
+    decode.mockClear();
+    expect(readAgyConversation(f, undefined, model)).not.toBeNull();
+    expect(decode).not.toHaveBeenCalled();
+  } finally {
+    decode.mockRestore();
+  }
+});
+test('cached refresh flags deletions only when they remove visible lines', () => {
+  const f = path.join(dir, 'delete.db');
+  const silent = { ...errStep('unused', 2), status: 3, err: null };
+  const steps = [userStep('go', 1), silent, aiStep('answer', 3), silent];
+  buildAgyDb(f, { workspaceUri: 'file:///C:/x', gen: [], steps });
+  const model = readAgyConversation(f)!.model as AgyModel;
+  const writer = new DatabaseSync(f);
+  try {
+    writer.prepare('DELETE FROM steps WHERE idx IN (1, 3)').run();
+    expect(readAgyConversation(f, undefined, model)!.maxIdx).toBe(2);
+    expect(model.steps()).toBe(2);
+    expect(model.takeRewritten()).toBe(false);
+
+    writer.prepare('DELETE FROM steps WHERE idx = 2').run();
+    expect(readAgyConversation(f, undefined, model)!.maxIdx).toBe(0);
+    expect(model.conv().map((line) => line.text)).toEqual(['go']);
+    expect(model.takeRewritten()).toBe(true);
+  } finally {
+    writer.close();
+  }
 });
 test('step updated in place replaces by idx, no duplicates; seq unique and monotonic', () => {
   const row = (i: number, st: ReturnType<typeof aiStep>, status = 3) => ({

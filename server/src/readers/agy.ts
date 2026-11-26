@@ -58,10 +58,26 @@ function oneLine(s: string, n = 120): string {
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 }
 
-interface StepState {
-  idx: number; ts: number; status: number; type: number; hasToolCall: boolean;
+type StepSignature = Omit<AgyStepRow, 'step_payload'> & { payload_length: number | null };
+
+function sameBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
+  return a === b || (a !== null && b !== null && Buffer.from(a.buffer, a.byteOffset, a.byteLength).equals(b));
+}
+
+function sameSignature(old: StepSignature, next: StepSignature): boolean {
+  return old.step_type === next.step_type && old.status === next.status
+    && old.payload_length === next.payload_length && sameBytes(old.metadata, next.metadata)
+    && sameBytes(old.error_details, next.error_details);
+}
+
+interface StepState extends StepSignature {
+  ts: number; hasToolCall: boolean;
   lines: { kind: ConvLine['kind']; text: string }[]; task: string; now: string;
 }
+
+const refreshSnapshot = Symbol('refreshSnapshot');
+const STEP_COLUMNS = 'idx, step_type, status, metadata, error_details';
+const STEP_BATCH_SIZE = 500;
 
 /** Lines per step in seq space (a step emits at most 2). */
 const SEQ_STRIDE = 4;
@@ -120,8 +136,38 @@ export class AgyModel implements TranscriptModel {
    * recorded for takeRewritten(). A full snapshot also invalidates steps missing from the source.
    */
   ingest(records: unknown[], full = false): void {
+    this.ingestSteps(records, full ? new Map() : this.byIdx);
+  }
+
+  [refreshSnapshot](db: DatabaseSync, gen: Uint8Array[]): number {
+    // SQLite can read the length of a BLOB without loading its contents.
+    const signatures = db.prepare(
+      `SELECT ${STEP_COLUMNS}, length(step_payload) AS payload_length FROM steps WHERE idx > -1 ORDER BY idx`,
+    ).all() as unknown as StepSignature[];
+    const next = new Map<number, StepState>();
+    const changed: number[] = [];
+    for (const signature of signatures) {
+      const old = this.byIdx.get(signature.idx);
+      if (old && sameSignature(old, signature)) next.set(signature.idx, old);
+      else changed.push(signature.idx);
+    }
+
+    const records: AgyStepRow[] = [];
+    for (let i = 0; i < changed.length; i += STEP_BATCH_SIZE) {
+      const batch = changed.slice(i, i + STEP_BATCH_SIZE);
+      const rows = db.prepare(
+        `SELECT ${STEP_COLUMNS}, step_payload FROM steps WHERE idx IN (${batch.map(() => '?').join(', ')}) ORDER BY idx`,
+      ).all(...batch) as unknown as AgyStepRow[];
+      for (const row of rows) records.push(row);
+    }
+
+    this.setGen(gen);
+    if (changed.length || next.size !== this.byIdx.size) this.ingestSteps(records, next);
+    return signatures.at(-1)?.idx ?? -1;
+  }
+
+  private ingestSteps(records: unknown[], next: Map<number, StepState>): void {
     const top = lastSeq(this.sorted());
-    const next = full ? new Map<number, StepState>() : this.byIdx;
     for (const rec of records) {
       try {
         const st = this.step(rec as AgyStepRow);
@@ -131,11 +177,13 @@ export class AgyModel implements TranscriptModel {
         this.cache = null;
       } catch { /* unknown record ignored */ }
     }
-    if (full) {
-      for (const idx of this.byIdx.keys()) {
-        if (!next.has(idx)) {
-          this.rewritten = true;
-          break;
+    if (next !== this.byIdx) {
+      if (!this.rewritten) {
+        for (const [idx, old] of this.byIdx) {
+          if (!next.has(idx) && old.lines.length > 0 && idx * SEQ_STRIDE <= top) {
+            this.rewritten = true;
+            break;
+          }
         }
       }
       this.byIdx = next;
@@ -143,7 +191,7 @@ export class AgyModel implements TranscriptModel {
     }
   }
 
-  /** Clears and returns the flag for changed lines at or below the old cursor or deleted steps. */
+  /** Clears and returns the flag for changed or removed lines at or below the old cursor. */
   takeRewritten(): boolean {
     const rewritten = this.rewritten;
     this.rewritten = false;
@@ -155,7 +203,9 @@ export class AgyModel implements TranscriptModel {
     const meta = decode(Buffer.from(r.metadata ?? []));
     const payload = decode(Buffer.from(r.step_payload ?? []));
     const st: StepState = {
-      idx: r.idx, ts: tsOf(meta) ?? 0, status: r.status, type: r.step_type, hasToolCall: false, lines: [], task: '', now: '',
+      idx: r.idx, step_type: r.step_type, status: r.status, metadata: r.metadata ?? null,
+      error_details: r.error_details ?? null, payload_length: r.step_payload?.byteLength ?? null,
+      ts: tsOf(meta) ?? 0, hasToolCall: false, lines: [], task: '', now: '',
     };
     const push = (kind: ConvLine['kind'], text: string) => { if (text) st.lines.push({ kind, text }); };
     switch (r.step_type) {
@@ -214,14 +264,14 @@ export class AgyModel implements TranscriptModel {
     const l = this.last();
     if (!l) return null;
     if (l.status === ERROR) return 'err';
-    if (l.status === DONE && l.type === 15 && !l.hasToolCall) return 'done';
+    if (l.status === DONE && l.step_type === 15 && !l.hasToolCall) return 'done';
     return null;
   }
   openToolCall(): boolean {
     const l = this.last();
     if (!l) return false;
     if (l.status !== DONE && l.status !== CANCELLED && l.status !== ERROR) return true;
-    return l.type === 15 && l.hasToolCall;
+    return l.step_type === 15 && l.hasToolCall;
   }
   /** seq = idx * 4 + position inside the step: unique and monotonic. */
   conv(): ConvLine[] {
@@ -236,24 +286,30 @@ export function readAgyConversation(dbFile: string, sinceIdx?: number, model?: A
   try {
     const mtime = fs.statSync(dbFile).mtimeMs;
     db = new DatabaseSync(dbFile, { readOnly: true });
-    // A cached model needs the complete snapshot to catch edits and deletes at any index.
-    const partial = sinceIdx !== undefined && model === undefined;
-    const steps = db.prepare(
-      'SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps WHERE idx > ? ORDER BY idx',
-    ).all(partial ? Math.max(0, sinceIdx - REREAD) - 1 : -1) as unknown as AgyStepRow[];
+    // Keep the signature scan and payload batches on the same snapshot until close().
+    if (model) db.exec('BEGIN');
     const gen = (db.prepare('SELECT data FROM gen_metadata ORDER BY idx').all() as unknown as { data: Uint8Array }[])
       .map((r) => r.data);
     const traj = db.prepare('SELECT data FROM trajectory_metadata_blob').all() as unknown as { data: Uint8Array }[];
-    const maxIdx = Math.max(steps.at(-1)?.idx ?? -1, partial ? sinceIdx : -1);
 
     let cwd: string | null = null;
     for (const t of traj) {
       const m = Buffer.from(t.data).toString('utf8').match(URI_RE);
       if (m) { cwd = uriToPath(m[0]); break; }
     }
-    model ??= new AgyModel();
-    model.setGen(gen);
-    model.ingest(steps, !partial);
+    let maxIdx: number;
+    if (model) {
+      maxIdx = model[refreshSnapshot](db, gen);
+    } else {
+      const startIdx = sinceIdx === undefined ? -1 : Math.max(0, sinceIdx - REREAD) - 1;
+      const steps = db.prepare(
+        `SELECT ${STEP_COLUMNS}, step_payload FROM steps WHERE idx > ? ORDER BY idx`,
+      ).all(startIdx) as unknown as AgyStepRow[];
+      maxIdx = Math.max(steps.at(-1)?.idx ?? -1, sinceIdx ?? -1);
+      model = new AgyModel();
+      model.setGen(gen);
+      model.ingest(steps, sinceIdx === undefined);
+    }
     return {
       cascadeId: path.basename(dbFile, '.db'),
       cwd, model, maxIdx, mtime,
