@@ -1,7 +1,31 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { DEFAULT_SETTINGS } from '../../shared/types';
 import type { ServerSettings } from '../../shared/types';
+
+const retryableRenameErrors = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const renameWait = new Int32Array(new SharedArrayBuffer(4));
+
+export function parseSettings(value: unknown, mode: 'default' | 'reject'): ServerSettings {
+  const fields = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
+  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning } = fields;
+  const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
+    if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
+    return DEFAULT_SETTINGS[key];
+  };
+
+  return {
+    stuckMinutes: typeof stuckMinutes === 'number' && Number.isInteger(stuckMinutes) && stuckMinutes >= 1
+      ? stuckMinutes : invalid('stuckMinutes'),
+    limitPct: typeof limitPct === 'number' && limitPct >= 1 && limitPct <= 100
+      ? limitPct : invalid('limitPct'),
+    agyIntervalMin: typeof agyIntervalMin === 'number' && Number.isFinite(agyIntervalMin) && agyIntervalMin >= 1
+      ? agyIntervalMin : invalid('agyIntervalMin'),
+    agyOnlyWhenRunning: typeof agyOnlyWhenRunning === 'boolean'
+      ? agyOnlyWhenRunning : invalid('agyOnlyWhenRunning'),
+  };
+}
 
 export function loadSettings(file: string): ServerSettings {
   let value: unknown;
@@ -11,23 +35,13 @@ export function loadSettings(file: string): ServerSettings {
     return { ...DEFAULT_SETTINGS };
   }
 
-  if (typeof value === 'object' && value !== null) {
-    const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning } = value as Record<string, unknown>;
-    if (
-      typeof stuckMinutes === 'number' && Number.isFinite(stuckMinutes) &&
-      typeof limitPct === 'number' && Number.isFinite(limitPct) &&
-      typeof agyIntervalMin === 'number' && Number.isFinite(agyIntervalMin) &&
-      typeof agyOnlyWhenRunning === 'boolean'
-    ) {
-      return { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning };
-    }
-  }
-  return { ...DEFAULT_SETTINGS };
+  return parseSettings(value, 'default');
 }
 
 export function saveSettings(file: string, settings: ServerSettings): void {
   const contents = JSON.stringify(settings, null, 2) + '\n';
   const temp = `${file}.${randomUUID()}.tmp`;
+  mkdirSync(dirname(file), { recursive: true });
   const fd = openSync(temp, 'wx');
   try {
     try {
@@ -35,7 +49,17 @@ export function saveSettings(file: string, settings: ServerSettings): void {
     } finally {
       closeSync(fd);
     }
-    renameSync(temp, file);
+    for (let retries = 0; ; retries++) {
+      try {
+        renameSync(temp, file);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (retries >= 3 || !code || !retryableRenameErrors.has(code)) throw error;
+        // Keep the retry delay synchronous for callers of saveSettings.
+        Atomics.wait(renameWait, 0, 0, 20);
+      }
+    }
   } catch (error) {
     rmSync(temp, { force: true });
     throw error;

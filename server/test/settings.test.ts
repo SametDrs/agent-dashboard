@@ -1,14 +1,23 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '../../shared/types';
 import { loadSettings, saveSettings } from '../src/settings';
+
+vi.mock('node:fs', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:fs')>(),
+  renameSync: vi.fn(),
+}));
+
+const { renameSync: realRename } = await vi.importActual<typeof import('node:fs')>('node:fs');
+const rename = vi.mocked(renameSync);
 
 let dir: string;
 let file: string;
 
 beforeEach(() => {
+  rename.mockReset().mockImplementation(realRename);
   dir = mkdtempSync(join(tmpdir(), 'agent-dashboard-settings-'));
   file = join(dir, 'settings.json');
 });
@@ -27,6 +36,15 @@ test.each(['{"stuckMinutes":', 'null', '{"stuckMinutes":"5"}'])(
   },
 );
 
+test.each([
+  [{ stuckMinutes: 3, limitPct: 101, agyOnlyWhenRunning: false }, { stuckMinutes: 3, agyOnlyWhenRunning: false }],
+  [{ stuckMinutes: 1.5, limitPct: 100, agyIntervalMin: 0.5, agyOnlyWhenRunning: 'false' }, { limitPct: 100 }],
+  [{ stuckMinutes: 0, limitPct: 0, agyIntervalMin: 1.5 }, { agyIntervalMin: 1.5 }],
+])('defaults only missing and invalid fields in %j', (saved, valid) => {
+  writeFileSync(file, JSON.stringify(saved));
+  expect(loadSettings(file)).toEqual({ ...DEFAULT_SETTINGS, ...valid });
+});
+
 test('saves and replaces settings without leaving temporary files', () => {
   const first = { stuckMinutes: 3, limitPct: 72, agyIntervalMin: 1, agyOnlyWhenRunning: false };
   saveSettings(file, first);
@@ -35,5 +53,37 @@ test('saves and replaces settings without leaving temporary files', () => {
   const second = { ...first, limitPct: 95 };
   saveSettings(file, second);
   expect(loadSettings(file)).toEqual(second);
+  expect(readdirSync(dir)).toEqual(['settings.json']);
+});
+
+test('creates missing parent directories before saving', () => {
+  const nested = join(dir, 'config', 'dashboard', 'settings.json');
+  const settings = { ...DEFAULT_SETTINGS, stuckMinutes: 1 };
+  saveSettings(nested, settings);
+  expect(loadSettings(nested)).toEqual(settings);
+});
+
+test('retries temporary rename failures and replaces the settings file', () => {
+  saveSettings(file, DEFAULT_SETTINGS);
+  rename.mockClear();
+  for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
+    rename.mockImplementationOnce(() => { throw Object.assign(new Error(code), { code }); });
+  }
+
+  const settings = { ...DEFAULT_SETTINGS, limitPct: 95 };
+  saveSettings(file, settings);
+  expect(rename).toHaveBeenCalledTimes(4);
+  expect(loadSettings(file)).toEqual(settings);
+  expect(readdirSync(dir)).toEqual(['settings.json']);
+});
+
+test('cleans up the temporary file after three unsuccessful rename retries', () => {
+  saveSettings(file, DEFAULT_SETTINGS);
+  const error = Object.assign(new Error('settings file is busy'), { code: 'EBUSY' });
+  rename.mockClear().mockImplementation(() => { throw error; });
+
+  expect(() => saveSettings(file, { ...DEFAULT_SETTINGS, limitPct: 95 })).toThrow(error);
+  expect(rename).toHaveBeenCalledTimes(4);
+  expect(loadSettings(file)).toEqual(DEFAULT_SETTINGS);
   expect(readdirSync(dir)).toEqual(['settings.json']);
 });

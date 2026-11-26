@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS } from '../../shared/types';
 import type {
   Agent, AgentStatus, Limits, LimitWindow, ServerMsg, ServerSettings, Session,
 } from '../../shared/types';
+import { parseSettings } from './settings';
 
 type AgentInput = Omit<Agent, 'status' | 'longToolCall'> & {
   finished: 'done' | 'err' | null;
@@ -62,10 +63,18 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
   }
 
   removeSession(id: string): void {
-    if (this.sessions.delete(id)) this.emit('msg', { type: 'sessionRemoved', id });
+    const removed = this.sessions.delete(id);
+    for (const { agent } of this.agents.values()) {
+      if (agent.sessionId === id) this.removeAgent(agent.id);
+    }
+    if (removed) this.emit('msg', { type: 'sessionRemoved', id });
   }
 
-  upsertAgent(input: AgentInput, now = this.lastTickAt ?? input.lastEventAt): void {
+  removeAgent(id: string): void {
+    this.agents.delete(id);
+  }
+
+  upsertAgent(input: AgentInput, now: number): void {
     const { finished, openToolCall, ...fields } = input;
     const status = finished ?? this.runningStatus(input.lastEventAt, now);
     const agent = { ...fields, status, longToolCall: status === 'stuck' && openToolCall };
@@ -100,19 +109,20 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
   }
 
   snapshot(): Extract<ServerMsg, { type: 'snapshot' }> {
-    return {
+    return structuredClone({
       type: 'snapshot',
       sessions: Array.from(this.sessions.values(), ({ session }) => session),
       agents: Array.from(this.agents.values(), ({ agent }) => agent),
       limits: this.limits,
       daily: [],
       settings: this.settings,
-    };
+    });
   }
 
   applySettings(settings: ServerSettings): void {
-    const thresholdChanged = settings.limitPct !== this.settings.limitPct;
-    this.settings = { ...settings };
+    const validated = parseSettings(settings, 'reject');
+    const thresholdChanged = validated.limitPct !== this.settings.limitPct;
+    this.settings = validated;
     if (thresholdChanged) this.updateLimitWindows(false);
     this.emit('msg', { type: 'settings', settings: this.settings });
   }
@@ -135,8 +145,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
   private updateLimitWindows(notify: boolean): EventMessage[] {
     const events: EventMessage[] = [];
     for (const [label, window] of limitWindows(this.limits)) {
-      if (window === null) continue;
-      if (window.usedPct < this.settings.limitPct) {
+      if (window === null || window.usedPct < this.settings.limitPct) {
         this.aboveLimit.delete(label);
       } else if (!this.aboveLimit.has(label)) {
         this.aboveLimit.add(label);

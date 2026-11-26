@@ -53,7 +53,7 @@ test.each([
 
 test.each([false, true])('run to stuck emits one event with openToolCall=%s', (openToolCall) => {
   const { store, events } = setup();
-  store.upsertAgent({ ...agent, openToolCall });
+  store.upsertAgent({ ...agent, openToolCall }, start);
   store.tick(stuckAt - 1);
   expect(store.snapshot().agents[0]).toMatchObject({ status: 'run', longToolCall: false });
   expect(events()).toEqual([]);
@@ -68,11 +68,11 @@ test.each([false, true])('run to stuck emits one event with openToolCall=%s', (o
 
 test('a new event restores a stuck agent without a notification and can get stuck again', () => {
   const { store, messages, events } = setup();
-  store.upsertAgent({ ...agent, openToolCall: true });
+  store.upsertAgent({ ...agent, openToolCall: true }, start);
   store.tick(stuckAt);
   messages.length = 0;
 
-  store.upsertAgent({ ...agent, lastEventAt: stuckAt + 1 });
+  store.upsertAgent({ ...agent, lastEventAt: stuckAt + 1 }, stuckAt + 1);
   expect(store.snapshot().agents[0]).toMatchObject({ status: 'run', longToolCall: false });
   expect(messages.map(message => message.type)).toEqual(['agent']);
   expect(events()).toEqual([]);
@@ -81,15 +81,25 @@ test('a new event restores a stuck agent without a notification and can get stuc
   expect(events().map(event => event.kind)).toEqual(['stuck']);
 });
 
-test('an agent already finished on its first upsert has no transition event', () => {
+test.each(['done', 'err'] as const)('an agent first seen as %s can return to running without an event', (finished) => {
   const { store, events } = setup();
-  store.upsertAgent({ ...agent, finished: 'done', endedAt: start });
+  store.upsertAgent({ ...agent, finished, endedAt: start }, start);
   store.tick(stuckAt);
-  expect(store.snapshot().agents[0]).toMatchObject({ status: 'done' });
+  expect(store.snapshot().agents[0]).toMatchObject({ status: finished });
+  store.upsertAgent({ ...agent, lastEventAt: stuckAt }, stuckAt);
+  expect(store.snapshot().agents[0]).toMatchObject({ status: 'run' });
   expect(events()).toEqual([]);
 });
 
-test('limits notify per window at 80% and rearm only after dropping below it', () => {
+test('a stale agent is stuck immediately on first upsert without a transition event', () => {
+  const { store, events } = setup();
+  store.upsertAgent({ ...agent, openToolCall: true }, stuckAt);
+  expect(store.snapshot().agents[0]).toMatchObject({ status: 'stuck', longToolCall: true });
+  store.tick(stuckAt + 1);
+  expect(events()).toEqual([]);
+});
+
+test('limits notify per window at 80% and rearm when a window disappears or drops below it', () => {
   const { store, events } = setup();
   const update = (fiveHour: number | null, weekly: number) => store.setLimits({
     codex: {
@@ -108,12 +118,13 @@ test('limits notify per window at 80% and rearm only after dropping below it', (
   expect(events()).toEqual([
     { type: 'event', kind: 'limit', msg: 'Codex · 5 saatlik kullanım %80', agentId: null },
     { type: 'event', kind: 'limit', msg: 'Codex · haftalık kullanım %80', agentId: null },
+    { type: 'event', kind: 'limit', msg: 'Codex · 5 saatlik kullanım %87', agentId: null },
   ]);
 
   update(79, 80);
   update(81, 85);
-  expect(events()).toHaveLength(3);
-  expect(events()[2]).toMatchObject({ kind: 'limit', msg: 'Codex · 5 saatlik kullanım %81' });
+  expect(events()).toHaveLength(4);
+  expect(events()[3]).toMatchObject({ kind: 'limit', msg: 'Codex · 5 saatlik kullanım %81' });
 });
 
 test('settings update the stuck and limit thresholds and emit a settings message', () => {
@@ -131,6 +142,21 @@ test('settings update the stuck and limit thresholds and emit a settings message
   expect(store.snapshot().settings).toEqual(settings);
 });
 
+test.each([
+  { stuckMinutes: 0 },
+  { stuckMinutes: 1.5 },
+  { limitPct: 0 },
+  { limitPct: 101 },
+  { agyIntervalMin: 0.5 },
+  { agyIntervalMin: Infinity },
+])('rejects invalid settings without applying or emitting them (%j)', (invalid) => {
+  const { store, messages } = setup();
+  expect(() => store.applySettings({ ...DEFAULT_SETTINGS, agyOnlyWhenRunning: false, ...invalid }))
+    .toThrow(RangeError);
+  expect(store.snapshot().settings).toEqual(DEFAULT_SETTINGS);
+  expect(messages).toEqual([]);
+});
+
 test('snapshot includes every session, agent and limit provider', () => {
   const { store, messages } = setup();
   const secondSession: Session = { ...session, id: 'agy:main', provider: 'agy', agentIds: [] };
@@ -141,8 +167,8 @@ test('snapshot includes every session, agent and limit provider', () => {
 
   store.upsertSession(session);
   store.upsertSession(secondSession);
-  store.upsertAgent(agent);
-  store.upsertAgent(secondAgent);
+  store.upsertAgent(agent, start);
+  store.upsertAgent(secondAgent, start);
   store.setLimits({ claude });
   store.setLimits({ codex });
 
@@ -160,6 +186,47 @@ test('snapshot includes every session, agent and limit provider', () => {
   store.removeSession(secondSession.id);
   expect(messages.at(-1)).toEqual({ type: 'sessionRemoved', id: secondSession.id });
   expect(store.snapshot().sessions).toEqual([session]);
+});
+
+test('removing a session drops all its linked agents and individual agents can be removed', () => {
+  const { store, messages } = setup();
+  const unlinked = { ...agent, id: 'codex:unlinked', sessionId: null, link: 'none' } as const;
+  store.upsertSession(session);
+  store.upsertAgent(agent, start);
+  store.upsertAgent({ ...agent, id: 'codex:second' }, start);
+  store.upsertAgent(unlinked, start);
+  messages.length = 0;
+
+  store.removeSession(session.id);
+  expect(store.snapshot().sessions).toEqual([]);
+  expect(store.snapshot().agents.map(({ id }) => id)).toEqual([unlinked.id]);
+  expect(messages).toEqual([{ type: 'sessionRemoved', id: session.id }]);
+
+  store.removeAgent(unlinked.id);
+  expect(store.snapshot().agents).toEqual([]);
+  expect(messages).toHaveLength(1);
+});
+
+test('mutating a snapshot cannot change store records or their nested data', () => {
+  const { store } = setup();
+  const tokens = { input: 1, output: 2, cache: 3 };
+  store.upsertSession({ ...session, tokens });
+  store.upsertAgent({ ...agent, tokens }, start);
+  store.setLimits({ codex: { fiveHour: { usedPct: 42, resetsAt: null }, weekly: null, updatedAt: start } });
+  const snapshot = store.snapshot();
+  const expected = structuredClone(snapshot);
+
+  snapshot.sessions[0].model = 'changed';
+  snapshot.sessions[0].agentIds.length = 0;
+  snapshot.sessions[0].tokens!.input = 9;
+  snapshot.agents[0].task = 'changed';
+  snapshot.agents[0].diff.files = 9;
+  snapshot.agents[0].tokens!.output = 9;
+  snapshot.limits.codex.updatedAt = null;
+  snapshot.limits.codex.fiveHour!.usedPct = 99;
+  snapshot.settings.stuckMinutes = 1;
+
+  expect(store.snapshot()).toEqual(expected);
 });
 
 test.each(['codex', 'agy'] as const)('%s main sessions expire ten minutes after mtime and reactivate', (provider) => {
