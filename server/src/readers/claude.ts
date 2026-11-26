@@ -86,7 +86,7 @@ function toolSummary(name: string, input: unknown): string {
 }
 
 /** Minimal line diff: trims common prefix/suffix, the middle is removed then added. */
-function lineDiff(oldS: string, newS: string): { removed: string[]; added: string[]; ctxBefore: string[]; ctxAfter: string[] } {
+export function lineDiff(oldS: string, newS: string): { removed: string[]; added: string[]; ctxBefore: string[]; ctxAfter: string[] } {
   const a = oldS === '' ? [] : oldS.split('\n');
   const b = newS === '' ? [] : newS.split('\n');
   let s = 0;
