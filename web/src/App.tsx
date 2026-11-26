@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { DEFAULT_SETTINGS } from '@shared/types';
 import type { Agent, Session } from '@shared/types';
 import { AgentGrid } from './components/AgentGrid';
 import { isLive } from './components/AgentCard';
@@ -18,10 +19,30 @@ function parentDirectory(cwd: string) {
   return separator < 0 ? root : root + rest.slice(0, separator);
 }
 
-function sessionEntries(sessions: Session[], agents: Agent[]) {
+function normalizeDirectory(directory: string | null) {
+  const path = directory?.replaceAll('\\', '/').toLowerCase() ?? '';
+  const root = path.match(/^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/)?.[0] ?? '';
+  const parts: string[] = [];
+  for (const part of path.slice(root.length).split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..' && parts.length && parts.at(-1) !== '..') parts.pop();
+    else if (part !== '..' || !root) parts.push(part);
+  }
+  return (root && !root.endsWith('/') ? root + '/' : root) + parts.join('/');
+}
+
+function sessionEntries(sessions: Session[], agents: Agent[], projectsRoot: string | null) {
+  const root = normalizeDirectory(projectsRoot);
+  if (!root) return [];
+  const prefix = root.endsWith('/') ? root : root + '/';
+  const isInsideProjects = (directory: string | null) => {
+    const path = normalizeDirectory(directory);
+    return path === root || path.startsWith(prefix);
+  };
   const entries = new Map<string, SessionEntry>();
   const workspaces = new Map<string, string>();
   for (const session of sessions) {
+    if (!isInsideProjects(session.cwd || session.workspace)) continue;
     entries.set(session.id, { session, agents: [] });
     if (session.cwd && session.workspace) {
       workspaces.set(workspaceKey(parentDirectory(session.cwd)), session.workspace);
@@ -34,6 +55,7 @@ function sessionEntries(sessions: Session[], agents: Agent[]) {
       entries.get(agent.sessionId)?.agents.push(agent);
       continue;
     }
+    if (!isInsideProjects(agent.cwd)) continue;
     const directory = parentDirectory(agent.cwd ?? '');
     const key = workspaceKey(directory);
     const workspace = workspaces.get(key) ?? (directory || '—');
@@ -83,7 +105,7 @@ function SessionHeader({ selected, active }: { selected?: SessionEntry; active: 
     );
   }
 
-  const { provider, model, project, startedAt, active: open, contextPct } = selected.session;
+  const { provider, model, project, startedAt, contextPct } = selected.session;
   return (
     <section className="sesshead" id="sesshead">
       <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
@@ -93,7 +115,7 @@ function SessionHeader({ selected, active }: { selected?: SessionEntry; active: 
           <div className="meta">
             <span>{providerName[provider]} · <b>{model ?? '—'}</b></span>
             <span>başlangıç <b>{formatStart(startedAt)}</b></span>
-            {open ? <span>bağlam <b style={{ color: contextColor(contextPct) }}>{formatContext(contextPct)}</b></span> : <span>kapandı</span>}
+            <span>bağlam <b style={{ color: contextColor(contextPct) }}>{formatContext(contextPct)}</b></span>
           </div>
         </div>
       </div>
@@ -106,11 +128,13 @@ export function App() {
   const { agents, sessions, limits, daily, settings, connected, latencyMs } = useDash();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
-  const entries = useMemo(() => sessionEntries(sessions, agents), [sessions, agents]);
+  const projectsRoot = settings?.projectsRoot ?? null;
+  const active = useMemo(
+    () => sessionEntries(sessions, agents, projectsRoot).filter(entry => entry.session.active),
+    [sessions, agents, projectsRoot],
+  );
   const day = localDay(now);
-  const active = entries.filter(entry => entry.session.active);
-  const ended = entries.filter(({ session }) => !session.active && session.endedAt !== null && localDay(session.endedAt) === day);
-  const selected = active.find(entry => entry.session.id === selectedId) ?? ended.find(entry => entry.session.id === selectedId);
+  const selected = active.find(entry => entry.session.id === selectedId);
   const usage = daily.find(row => row.day === day);
   const today = usage ? usage.claude + usage.codex + usage.agy : null;
   const claudeActive = sessions.some(session => session.provider === 'claude' && session.active);
@@ -124,10 +148,11 @@ export function App() {
 
   return (
     <div className="app">
-      <Sidebar active={active} ended={ended} selected={selected?.session.id ?? null} connected={connected}
+      <Sidebar active={active} selected={selected?.session.id ?? null} connected={connected}
         latencyMs={latencyMs} onPick={setSelectedId} />
       <main>
-        <LimitCards limits={limits} now={now} threshold={settings.limitPct} agyIntervalMin={settings.agyIntervalMin}
+        <LimitCards limits={limits} now={now} threshold={settings?.limitPct ?? DEFAULT_SETTINGS.limitPct}
+          agyIntervalMin={settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin}
           connected={connected} claudeActive={claudeActive} codexActive={codexActive} />
         <SessionHeader selected={selected} active={active} />
         {selected ? <AgentGrid key={selected.session.id} entry={selected} now={now} today={today} /> :

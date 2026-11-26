@@ -17,3 +17,21 @@ test('shows missing tokens, the error tint, and the transcript diff totals', () 
   expect(container.querySelector('.card.err')).toBeTruthy();
   expect(container.querySelector('.dchip')?.textContent).toBe('± 2 dosya +12 -3');
 });
+
+test('keeps the full text of truncated fields available on hover', () => {
+  const task = 'LongTask'.repeat(50);
+  const model = 'LongModel'.repeat(50);
+  const now = 'LongToolCall'.repeat(50);
+  const project = 'LongProject'.repeat(50);
+  const cwd = `C:/work/projects/${project}`;
+  render(<AgentCard agent={{ ...agent, task, model, now, cwd, longToolCall: true, link: 'heuristic',
+    tokens: { input: 123456, output: 0, cache: 0 } }} project={project} now={3000} />);
+
+  expect(screen.getByTitle(task).textContent).toBe(task);
+  expect(screen.getByTitle(`claude · ${model}`).textContent).toContain(model);
+  expect(screen.getByTitle(`${now} · uzun araç çağrısı`)).toBeTruthy();
+  expect(screen.getByText(`${project} · 2 adım`).getAttribute('title')).toBe(`${project} · 2 adım\n${cwd}`);
+  expect(screen.getByTitle('≈ eşleşme')).toBeTruthy();
+  expect(screen.getByTitle('123456').textContent).toBe('123.5k');
+  expect(screen.getByTitle('± 2 dosya +12 -3')).toBeTruthy();
+});

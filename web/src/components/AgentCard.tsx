@@ -24,29 +24,51 @@ function formatDuration(agent: Agent, now: number) {
 
 export function AgentCard({ agent, project, now }: { agent: Agent; project: string; now: number }) {
   const { provider, model, status, task, tokens, diff } = agent;
-  const step = agent.now || '—';
+  const providerModel = `${provider} · ${model ?? '—'}`;
+  const title = task || '—';
+  const step = `${agent.now || '—'}${agent.longToolCall ? ' · uzun araç çağrısı' : ''}`;
+  const duration = formatDuration(agent, now);
+  const projectLine = `${project} · ${agent.steps} adım`;
+  const diffSummary = `± ${diff.files} dosya +${diff.added} -${diff.removed}`;
   return (
-    <div className={`card ${provider} ${status}`}>
+    <div className={`card agent-card ${provider} ${status}`}>
       <div className="head">
         <Mascot provider={provider} />
         <div>
           <div className="prov">
-            {provider} · {model ?? '—'}{agent.link === 'heuristic' && <> <span className="badge">≈ eşleşme</span></>}
+            <span className="card-text" title={providerModel}>{providerModel}</span>
+            {agent.link === 'heuristic' && <span className="badge card-text" title="≈ eşleşme">≈ eşleşme</span>}
           </div>
-          <div className="task">{task || '—'}</div>
+          <div className="task card-text" title={title}>{title}</div>
         </div>
-        <span className={`st ${status}`}><i />{statusLabel[status]}</span>
+        <span className={`st ${status}`} title={statusLabel[status]}>
+          <i /><span className="card-text">{statusLabel[status]}</span>
+        </span>
       </div>
-      <div className="now">{step}{agent.longToolCall && ' · uzun araç çağrısı'}</div>
+      <div className="now card-text" title={step}>{step}</div>
       <div className="stats">
-        <div>Giriş<b data-live={status === 'run' ? '' : undefined}>{formatTokens(tokens?.input ?? null)}</b></div>
-        <div>Çıkış<b>{formatTokens(tokens?.output ?? null)}</b></div>
-        <div>Önbellek<b>{formatTokens(tokens?.cache ?? null)}</b></div>
-        <div>Süre<b data-tt={isLive(agent) ? '' : undefined}>{formatDuration(agent, now)}</b></div>
+        <div>
+          <span className="card-text" title="Giriş">Giriş</span>
+          <b className="card-text" title={String(tokens?.input ?? '—')} data-live={status === 'run' ? '' : undefined}>
+            {formatTokens(tokens?.input ?? null)}
+          </b>
+        </div>
+        <div>
+          <span className="card-text" title="Çıkış">Çıkış</span>
+          <b className="card-text" title={String(tokens?.output ?? '—')}>{formatTokens(tokens?.output ?? null)}</b>
+        </div>
+        <div>
+          <span className="card-text" title="Önbellek">Önbellek</span>
+          <b className="card-text" title={String(tokens?.cache ?? '—')}>{formatTokens(tokens?.cache ?? null)}</b>
+        </div>
+        <div>
+          <span className="card-text" title="Süre">Süre</span>
+          <b className="card-text" title={duration} data-tt={isLive(agent) ? '' : undefined}>{duration}</b>
+        </div>
       </div>
       <div className="foot">
-        <span>{project} · {agent.steps} adım</span>
-        <span className="dchip" title="Değişiklikleri aç">
+        <span className="card-text" title={agent.cwd ? `${projectLine}\n${agent.cwd}` : projectLine}>{projectLine}</span>
+        <span className="dchip card-text" title={diffSummary}>
           ± {diff.files} dosya <span className="a">+{diff.added}</span> <span className="d">-{diff.removed}</span>
         </span>
       </div>

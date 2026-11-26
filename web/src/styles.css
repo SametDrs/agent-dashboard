@@ -10,6 +10,14 @@
   @keyframes p{50%{opacity:.3}}
   button{font:inherit}
   .app{display:grid;grid-template-columns:280px 1fr;min-height:100vh}
+  :is(html,aside.side,main,.grid,.tbody,.files,.diff)::-webkit-scrollbar{width:6px;height:6px}
+  :is(html,aside.side,main,.grid,.tbody,.files,.diff)::-webkit-scrollbar-track{background:transparent}
+  :is(html,aside.side,main,.grid,.tbody,.files,.diff)::-webkit-scrollbar-thumb{background:var(--line);border-radius:99px}
+  :is(html,aside.side,main,.grid,.tbody,.files,.diff)::-webkit-scrollbar-thumb:hover{background:color-mix(in srgb,var(--line) 80%,var(--muted))}
+  @supports not selector(::-webkit-scrollbar){
+    :is(html,aside.side,main,.grid,.tbody,.files,.diff){scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+    :is(aside.side,main,.grid,.tbody,.files,.diff):hover{scrollbar-color:color-mix(in srgb,var(--line) 80%,var(--muted)) transparent}
+  }
 
   /* ---------- sidebar ---------- */
   aside.side{background:#0e1016;border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow:auto}
@@ -18,7 +26,6 @@
   .live-pill{display:flex;gap:6px;align-items:center;font:11px var(--mono);color:var(--run)}
   .live-pill i{width:7px;height:7px;border-radius:50%;background:var(--run);animation:p 1.4s infinite}
   .sec{padding:8px 12px}
-  .sec h4{font-size:11px;font-weight:600;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;padding:6px 6px 8px;display:flex;justify-content:space-between}
   .sess{display:grid;grid-template-columns:32px 1fr auto;gap:10px;align-items:center;padding:9px 8px;border-radius:9px;cursor:pointer;border:1px solid transparent;margin-bottom:2px}
   .sess:hover{background:var(--panel)}
   .sess.on{background:var(--panel2);border-color:var(--line)}
@@ -30,8 +37,7 @@
   .sess .ctx div{height:100%}
   .badge{font:11px var(--mono);background:var(--panel2);border:1px solid var(--line);color:var(--muted);padding:1px 7px;border-radius:99px}
   .badge.hot{color:var(--run);border-color:#22c55e44;background:#22c55e12}
-  .sess.ended{opacity:.5}
-  .wsh{display:flex;align-items:center;gap:6px;font:11px var(--mono);color:var(--muted);padding:6px 6px;cursor:pointer;border-radius:6px;user-select:none}
+  .wsh{display:flex;align-items:center;gap:6px;font:11px var(--mono);color:var(--muted);padding:6px 6px;cursor:pointer;border-radius:6px;user-select:none;overflow-wrap:anywhere}
   .wsh:hover{color:var(--text)}
   .wsh em{font-style:normal;margin-left:auto;color:var(--dim)}
   .wsh .car{transition:.15s;display:inline-block;width:10px}
@@ -75,7 +81,8 @@
   .tabs em{font-style:normal;color:var(--dim);margin-left:4px}
   .meta2{color:var(--muted);font-size:12px;font-family:var(--mono)}
 
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,310px),1fr));gap:12px}
+  .grid>*{min-width:0}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;cursor:pointer;transition:.15s;position:relative;overflow:hidden}
   .card:hover{border-color:#343b4f;transform:translateY(-1px)}
   .card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px}
@@ -103,10 +110,10 @@
   .now{font-family:var(--mono);font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:12px}
   .now::before{content:"› ";color:var(--dim)}
   .stuck .now{color:var(--warn)}
-  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;border-top:1px solid var(--line);padding-top:10px}
+  .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;border-top:1px solid var(--line);padding-top:10px}
   .stats div{font-size:11px;color:var(--dim)}
   .stats b{display:block;font-family:var(--mono);font-size:13px;color:var(--text);font-weight:500}
-  .gh{grid-column:1/-1;font:12px var(--mono);color:var(--dim);margin:6px 0 -4px}
+  .gh{grid-column:1/-1;font:12px var(--mono);color:var(--dim);margin:6px 0 -4px;overflow-wrap:anywhere}
   .gh:first-child{margin-top:0}
   .scount{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;font:12px var(--mono);color:var(--muted)}
   .scount span{display:flex;align-items:center;gap:5px}.scount i{width:7px;height:7px;border-radius:50%}
@@ -114,6 +121,12 @@
   .dchip{background:#ffffff0a;border:1px solid var(--line);border-radius:6px;padding:1px 7px;color:var(--muted);font:11px var(--mono);cursor:pointer}
   .dchip:hover{color:var(--text);border-color:#3a4256}.dchip .a{color:#3fb950}.dchip .d{color:#f85149}
   .foot{align-items:center;display:flex;justify-content:space-between;margin-top:10px;font-size:11px;color:var(--dim);font-family:var(--mono)}
+  .agent-card .head{grid-template-columns:minmax(0,48px) minmax(0,1fr) minmax(0,max-content)}
+  .agent-card :is(.head,.prov,.st,.stats,.foot)>*{min-width:0}
+  .agent-card .head .mascot{max-width:100%;overflow:hidden}
+  .agent-card .card-text{display:block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .agent-card .prov,.agent-card .foot{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+  .agent-card .st i{flex:none}
   .empty{border:1px dashed var(--line);border-radius:12px;padding:32px;text-align:center;color:var(--dim);font-size:13px;grid-column:1/-1}
 
   /* ---------- chart ---------- */
@@ -213,6 +226,6 @@
     .app{grid-template-columns:1fr}
     aside.side{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}
     main{padding:16px}
-    .stats{grid-template-columns:repeat(2,1fr)}
+    .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
     .diffwrap{grid-template-columns:1fr}.files{border-right:0;border-bottom:1px solid #222836;max-height:120px}
   }

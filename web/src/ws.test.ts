@@ -10,7 +10,7 @@ const agent: Agent = {
 };
 const snapshot: Extract<ServerMsg, { type: 'snapshot' }> = {
   type: 'snapshot', agents: [agent], sessions: [], limits: initialDashState.limits,
-  daily: [], settings: DEFAULT_SETTINGS,
+  daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' },
 };
 
 class MockSocket extends EventTarget {
@@ -58,7 +58,7 @@ test('a reconnect waits for and replaces state with the next snapshot', () => {
   expect(MockSocket.instances).toHaveLength(2);
 
   const next = MockSocket.instances[1];
-  next.receive({ ...snapshot, agents: [], settings: { ...DEFAULT_SETTINGS, stuckMinutes: 9 } });
+  next.receive({ ...snapshot, agents: [], settings: { ...snapshot.settings, stuckMinutes: 9 } });
   first.receive({ type: 'agent', agent });
   expect(client.getSnapshot()).toMatchObject({ connected: true, agents: [], settings: { stuckMinutes: 9 } });
   stop();

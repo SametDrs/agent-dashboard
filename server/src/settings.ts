@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { DEFAULT_SETTINGS } from '../../shared/types';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { DEFAULT_SETTINGS as sharedDefaults } from '../../shared/types';
 import type { ServerSettings } from '../../shared/types';
+
+export const DEFAULT_SETTINGS: ServerSettings = { ...sharedDefaults, projectsRoot: join(homedir(), 'Desktop', 'projects') };
 
 const retryableRenameErrors = new Set(['EPERM', 'EBUSY', 'EACCES']);
 const renameWait = new Int32Array(new SharedArrayBuffer(4));
 
 export function parseSettings(value: unknown, mode: 'default' | 'reject'): ServerSettings {
   const fields = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
-  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning } = fields;
+  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, projectsRoot } = fields;
   const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
     if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
     return DEFAULT_SETTINGS[key];
@@ -24,6 +27,8 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
       ? agyIntervalMin : invalid('agyIntervalMin'),
     agyOnlyWhenRunning: typeof agyOnlyWhenRunning === 'boolean'
       ? agyOnlyWhenRunning : invalid('agyOnlyWhenRunning'),
+    projectsRoot: typeof projectsRoot === 'string' && projectsRoot.trim().length > 0
+      ? projectsRoot : invalid('projectsRoot'),
   };
 }
 

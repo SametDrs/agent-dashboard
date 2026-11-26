@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { DEFAULT_SETTINGS } from '../../shared/types';
+import { DEFAULT_SETTINGS } from '../src/settings';
 import type { ServerMsg, Session } from '../../shared/types';
 import { Store } from '../src/store';
 

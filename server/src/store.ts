@@ -1,9 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { DEFAULT_SETTINGS } from '../../shared/types';
 import type {
   Agent, AgentStatus, DailyTokens, Limits, LimitWindow, ServerMsg, ServerSettings, Session,
 } from '../../shared/types';
-import { parseSettings } from './settings';
+import { DEFAULT_SETTINGS, parseSettings } from './settings';
 
 type AgentInput = Omit<Agent, 'status' | 'longToolCall'> & {
   finished: 'done' | 'err' | null;

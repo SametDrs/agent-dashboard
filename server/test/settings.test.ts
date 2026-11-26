@@ -1,9 +1,8 @@
 import { mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { DEFAULT_SETTINGS } from '../../shared/types';
-import { loadSettings, saveSettings } from '../src/settings';
+import { DEFAULT_SETTINGS, loadSettings, parseSettings, saveSettings } from '../src/settings';
 
 vi.mock('node:fs', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:fs')>(),
@@ -26,6 +25,14 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 test('falls back to defaults when the settings file is missing', () => {
   expect(loadSettings(file)).toEqual(DEFAULT_SETTINGS);
+  expect(loadSettings(file).projectsRoot).toBe(join(homedir(), 'Desktop', 'projects'));
+});
+
+test.each([undefined, '', ' \t ', 42])('defaults or rejects an invalid projects root %j', (projectsRoot) => {
+  const settings = { ...DEFAULT_SETTINGS, projectsRoot };
+  writeFileSync(file, JSON.stringify(settings));
+  expect(loadSettings(file).projectsRoot).toBe(DEFAULT_SETTINGS.projectsRoot);
+  expect(() => parseSettings(settings, 'reject')).toThrow('Invalid setting: projectsRoot');
 });
 
 test.each(['{"stuckMinutes":', 'null', '{"stuckMinutes":"5"}'])(
@@ -46,7 +53,10 @@ test.each([
 });
 
 test('saves and replaces settings without leaving temporary files', () => {
-  const first = { stuckMinutes: 3, limitPct: 72, agyIntervalMin: 1, agyOnlyWhenRunning: false };
+  const first = {
+    stuckMinutes: 3, limitPct: 72, agyIntervalMin: 1, agyOnlyWhenRunning: false, projectsRoot: join(dir, 'projects'),
+  };
+  expect(parseSettings(first, 'reject')).toEqual(first);
   saveSettings(file, first);
   expect(loadSettings(file)).toEqual(first);
 

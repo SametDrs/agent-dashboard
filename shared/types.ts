@@ -29,7 +29,9 @@ export interface Limits {
 export interface ConvLine { seq: number; kind: 'sys'|'user'|'ai'|'tool'|'out'; text: string; ts: number }
 export interface FileDiff { path: string; added: number; removed: number; unified: string }
 export interface DailyTokens { day: string; claude: number; codex: number; agy: number } // day = 'YYYY-MM-DD' local
-export interface ServerSettings { stuckMinutes: number; limitPct: number; agyIntervalMin: number; agyOnlyWhenRunning: boolean }
+export interface ServerSettings {
+  stuckMinutes: number; limitPct: number; agyIntervalMin: number; agyOnlyWhenRunning: boolean; projectsRoot: string;
+}
 export type EventKind = 'done' | 'err' | 'stuck' | 'limit';
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings }
@@ -45,4 +47,6 @@ export type ClientMsg =
   | { type: 'subscribe'; targetId: string } | { type: 'unsubscribe'; targetId: string }
   | { type: 'older'; targetId: string; beforeSeq: number }
   | { type: 'settings'; settings: ServerSettings } | { type: 'refreshAgy' };
-export const DEFAULT_SETTINGS: ServerSettings = { stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true };
+export const DEFAULT_SETTINGS: Omit<ServerSettings, 'projectsRoot'> = {
+  stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,
+};

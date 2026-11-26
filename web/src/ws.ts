@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react';
-import { DEFAULT_SETTINGS } from '@shared/types';
 import type { Agent, ClientMsg, DailyTokens, EventKind, Limits, ServerMsg, ServerSettings, Session } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
@@ -9,7 +8,7 @@ interface DashState {
   agents: Agent[];
   limits: Limits;
   daily: DailyTokens[];
-  settings: ServerSettings;
+  settings: ServerSettings | null;
   connected: boolean;
   latencyMs: number | null;
   event: DashEvent | null;
@@ -24,7 +23,7 @@ export const initialDashState: DashState = {
     agy: { geminiFiveHour: null, geminiWeekly: null, argonWeekly: null, updatedAt: null, error: null },
   },
   daily: [],
-  settings: DEFAULT_SETTINGS,
+  settings: null,
   connected: false,
   latencyMs: null,
   event: null,
