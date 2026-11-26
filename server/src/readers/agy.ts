@@ -182,7 +182,7 @@ export class AgyModel implements TranscriptModel {
 }
 
 /** Never throws: busy/locked/missing/corrupt db -> null. */
-export function readAgyConversation(dbFile: string, sinceIdx?: number): AgyConversation | null {
+export function readAgyConversation(dbFile: string, sinceIdx?: number, model = new AgyModel()): AgyConversation | null {
   let db: DatabaseSync | null = null;
   try {
     const mtime = fs.statSync(dbFile).mtimeMs;
@@ -200,7 +200,6 @@ export function readAgyConversation(dbFile: string, sinceIdx?: number): AgyConve
       const m = Buffer.from(t.data).toString('utf8').match(URI_RE);
       if (m) { cwd = uriToPath(m[0]); break; }
     }
-    const model = new AgyModel();
     model.setGen(gen);
     model.ingest(steps);
     return {

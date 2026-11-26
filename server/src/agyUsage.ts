@@ -37,20 +37,11 @@ export function parseAgyUsage(text: string): AgyWindows {
   return windows;
 }
 
-export async function runAgyUsage(): Promise<string> {
-  const args = ['-p', '/usage'];
-  const options = { timeout: 30_000, windowsHide: true };
-  try {
-    const { stdout } = await execFileAsync('agy', args, { ...options, shell: false });
-    return stdout;
-  } catch (error) {
-    if (process.platform !== 'win32' || !(error instanceof Error) || !('code' in error) ||
-        (error.code !== 'ENOENT' && error.code !== 'EINVAL')) throw error;
-
-    // Windows may resolve agy to a .cmd shim. Only fixed arguments reach cmd.exe.
-    const { stdout } = await execFileAsync('agy', args, { ...options, shell: true });
-    return stdout;
-  }
+export async function runAgyUsage(signal?: AbortSignal): Promise<string> {
+  const { stdout } = await execFileAsync('agy', ['-p', '/usage'], {
+    timeout: 30_000, windowsHide: true, shell: false, signal,
+  });
+  return stdout;
 }
 
 interface PollerOptions {

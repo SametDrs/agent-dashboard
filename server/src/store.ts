@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { DEFAULT_SETTINGS } from '../../shared/types';
 import type {
-  Agent, AgentStatus, Limits, LimitWindow, ServerMsg, ServerSettings, Session,
+  Agent, AgentStatus, DailyTokens, Limits, LimitWindow, ServerMsg, ServerSettings, Session,
 } from '../../shared/types';
 import { parseSettings } from './settings';
 
@@ -37,6 +37,8 @@ function limitWindows(limits: Limits): [string, LimitWindow | null][] {
 }
 
 export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
+  constructor(private readonly readDaily: () => DailyTokens[] = () => []) { super(); }
+
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly agents = new Map<string, AgentRecord>();
   private readonly aboveLimit = new Set<string>();
@@ -114,7 +116,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
       sessions: Array.from(this.sessions.values(), ({ session }) => session),
       agents: Array.from(this.agents.values(), ({ agent }) => agent),
       limits: this.limits,
-      daily: [],
+      daily: this.readDaily(),
       settings: this.settings,
     });
   }

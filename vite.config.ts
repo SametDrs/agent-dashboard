@@ -6,5 +6,5 @@ export default defineConfig({
   root: 'web',
   plugins: [react()],
   resolve: { alias: { '@shared': fileURLToPath(new URL('./shared', import.meta.url)) } },
-  build: { outDir: '../dist', emptyOutDir: true },
+  build: { outDir: 'dist', emptyOutDir: true },
 });

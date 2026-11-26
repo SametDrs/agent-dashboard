@@ -51,6 +51,10 @@ export class DailyTokens {
     return this.files.get(fileKey)?.mtime === mtime;
   }
 
+  perDay(fileKey: string): Record<string, number> {
+    return { ...this.files.get(fileKey)?.perDay };
+  }
+
   last7(today: string): DailyEntry[] {
     // Day keys already represent local dates. UTC arithmetic keeps their calendar shifts independent of DST.
     const date = new Date(`${today}T00:00:00Z`);
