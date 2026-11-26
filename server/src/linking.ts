@@ -56,7 +56,9 @@ export function linkAgents(input: LinkingInput): Map<string, AgentLink> {
 
     const cwd = normalizeCwd(agent.cwd);
     const closest = calls.find((call) =>
-      !call.matched && call.provider === agent.provider && call.cwd === cwd &&
+      // A call that already names its result session belongs to that session only,
+      // even when that session is not loaded; never hand it to an unrelated agent.
+      !call.matched && !call.resultSessionId && call.provider === agent.provider && call.cwd === cwd &&
       call.ts <= agent.ts && agent.ts - call.ts <= LINK_WINDOW_MS,
     );
     if (!closest) continue;

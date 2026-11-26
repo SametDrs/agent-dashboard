@@ -80,3 +80,30 @@ test('classifies unmatched codex_exec as a subagent without a parent session', (
 
   expect(links.get('codex:run')).toEqual({ sessionId: null, link: 'none', isSubagent: true });
 });
+
+test('never hands a call that names an unloaded result session to an unrelated agent', () => {
+  const links = linkAgents({
+    claude: [{ sessionId: 'claude:parent', cwd, calls: [call('codex', { resultSessionId: 'not-loaded' })] }],
+    codex: [codex({ id: 'codex:other', sessionId: 'other' })],
+    agy: [],
+  });
+
+  expect(links.get('codex:other')).toEqual({ sessionId: null, link: 'none', isSubagent: true });
+});
+
+test('ignores agy with unknown cwd and calls of another provider or cwd', () => {
+  const links = linkAgents({
+    claude: [
+      { sessionId: 'claude:parent', cwd, calls: [call('codex')] },
+      { sessionId: 'claude:elsewhere', cwd: 'D:/elsewhere', calls: [call('agy')] },
+    ],
+    codex: [],
+    agy: [
+      { id: 'agy:nocwd', cwd: null, ts: start + 1_000 },
+      { id: 'agy:here', cwd, ts: start + 1_000 },
+    ],
+  });
+
+  expect(links.get('agy:nocwd')).toEqual({ sessionId: null, link: 'none', isSubagent: false });
+  expect(links.get('agy:here')).toEqual({ sessionId: null, link: 'none', isSubagent: false });
+});
