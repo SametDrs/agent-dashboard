@@ -1,16 +1,21 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import type { Agent, Session } from '@shared/types';
 import { AgentGrid } from './components/AgentGrid';
-import { isLive } from './components/AgentCard';
+import { formatDuration, isLive } from './components/AgentCard';
 import { LimitCards } from './components/LimitCards';
+import { Mini, useMiniPanel } from './components/Mini';
 import {
-  contextColor, countStatuses, formatContext, formatStart, providerName, SessionGrid, workspaceKey,
+  contextColor, countStatuses, formatContext, formatStart, projectName, providerName, SessionGrid, workspaceKey,
 } from './components/SessionGrid';
 import type { SessionEntry } from './components/SessionGrid';
+import { Settings } from './components/Settings';
 import { Sidebar } from './components/Sidebar';
+import { Terminal, type TerminalTab, type TerminalTarget } from './components/Terminal';
+import { UsageModal } from './components/UsageModal';
 import { Mascot } from './mascots';
-import { useDash } from './ws';
+import { loadSoundSettings, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
+import { onEvent, useDash } from './ws';
 
 function parentDirectory(cwd: string) {
   const root = cwd.match(/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]?|[\\/])/i)?.[0] ?? '';
@@ -86,7 +91,11 @@ function localDay(timestamp: number) {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-function SessionHeader({ selected, active }: { selected?: SessionEntry; active: SessionEntry[] }) {
+function SessionHeader({ selected, active, onOpen }: {
+  selected?: SessionEntry;
+  active: SessionEntry[];
+  onOpen: (id: string) => void;
+}) {
   if (!selected) {
     const agents = active.flatMap(entry => entry.agents);
     const { run, stuck } = countStatuses(agents);
@@ -119,15 +128,37 @@ function SessionHeader({ selected, active }: { selected?: SessionEntry; active: 
           </div>
         </div>
       </div>
-      {!selected.virtual && <button type="button" className="btn" disabled>Ana oturumu aç ›</button>}
+      {!selected.virtual && <button type="button" className="btn" onClick={() => onOpen(selected.session.id)}>Ana oturumu aç ›</button>}
     </section>
   );
+}
+
+type Dialog = { type: 'settings' | 'usage' } | { type: 'agent' | 'session'; id: string; tab: TerminalTab };
+
+function terminalTarget(dialog: Dialog | null, agents: Agent[], sessions: Session[], now: number): TerminalTarget | null {
+  if (dialog?.type === 'agent') {
+    const agent = agents.find(item => item.id === dialog.id);
+    if (!agent) return null;
+    const session = sessions.find(item => item.id === agent.sessionId);
+    return { ...agent, duration: formatDuration(agent, now), project: session?.project || projectName(agent.cwd) };
+  }
+  if (dialog?.type === 'session') {
+    const session = sessions.find(item => item.id === dialog.id);
+    if (!session) return null;
+    return { ...session, task: 'Ana oturum', duration: '—', project: session.project || '—' };
+  }
+  return null;
 }
 
 export function App() {
   const { agents, sessions, limits, daily, settings, connected, latencyMs } = useDash();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [sound, setSound] = useState(loadSoundSettings);
+  const soundRef = useRef(sound);
+  const [toast, setToast] = useState('');
+  const { panel, close: closeMini, toggle: toggleMini } = useMiniPanel();
   const projectsRoot = settings?.projectsRoot ?? null;
   const active = useMemo(
     () => sessionEntries(sessions, agents, projectsRoot).filter(entry => entry.session.active),
@@ -140,24 +171,86 @@ export function App() {
   const claudeActive = sessions.some(session => session.provider === 'claude' && session.active);
   const codexActive = sessions.some(session => session.provider === 'codex' && session.active) ||
     agents.some(agent => agent.provider === 'codex' && isLive(agent));
+  const target = terminalTarget(dialog, agents, sessions, now);
+  const threshold = settings?.limitPct ?? DEFAULT_SETTINGS.limitPct;
+  const closeDialog = () => setDialog(null);
+  const openSettings = () => setDialog({ type: 'settings' });
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const stop = onEvent(({ kind, msg }, current) => {
+      setToast(msg);
+      clearTimeout(timer);
+      timer = setTimeout(() => setToast(''), 2500);
+      playEventSound(kind, soundRef.current, current.agents.some(isLive));
+    });
+    function onGesture(event: Event) {
+      if (event.isTrusted) unlockAudio();
+    }
+    document.addEventListener('click', onGesture, true);
+    document.addEventListener('keydown', onGesture, true);
+    return () => {
+      stop();
+      clearTimeout(timer);
+      document.removeEventListener('click', onGesture, true);
+      document.removeEventListener('keydown', onGesture, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (event.key === 'Escape' && dialog) {
+        event.preventDefault();
+        setDialog(null);
+        return;
+      }
+      if (event.isComposing || event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target;
+      if (target instanceof HTMLElement &&
+          (target.isContentEditable || target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'))) return;
+      if (event.key.toLowerCase() === 'm') {
+        event.preventDefault();
+        void toggleMini();
+      } else if (event.key === ',') {
+        event.preventDefault();
+        setDialog({ type: 'settings' });
+      }
+    }
+    document.addEventListener('keydown', shortcut);
+    return () => document.removeEventListener('keydown', shortcut);
+  }, [dialog, toggleMini]);
+
+  function updateSound(next: SoundSettings) {
+    soundRef.current = next;
+    setSound(next);
+    saveSoundSettings(next);
+  }
+
   return (
     <div className="app">
       <Sidebar active={active} selected={selected?.session.id ?? null} connected={connected}
-        latencyMs={latencyMs} onPick={setSelectedId} />
+        latencyMs={latencyMs} onPick={setSelectedId} onMini={toggleMini} onSettings={openSettings} />
       <main>
-        <LimitCards limits={limits} now={now} threshold={settings?.limitPct ?? DEFAULT_SETTINGS.limitPct}
+        <LimitCards limits={limits} now={now} threshold={threshold}
           agyIntervalMin={settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin}
           connected={connected} claudeActive={claudeActive} codexActive={codexActive} />
-        <SessionHeader selected={selected} active={active} />
-        {selected ? <AgentGrid key={selected.session.id} entry={selected} now={now} today={today} /> :
+        <SessionHeader selected={selected} active={active} onOpen={id => setDialog({ type: 'session', id, tab: 'conv' })} />
+        {selected ? <AgentGrid key={selected.session.id} entry={selected} now={now} today={today}
+          onOpen={(id, tab) => setDialog({ type: 'agent', id, tab })} /> :
           <SessionGrid entries={active} onPick={setSelectedId} />}
       </main>
+      {target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab} onClose={closeDialog} />}
+      {dialog?.type === 'settings' && <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
+        onClose={closeDialog} onUsage={() => setDialog({ type: 'usage' })} />}
+      {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
+      {panel && <Mini panel={panel} limits={limits} threshold={threshold} onClose={closeMini}
+        counts={countStatuses(active.flatMap(entry => entry.agents))} />}
+      <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
   );
 }

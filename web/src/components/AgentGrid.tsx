@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { AgentStatus } from '@shared/types';
 import { AgentCard, isLive } from './AgentCard';
 import { countStatuses, projectName, type SessionEntry } from './SessionGrid';
+import type { TerminalTab } from './Terminal';
 
 const tabs = [
   ['run', 'Çalışan'],
@@ -11,7 +12,12 @@ const tabs = [
   ['all', 'Tümü'],
 ] as const;
 
-export function AgentGrid({ entry, now, today }: { entry: SessionEntry; now: number; today: number | null }) {
+export function AgentGrid({ entry, now, today, onOpen }: {
+  entry: SessionEntry;
+  now: number;
+  today: number | null;
+  onOpen: (id: string, tab: TerminalTab) => void;
+}) {
   const [tab, setTab] = useState<AgentStatus | 'all'>('all');
   const { session, agents, virtual } = entry;
   const statuses = countStatuses(agents);
@@ -32,7 +38,8 @@ export function AgentGrid({ entry, now, today }: { entry: SessionEntry; now: num
       </div>
       <section className="grid" id="grid">
         {filtered.length ? filtered.map(agent => (
-          <AgentCard key={agent.id} agent={agent} now={now} project={virtual ? projectName(agent.cwd) : session.project || '—'} />
+          <AgentCard key={agent.id} agent={agent} now={now} project={virtual ? projectName(agent.cwd) : session.project || '—'}
+            onOpen={tab => onOpen(agent.id, tab)} />
         )) : <div className="empty">Bu filtrede ajan yok.</div>}
       </section>
     </>

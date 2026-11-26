@@ -11,6 +11,8 @@ interface SidebarProps {
   connected: boolean;
   latencyMs: number | null;
   onPick: (id: string | null) => void;
+  onMini: () => void;
+  onSettings: () => void;
 }
 
 function SidebarSession({ entry, selected, onPick }: Pick<SidebarProps, 'selected' | 'onPick'> & { entry: SessionEntry }) {
@@ -35,7 +37,7 @@ function SidebarSession({ entry, selected, onPick }: Pick<SidebarProps, 'selecte
   );
 }
 
-export function Sidebar({ active, selected, connected, latencyMs, onPick }: SidebarProps) {
+export function Sidebar({ active, selected, connected, latencyMs, onPick, onMini, onSettings }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const activeAgents = active.flatMap(entry => entry.agents);
   const pickAll = () => onPick(null);
@@ -81,8 +83,8 @@ export function Sidebar({ active, selected, connected, latencyMs, onPick }: Side
         ))}
       </div>
       <div className="side-foot">
-        <button type="button" className="side-btn" disabled>▣ Mini mod <kbd>M</kbd></button>
-        <button type="button" className="side-btn" disabled>⚙ Ayarlar <kbd>,</kbd></button>
+        <button type="button" className="side-btn" onClick={onMini}>▣ Mini mod <kbd>M</kbd></button>
+        <button type="button" className="side-btn" onClick={onSettings}>⚙ Ayarlar <kbd>,</kbd></button>
         <div className="ws">{socketOrigin} · {connected ? 'bağlı' : 'bağlantı yok'}</div>
       </div>
     </aside>

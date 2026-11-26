@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import type { Agent, ClientMsg, DailyTokens, EventKind, Limits, ServerMsg, ServerSettings, Session } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
+type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
 
 interface DashState {
   sessions: Session[];
@@ -61,7 +62,6 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
       return { ...state, daily: message.daily };
     case 'settings':
       return { ...state, settings: message.settings };
-    // Terminal consumers will handle conversation resets and diff messages in Task 12.
     default:
       return state;
   }
@@ -74,7 +74,8 @@ export function dashboardSocketUrl() {
 
 export function createDashClient(url: () => string) {
   const subscribers = new Set<() => void>();
-  const events = new Set<(event: DashEvent) => void>();
+  const events = new Set<(event: DashEvent, state: DashState) => void>();
+  const terminals = new Set<(message: TerminalMessage) => void>();
   let state = initialDashState;
   let socket: WebSocket | undefined;
   let reconnect: ReturnType<typeof setTimeout> | undefined;
@@ -96,13 +97,17 @@ export function createDashClient(url: () => string) {
       let message: ServerMsg;
       try { message = JSON.parse(data); } catch { return; }
       if (!message || (!state.connected && message.type !== 'snapshot')) return;
+      if (message.type === 'conv' || message.type === 'diff') {
+        terminals.forEach(notify => notify(message));
+        return;
+      }
       const next = dashReducer(state, message);
       if (!state.connected && message.type === 'snapshot') {
         delay = 500;
         next.latencyMs = Math.round(performance.now() - startedAt);
       }
       publish(next);
-      if (message.type === 'event' && next.event) events.forEach(notify => notify(next.event!));
+      if (message.type === 'event') events.forEach(notify => notify({ kind: message.kind, msg: message.msg }, next));
     });
     current.addEventListener('close', () => {
       if (socket !== current) return;
@@ -133,16 +138,20 @@ export function createDashClient(url: () => string) {
     send(message: ClientMsg) {
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
     },
-    onEvent(notify: (event: DashEvent) => void) {
+    onEvent(notify: (event: DashEvent, state: DashState) => void) {
       events.add(notify);
       return () => { events.delete(notify); };
+    },
+    onTerminal(notify: (message: TerminalMessage) => void) {
+      terminals.add(notify);
+      return () => { terminals.delete(notify); };
     },
   };
 }
 
 const client = createDashClient(dashboardSocketUrl);
 
-export const { send, onEvent } = client;
+export const { send, onEvent, onTerminal } = client;
 
 export function useDash() {
   return useSyncExternalStore(client.subscribe, client.getSnapshot);

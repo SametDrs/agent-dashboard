@@ -1,5 +1,6 @@
 import type { Agent, AgentStatus } from '@shared/types';
 import { Mascot } from '../mascots';
+import type { TerminalTab } from './Terminal';
 
 const statusLabel: Record<AgentStatus, string> = {
   run: 'çalışıyor',
@@ -16,13 +17,18 @@ export function formatTokens(value: number | null) {
   return value === null ? '—' : `${(value / 1000).toFixed(1)}k`;
 }
 
-function formatDuration(agent: Agent, now: number) {
+export function formatDuration(agent: Agent, now: number) {
   if (!agent.startedAt) return '—';
   const seconds = Math.max(0, Math.floor(((agent.endedAt ?? now) - agent.startedAt) / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-export function AgentCard({ agent, project, now }: { agent: Agent; project: string; now: number }) {
+export function AgentCard({ agent, project, now, onOpen }: {
+  agent: Agent;
+  project: string;
+  now: number;
+  onOpen?: (tab: TerminalTab) => void;
+}) {
   const { provider, model, status, task, tokens, diff } = agent;
   const providerModel = `${provider} · ${model ?? '—'}`;
   const title = task || '—';
@@ -31,7 +37,8 @@ export function AgentCard({ agent, project, now }: { agent: Agent; project: stri
   const projectLine = `${project} · ${agent.steps} adım`;
   const diffSummary = `± ${diff.files} dosya +${diff.added} -${diff.removed}`;
   return (
-    <div className={`card agent-card ${provider} ${status}`}>
+    <div className={`card agent-card ${provider} ${status}`} onClick={onOpen ? () => onOpen('conv') : undefined}>
+      {onOpen && <button type="button" className="card-open" aria-label={`Konuşmayı aç · ${title}`} />}
       <div className="head">
         <Mascot provider={provider} />
         <div>
@@ -68,9 +75,16 @@ export function AgentCard({ agent, project, now }: { agent: Agent; project: stri
       </div>
       <div className="foot">
         <span className="card-text" title={agent.cwd ? `${projectLine}\n${agent.cwd}` : projectLine}>{projectLine}</span>
-        <span className="dchip card-text" title={diffSummary}>
-          ± {diff.files} dosya <span className="a">+{diff.added}</span> <span className="d">-{diff.removed}</span>
-        </span>
+        {onOpen ? (
+          <button type="button" className="dchip card-text" title={diffSummary} aria-label={`Değişiklikleri aç · ${diffSummary}`}
+            onClick={event => { event.stopPropagation(); onOpen('diff'); }}>
+            ± {diff.files} dosya <span className="a">+{diff.added}</span> <span className="d">-{diff.removed}</span>
+          </button>
+        ) : (
+          <span className="dchip card-text" title={diffSummary}>
+            ± {diff.files} dosya <span className="a">+{diff.added}</span> <span className="d">-{diff.removed}</span>
+          </span>
+        )}
       </div>
     </div>
   );

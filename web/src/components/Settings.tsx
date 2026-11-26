@@ -1,0 +1,160 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import type { EventKind, ServerSettings } from '@shared/types';
+import { DEFAULT_SETTINGS } from '@shared/types';
+import { beep, type SoundSettings } from '../sound';
+import { send } from '../ws';
+
+const soundEvents: [EventKind, string][] = [
+  ['done', 'Ajan bitti'], ['err', 'Ajan hata verdi'], ['stuck', 'Ajan takıldı'], ['limit', 'Limit eşiği aşıldı'],
+];
+
+interface SettingsProps {
+  settings: ServerSettings | null;
+  connected: boolean;
+  sound: SoundSettings;
+  onSoundChange: (sound: SoundSettings) => void;
+  onClose: () => void;
+  onUsage: () => void;
+}
+
+interface SwitchProps {
+  id?: string;
+  label: string;
+  value: boolean;
+  disabled?: boolean;
+  eventKind?: EventKind;
+  onChange: (value: boolean) => void;
+}
+
+function Switch({ id, label, value, disabled, eventKind, onChange }: SwitchProps) {
+  return (
+    <label className="sw">
+      <input id={id} aria-label={label} type="checkbox" data-ev={eventKind}
+        checked={value} disabled={disabled} onChange={event => onChange(event.currentTarget.checked)} />
+      <span />
+    </label>
+  );
+}
+
+interface SettingInputProps {
+  id: string;
+  label: string;
+  value: number | string;
+  disabled: boolean;
+  min?: number;
+  max?: number;
+  step?: 'any';
+  onCommit: (input: HTMLInputElement) => void;
+}
+
+function SettingInput({ id, label, value, disabled, min, max, step, onCommit }: SettingInputProps) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input id={id} aria-label={label} className={min === undefined ? 'num project-root' : 'num'}
+      type={min === undefined ? 'text' : 'number'} min={min} max={max} step={step} disabled={disabled}
+      value={draft ?? value} onChange={event => setDraft(event.currentTarget.value)}
+      onBlur={event => {
+        if (draft !== null && event.currentTarget.value.trim() && event.currentTarget.validity.valid) onCommit(event.currentTarget);
+        setDraft(null);
+      }}
+      onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
+  );
+}
+
+function sameSettings(a: ServerSettings, b: ServerSettings) {
+  return (Object.keys(a) as (keyof ServerSettings)[]).every(key => a[key] === b[key]);
+}
+
+export function Settings({ settings, connected, sound, onSoundChange, onClose, onUsage }: SettingsProps) {
+  const pending = useRef<ServerSettings[]>([]);
+  const [current, setCurrent] = useState(settings);
+  const serverDisabled = !settings || !connected;
+  const fields = current ?? { ...DEFAULT_SETTINGS, projectsRoot: '' };
+
+  useLayoutEffect(() => {
+    if (!connected || !settings) pending.current = [];
+    else {
+      // Settings are broadcast back by the server in the order they are applied.
+      const acknowledged = pending.current.findLastIndex(sent => sameSettings(sent, settings));
+      if (acknowledged >= 0) pending.current.splice(0, acknowledged + 1);
+    }
+    setCurrent(pending.current.at(-1) ?? settings);
+  }, [settings, connected]);
+
+  function update(update: Partial<ServerSettings>) {
+    if (serverDisabled || !settings) return;
+    const base = pending.current.at(-1) ?? settings;
+    const next = { ...base, ...update };
+    if (sameSettings(base, next)) return;
+    pending.current.push(next);
+    setCurrent(next);
+    send({ type: 'settings', settings: next });
+  }
+
+  return (
+    <div className="shade open" id="sshade" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <div className="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <div className="sh"><h3 id="settings-title">Ayarlar</h3><button type="button" className="x" aria-label="Kapat" autoFocus onClick={onClose}>×</button></div>
+        <div className={sound.snd ? 'sb' : 'sb disabled'} id="sb">
+          <h5>Ses</h5>
+          <div className="opt">
+            <label htmlFor="snd">Sesli uyarılar<small>Olaylarda kısa ses çal</small></label>
+            <Switch id="snd" label="Sesli uyarılar" value={sound.snd} onChange={snd => onSoundChange({ ...sound, snd })} />
+          </div>
+          <div className="opt ev">
+            <label htmlFor="vol">Ses düzeyi</label>
+            <input type="range" id="vol" min={0} max={100} value={sound.vol} disabled={!sound.snd}
+              onChange={event => onSoundChange({ ...sound, vol: event.currentTarget.valueAsNumber })} />
+          </div>
+          {soundEvents.map(([kind, label]) => (
+            <div className="opt ev" key={kind}>
+              <label htmlFor={`sound-${kind}`}>{label}</label>
+              <div className="r">
+                <button type="button" className="play" aria-label={`${label} sesini çal`} disabled={!sound.snd}
+                  onClick={() => beep(kind, sound.vol)}>▶</button>
+                <Switch id={`sound-${kind}`} label={label} value={sound.ev[kind]} disabled={!sound.snd} eventKind={kind}
+                  onChange={enabled => onSoundChange({ ...sound, ev: { ...sound.ev, [kind]: enabled } })} />
+              </div>
+            </div>
+          ))}
+          <div className="opt ev">
+            <label htmlFor="sound-running">Yalnızca ajan çalışırken ses çal</label>
+            <Switch id="sound-running" label="Yalnızca ajan çalışırken ses çal" value={sound.onlyWhenRunning} disabled={!sound.snd}
+              onChange={onlyWhenRunning => onSoundChange({ ...sound, onlyWhenRunning })} />
+          </div>
+          <h5>Veri</h5>
+          <button type="button" className="opt opt-link" onClick={onUsage}>
+            <span>Token kullanımı<small>Son 7 gün, sağlayıcı bazında</small></span><span className="r">›</span>
+          </button>
+          <div className="opt">
+            <label htmlFor="projectsroot">Proje klasörü</label>
+            <SettingInput id="projectsroot" label="Proje klasörü" value={fields.projectsRoot} disabled={serverDisabled}
+              onCommit={input => update({ projectsRoot: input.value })} />
+          </div>
+          <h5>Eşikler</h5>
+          <div className="opt">
+            <label htmlFor="stuckmin">Takılma süresi<small>Bu kadar dakika yeni satır gelmezse işaretle</small></label>
+            <div className="r"><SettingInput id="stuckmin" label="Takılma süresi" value={fields.stuckMinutes}
+              disabled={serverDisabled} min={1} onCommit={input => update({ stuckMinutes: input.valueAsNumber })} /> dk</div>
+          </div>
+          <div className="opt">
+            <label htmlFor="limpct">Limit uyarısı<small>Herhangi bir pencere bu yüzdeyi geçince</small></label>
+            <div className="r"><SettingInput id="limpct" label="Limit uyarısı" value={fields.limitPct}
+              disabled={serverDisabled} min={1} max={100} step="any" onCommit={input => update({ limitPct: input.valueAsNumber })} /> %</div>
+          </div>
+          <h5>agy kota sorgusu</h5>
+          <div className="opt">
+            <label htmlFor="agyint">Sorgu aralığı<small>Her /usage çağrısı az miktarda kota harcar</small></label>
+            <div className="r"><SettingInput id="agyint" label="Sorgu aralığı" value={fields.agyIntervalMin}
+              disabled={serverDisabled} min={1} step="any" onCommit={input => update({ agyIntervalMin: input.valueAsNumber })} /> dk</div>
+          </div>
+          <div className="opt">
+            <label htmlFor="agyrun">Yalnızca ajan çalışırken sorgula</label>
+            <Switch id="agyrun" label="Yalnızca ajan çalışırken sorgula" value={fields.agyOnlyWhenRunning} disabled={serverDisabled}
+              onChange={agyOnlyWhenRunning => update({ agyOnlyWhenRunning })} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
