@@ -61,14 +61,26 @@ function wholeFileHunk(content: string, add: boolean): string {
     ...lines.map((line) => (add ? '+' : '-') + line)].join('\n');
 }
 
+function fileDiff(path: string, from: string, to: string, diff: string): FileDiff {
+  const header = `--- ${from}\n+++ ${to}`;
+  const body = diff.replace(/\r\n/g, '\n').replace(/^--- [^\n]*\n\+\+\+ [^\n]*\n/, '').replace(/\n$/, '');
+  const lines = body.split('\n');
+  return {
+    path,
+    added: lines.filter((line) => line.startsWith('+')).length,
+    removed: lines.filter((line) => line.startsWith('-')).length,
+    unified: body ? header + '\n' + body : header,
+  };
+}
+
 export class CodexRollout implements TranscriptModel {
   private lines: ConvLine[] = [];
   private seen = new Set<string>();
   private messageSources = new Set<MessageSource>();
   private toolIds = new Set<string>();
   private open = new Set<string>();
-  private patchIds = new Set<string>();
-  private fileDiffs = new Map<string, FileDiff>();
+  private execWrappers = new Set<string>();
+  private patches = new Map<string, { resolved: boolean; diffs: FileDiff[] }>();
   private session: RolloutMeta | null = null;
   private usage: Tokens | null = null;
   private rateLimits: RolloutLimits | null = null;
@@ -171,16 +183,31 @@ export class CodexRollout implements TranscriptModel {
       this.message('ai', p.content, 'response', ts);
     } else if (typeof p.call_id === 'string' && p.call_id) {
       if ((p.type === 'function_call' || p.type === 'custom_tool_call') && typeof p.name === 'string' && p.name) {
+        // CommandExecution items carry the actual commands and their output.
+        if (p.type === 'custom_tool_call' && p.name === 'exec') {
+          this.execWrappers.add(p.call_id);
+          this.open.add(p.call_id);
+          this.activity(ts);
+          return;
+        }
         const input = p.type === 'function_call' ? p.arguments : p.input;
         const args = toolInput(input);
         const command = args?.command ?? args?.cmd;
         this.tool(p.call_id, typeof command === 'string' ? `${p.name} ${oneLine(command)}` : p.name, ts);
-        if (isPatchTool(p.name) && !this.patchIds.has(p.call_id)) {
+        if (isPatchTool(p.name) && !this.patches.has(p.call_id)) {
           const patch = args?.patch ?? args?.input ?? input;
-          if (typeof patch === 'string' && this.rawPatch(patch)) this.patchIds.add(p.call_id);
+          if (typeof patch === 'string') {
+            const diffs = this.rawPatch(patch);
+            if (diffs.length) this.patches.set(p.call_id, { resolved: false, diffs });
+          }
         }
       } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') {
-        this.toolOutput(p.call_id, p.output, ts);
+        if (this.execWrappers.has(p.call_id)) {
+          this.open.delete(p.call_id);
+          this.activity(ts);
+        } else {
+          this.toolOutput(p.call_id, p.output, ts);
+        }
       }
     }
   }
@@ -192,7 +219,10 @@ export class CodexRollout implements TranscriptModel {
       case 'user_message': this.message('user', p.message, 'event', ts); break;
       case 'agent_message': this.message('ai', p.message, 'event', ts); break;
       case 'patch_apply_end':
-        if (typeof p.call_id === 'string' && p.success !== false) this.patchChanges(p.call_id, p.changes);
+        if (typeof p.call_id === 'string') {
+          if (p.success === false) this.patches.set(p.call_id, { resolved: true, diffs: [] });
+          else this.patchChanges(p.call_id, p.changes);
+        }
         this.activity(ts);
         break;
       case 'task_started':
@@ -238,8 +268,8 @@ export class CodexRollout implements TranscriptModel {
     }
     if (isObj(p.rate_limits) && ts) {
       this.rateLimits = {
-        fiveHour: readWindow(p.rate_limits.primary, 300),
-        weekly: readWindow(p.rate_limits.secondary, 10080),
+        fiveHour: readWindow(p.rate_limits.primary, 300) ?? this.rateLimits?.fiveHour ?? null,
+        weekly: readWindow(p.rate_limits.secondary, 10080) ?? this.rateLimits?.weekly ?? null,
         at: ts,
       };
       this.activity(ts);
@@ -247,57 +277,45 @@ export class CodexRollout implements TranscriptModel {
   }
 
   private patchChanges(id: string, changes: unknown): void {
-    if (this.patchIds.has(id) || !isObj(changes)) return;
-    this.patchIds.add(id);
+    if (this.patches.get(id)?.resolved || !isObj(changes)) return;
+    const diffs: FileDiff[] = [];
     for (const [path, change] of Object.entries(changes)) {
       if (!path || !isObj(change)) continue;
       if (change.type === 'update' && typeof change.unified_diff === 'string') {
         const dest = typeof change.move_path === 'string' && change.move_path ? change.move_path : path;
-        this.appendDiff(dest, `a/${path}`, `b/${dest}`, change.unified_diff);
+        diffs.push(fileDiff(dest, `a/${path}`, `b/${dest}`, change.unified_diff));
       } else if ((change.type === 'add' || change.type === 'delete') && typeof change.content === 'string') {
         const add = change.type === 'add';
-        this.appendDiff(path, add ? '/dev/null' : `a/${path}`, add ? `b/${path}` : '/dev/null',
-          wholeFileHunk(change.content, add));
+        diffs.push(fileDiff(path, add ? '/dev/null' : `a/${path}`, add ? `b/${path}` : '/dev/null',
+          wholeFileHunk(change.content, add)));
       }
     }
+    this.patches.set(id, { resolved: true, diffs });
   }
 
-  private rawPatch(patch: string): boolean {
+  private rawPatch(patch: string): FileDiff[] {
     const lines = patch.replace(/\r\n/g, '\n').trimEnd().split('\n');
-    if (lines[0] !== '*** Begin Patch' || lines[lines.length - 1] !== '*** End Patch') return false;
-    let applied = false;
+    if (lines[0] !== '*** Begin Patch' || lines[lines.length - 1] !== '*** End Patch') return [];
+    const diffs: FileDiff[] = [];
     for (const change of lines.slice(1, -1).join('\n').split(/(?=^\*\*\* (?:Add|Update|Delete) File: )/m)) {
       const [header, ...body] = change.split('\n');
-      const file = header.match(/^\*\*\* (Add|Update) File: (.+)$/);
+      const file = header.match(/^\*\*\* (Add|Update|Delete) File: (.+)$/);
       if (!file) continue;
       const [, kind, path] = file;
       if (body[body.length - 1] === '') body.pop();
       if (kind === 'Add' && body.every((line) => line.startsWith('+'))) {
         const content = body.map((line) => line.slice(1)).join('\n') + (body.length ? '\n' : '');
-        this.appendDiff(path, '/dev/null', `b/${path}`, wholeFileHunk(content, true));
-        applied = true;
+        diffs.push(fileDiff(path, '/dev/null', `b/${path}`, wholeFileHunk(content, true)));
       } else if (kind === 'Update') {
         const move = body[0]?.match(/^\*\*\* Move to: (.+)$/);
         if (move) body.shift();
         const dest = move?.[1] ?? path;
-        this.appendDiff(dest, `a/${path}`, `b/${dest}`, body.filter((line) => line !== '*** End of File').join('\n'));
-        applied = true;
+        diffs.push(fileDiff(dest, `a/${path}`, `b/${dest}`, body.filter((line) => line !== '*** End of File').join('\n')));
+      } else if (kind === 'Delete') {
+        diffs.push(fileDiff(path, `a/${path}`, '/dev/null', ''));
       }
     }
-    return applied;
-  }
-
-  private appendDiff(path: string, from: string, to: string, diff: string): void {
-    const header = `--- ${from}\n+++ ${to}`;
-    const body = diff.replace(/\r\n/g, '\n').replace(/^--- [^\n]*\n\+\+\+ [^\n]*\n/, '').replace(/\n$/, '');
-    const prev = this.fileDiffs.get(path);
-    const added = body.split('\n').filter((line) => line.startsWith('+')).length;
-    const removed = body.split('\n').filter((line) => line.startsWith('-')).length;
-    const prefix = prev ? prev.unified + '\n' + header : header;
-    this.fileDiffs.set(path, {
-      path, added: (prev?.added ?? 0) + added, removed: (prev?.removed ?? 0) + removed,
-      unified: body ? prefix + '\n' + body : prefix,
-    });
+    return diffs;
   }
 
   meta(): RolloutMeta | null { return this.session; }
@@ -312,5 +330,19 @@ export class CodexRollout implements TranscriptModel {
   finished(): 'done' | 'err' | null { return this.terminal; }
   openToolCall(): boolean { return this.open.size > 0; }
   conv(): ConvLine[] { return this.lines; }
-  diffs(): FileDiff[] { return [...this.fileDiffs.values()]; }
+  diffs(): FileDiff[] {
+    const byPath = new Map<string, FileDiff>();
+    for (const { diffs } of this.patches.values()) {
+      for (const diff of diffs) {
+        const prev = byPath.get(diff.path);
+        byPath.set(diff.path, prev ? {
+          path: diff.path,
+          added: prev.added + diff.added,
+          removed: prev.removed + diff.removed,
+          unified: prev.unified + '\n' + diff.unified,
+        } : { ...diff });
+      }
+    }
+    return [...byPath.values()];
+  }
 }
