@@ -8,6 +8,7 @@
     "test": "vitest run",
     "build": "electron-vite build",
     "unbridge": "tsx core/scripts/unbridge.ts",
+    "gen:codex": "codex app-server generate-ts --out core/src/providers/codex/generated",
     "dev": "electron-vite dev",
     "start": "electron-vite preview",
     "e2e": "electron-vite build && playwright test"

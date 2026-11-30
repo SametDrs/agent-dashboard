@@ -34,6 +34,28 @@ describe('redactDeltaRuns', () => {
   })
 })
 
+describe('redactDeltaRuns (Codex app-server deltas)', () => {
+  const cd = (itemId: string, value: string): { [k: string]: Json } => ({
+    dir: 'out',
+    msg: { method: 'item/agentMessage/delta', params: { threadId: 't', turnId: 'u', itemId, delta: value } },
+  })
+  it('redacts a UUID split across agent message deltas and keeps the chunk count', () => {
+    const real = '1a2b3c4d-5e6f-4a1b-9c2d-3e4f5a6b7c8d'
+    const parts = ['id ', real.slice(0, 10), real.slice(10, 25), real.slice(25), ' done']
+    const lines = parts.map((p) => cd('i1', p))
+    const u = createUuidMapper()
+    redactDeltaRuns(lines, (x) => u.map(x))
+    const out = lines.map((l) => (l.msg as any).params.delta as string)
+    expect(out).toHaveLength(parts.length)
+    expect(out.join('')).toBe('id 00000000-0000-4000-8000-000000000001 done')
+  })
+  it('does not join deltas of different items', () => {
+    const lines = [cd('a', 'abc'), cd('b', 'def')]
+    redactDeltaRuns(lines, (x) => x.replace('cd', 'XX'))
+    expect(lines.map((l) => (l.msg as any).params.delta)).toEqual(['abc', 'def'])
+  })
+})
+
 describe('createUuidMapper', () => {
   it('keeps placeholders and continues numbering after existing ones', () => {
     const u = createUuidMapper('00000000-0000-4000-8000-000000000007')

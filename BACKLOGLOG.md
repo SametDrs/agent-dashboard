@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 3 Task 1: Codex app-server probe, pinned bindings, fixtures
+
+- Commit: not committed yet (manager commits). Writer: coder. Reviewer: manager DONE WHEN.
+- `npm run gen:codex` added; bindings for `codex-cli 0.172.0` generated untouched (800 files, `tsc` clean without tsconfig changes). Probe `core/scripts/probe-codex-app-server.ts` (binary resolver, env rule, scenarios); `redact-fixture.ts` takes a provider argument (`claude|codex`), `redactStream.ts` also joins Codex `params.delta` runs; synthetic generator `core/scripts/synth-codex-fixtures.ts`; guard test `core/test/codexFixturesPrivacy.test.ts`.
+- Real Codex turns used: 1 of 10. It failed with `usageLimitExceeded` ("workspace is out of credits"), so per the plan the turn fixtures are synthetic (`"synthetic": true`): new-thread, command-approval-accept/decline, file-change-approval, accept-for-session, interrupt, resume. Real: `protocol-edge`, `new-thread-error`, `resume-handshake`, `resume-unknown`. BACKLOG has a re-record item.
+- Findings: no `jsonrpc` field, `initialized` not enforced, errors are `-32600` (also unknown method), thread id = rollout `session_meta` id, `thread/resume excludeTurns` returns `turns: []`, unknown thread = `no rollout found for thread id`, plan mode exists as experimental `collaborationMode` (needs `experimentalApi`, absent from the generated types), failed turn leaves thread status `systemError`.
+- Tests: full `npx vitest run` 480+ passed, 2 skipped; `tsc --noEmit` clean.
+
 ## 2026-11-30 — Phase 2 end: fix round 2 and manual smoke
 
 - Commit: see `git log` ("fix: phase 2 review round 2"). Writer: coder-critical (effort high). Reviewer: Neon high verification of `4186e97` (6 findings: 2 high, 3 medium, 1 low; all fixed). Review-loop cap reached (2 rounds).

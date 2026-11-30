@@ -1,13 +1,16 @@
-// Redacts raw probe logs (probe-claude-stream.ts) into committable fixtures.
-// Usage: npx tsx core/scripts/redact-fixture.ts <rawDir> <fixtureDir>
+// Redacts raw probe logs (probe-claude-stream.ts, probe-codex-app-server.ts) into committable fixtures.
+// Usage: npx tsx core/scripts/redact-fixture.ts <rawDir> <fixtureDir> [claude|codex]
 // Reads <rawDir>/meta.json for the probe work dir. Output files: <name>.ndjson.
+// The provider (default claude) selects provider-specific scrubs; the agy dir reuses the claude path.
 import { homedir, userInfo } from 'node:os'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUuidMapper, redactDeltaRuns, type Json } from './redactStream'
 
-const [rawDir, outDir] = process.argv.slice(2)
-if (!rawDir || !outDir) throw new Error('usage: redact-fixture.ts <rawDir> <fixtureDir>')
+const [rawDir, outDir, providerArg] = process.argv.slice(2)
+if (!rawDir || !outDir) throw new Error('usage: redact-fixture.ts <rawDir> <fixtureDir> [claude|codex]')
+const provider = providerArg ?? 'claude'
+if (provider !== 'claude' && provider !== 'codex') throw new Error(`unknown provider ${provider}`)
 mkdirSync(outDir, { recursive: true })
 
 const meta = JSON.parse(readFileSync(join(rawDir, 'meta.json'), 'utf8')) as { workDir: string }
@@ -26,16 +29,38 @@ const SYNTH_COMMANDS: Json = [{ name: 'help', description: 'Example command', ar
 const SYNTH_AGENTS: Json = ['general-purpose', 'Explore', 'Plan']
 
 type Uuids = ReturnType<typeof createUuidMapper>
+let callIds = new Map<string, string>() // Codex provider call ids -> stable placeholders (reset per file)
+
+/** Codex lines that carry auth or attestation data are dropped entirely. */
+function dropCodexLine(o: { [k: string]: Json }): boolean {
+  const msg = o.msg as { [k: string]: Json } | undefined
+  const method = typeof msg?.method === 'string' ? msg.method : ''
+  return /^(attestation\/|account\/(updated|login|chatgptAuthTokens)|auth)/.test(method)
+}
+
+/** Codex structural scrubs: host name, codexHome and account-bound fields. */
+function scrubCodex(o: { [k: string]: Json }): void {
+  const msg = o.msg as { [k: string]: Json } | undefined
+  if (!msg) return
+  const params = msg.params as { [k: string]: Json } | undefined
+  if (msg.method === 'remoteControl/status/changed' && params) {
+    params.serverName = 'host'
+    if (params.installationId) params.installationId = '00000000-0000-4000-8000-0000000000aa'
+  }
+  const result = msg.result as { [k: string]: Json } | undefined
+  if (result && 'codexHome' in result) result.codexHome = 'C:/Users/user/.codex'
+}
 
 function redactString(s: string, uuids: Uuids): string {
   let r = s
   r = r.replace(workRe, WORK)
   r = r.replace(homeRe, (_m, rest: string) => HOME + (rest ? fwd(rest) : ''))
   r = r.replace(dashWork, 'C--work-demo')
-  r = r.replace(/probe-claude-[A-Za-z0-9]{6}/g, 'demo')
+  r = r.replace(/probe-(?:claude|codex)-[A-Za-z0-9]{6}/g, 'demo')
   r = r.replace(suffixRe, 'demo00')
   r = r.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, 'user@example.com')
   r = r.replace(/cc-msg-[0-9a-f]+/g, 'cc-msg-0')
+  if (provider === 'codex') r = r.replace(/(?:call|rs|msg|fc)_[A-Za-z0-9]{8,}/g, (m) => callIds.get(m) ?? (callIds.set(m, `call_${callIds.size + 1}`), callIds.get(m)!))
   r = r.replace(new RegExp(escRe(userName), 'gi'), 'user')
   r = uuids.map(r)
   return r
@@ -86,11 +111,15 @@ for (const f of readdirSync(rawDir)) {
   if (!f.endsWith('.raw.ndjson')) continue
   const name = f.replace('.raw.ndjson', '').replace(/\.nopt$/, '') + (f.includes('.nopt.') ? '-no-prompt-tool' : '')
   const uuids = createUuidMapper()
+  callIds = new Map()
   const objs: { [k: string]: Json }[] = []
   for (const l of readFileSync(join(rawDir, f), 'utf8').split('\n')) {
     if (!l.trim()) continue
     const o = JSON.parse(l) as { [k: string]: Json }
-    scrub(o)
+    if (provider === 'codex') {
+      if (dropCodexLine(o)) continue
+      scrubCodex(o)
+    } else scrub(o)
     objs.push(walk(o, '', uuids) as { [k: string]: Json })
   }
   redactDeltaRuns(objs, (s) => redactString(s, uuids)) // values split across stream deltas

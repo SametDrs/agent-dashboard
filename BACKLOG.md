@@ -7,7 +7,8 @@
 - Phase 2 Tasks 1-4 done (probe + fixtures; zod protocol schemas + NDJSON reader; `ProviderAdapter` + Claude adapter + binary resolver + fake CLI). Task 3 passed a Neon high diff review (all findings fixed). Task 4: controlled-session store in `app.db`. Task 5: `SessionManager` + hub protocol + `claudePath` setting (written by coder-critical; Neon high diff review, all findings fixed). Next: phase 2 Task 6 (renderer: new session dialog, chat view, composer).
 - Phase 2 Tasks 6-8 done (renderer, approval cards, e2e control flow).
 - Phase 2 done: branch review (reviewer-critical + Neon high) and two fix rounds committed, manual smoke with the real `claude` passed, `v2` fast-forwarded to `main`. Next: write the phase 3 plan (spec `docs/superpowers/specs/2026-11-30-agent-dashboard-v2-design.md`).
-- Blockers: none.
+- Phase 3 plan written (`docs/superpowers/plans/2026-11-30-v2-phase3-codex-agy-control.md`). Phase 3 Task 1 done (Codex app-server probe, pinned bindings, fixtures, research doc); Codex quota ran out after 1 turn, so the turn fixtures are synthetic. Next: phase 3 Task 2 (probe agy ACP control).
+- Blockers: Codex workspace out of credits (affects only re-recording).
 
 ## Phase 1 tasks
 
@@ -32,6 +33,16 @@
 - [x] 6 Renderer: new session dialog, chat view, composer, folder picker
 - [x] 7 Approval cards + pending badge + approval sound
 - [x] 8 E2E with fake claude (stream, approve, reload, stop, resume, no orphan)
+
+## Phase 3 tasks (Codex + agy control)
+
+- [x] 1 Probe Codex `app-server`, pinned bindings, fixtures
+- [ ] 2 Probe agy ACP control
+- [ ] 3-8 see the phase 3 plan
+
+## Deferred from phase 3
+
+- Re-record Codex turn fixtures with a real account once credits are back: `new-thread`, `command-approval-accept`, `command-approval-decline`, `file-change-approval`, `accept-for-session`, `interrupt`, `resume` (all marked `"synthetic": true`; generator `core/scripts/synth-codex-fixtures.ts`), and add `user-input` if `item/tool/requestUserInput` can be provoked. Unverified until then: which approval requests 0.172 sends (v2 vs legacy), `serverRequest/resolved` timing, `turn/interrupt` result and final status, steer response, `thread/settings/updated`, `acceptForSession` persistence. Run `PROBE_MODEL=gpt-6-luna PROBE_EFFORT=low npx tsx core/scripts/probe-codex-app-server.ts <rawDir> <scenario>`, then `redact-fixture.ts <rawDir> <dir> codex`.
 
 ## Deferred from phase 2
 

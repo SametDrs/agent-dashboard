@@ -37,6 +37,12 @@ export function createUuidMapper(existingText = ''): { map(s: string): string; r
 const DELTA_FIELDS = ['text', 'partial_json', 'thinking'] as const
 
 function deltaOf(o: { [k: string]: Json }): { delta: { [k: string]: Json }; field: string; index: Json } | null {
+  // Codex app-server: `item/<kind>/delta`-style notifications carry `params.delta` (a string).
+  const m = o.msg as { [k: string]: Json } | undefined
+  if (m && typeof m.method === 'string' && /[dD]elta$/.test(m.method)) {
+    const p = m.params as { [k: string]: Json } | undefined
+    if (p && typeof p.delta === 'string') return { delta: p, field: 'delta', index: `${m.method}:${String(p.itemId ?? '')}` }
+  }
   const ev = (o.msg as { [k: string]: Json } | undefined)?.event as { [k: string]: Json } | undefined
   if (!ev || ev.type !== 'content_block_delta') return null
   const delta = ev.delta as { [k: string]: Json } | undefined
