@@ -37,7 +37,7 @@
 
 - Not probed against the real CLI: one `result` per queued prompt, and whether `interrupt` drops queued prompts (`still_queued` in the interrupt response is unused). A miscount heals via output-while-idle or a second Stop.
 - UI does not mark `undelivered` user items; pre-fix DB rows have no `undelivered` flag.
-- Git history of `v2`/`main` before `4186e97` still contains a real session UUID and a random temp-dir suffix in split fixture deltas (not credentials; rewriting history would need a force push — user decision).
+- Git history of `v2`/`main` before `4186e97` still contains a real session UUID and a random temp-dir suffix in split fixture deltas (not credentials). User decided on 2026-11-30 to keep the history as is (no force push); current fixtures are clean.
 
 - Claude adapter: a `control_cancel_request` from the CLI (not seen in the probe) is only logged; a pending approval it cancels stays pending until the turn/process ends. `AdapterEvent` has no cancel event yet.
 - Claude adapter: `close()`/kill terminates only the `claude` process; its own children rely on the core Job Object. A grandchild (e.g. a Bash tool process) therefore survives End/Restart of its session until the app quits (review A14; fix = one Job Object per session or a process-tree kill).
