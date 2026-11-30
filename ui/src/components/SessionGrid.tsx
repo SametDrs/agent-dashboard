@@ -3,6 +3,7 @@ import type { KeyboardEvent } from 'react';
 import type { Agent, AgentStatus, Session } from '@shared/types';
 import { Mascot } from '../mascots';
 import { formatTokens } from './AgentCard';
+import { useT } from '../i18n';
 
 export interface SessionEntry {
   session: Session;
@@ -11,10 +12,8 @@ export interface SessionEntry {
 }
 
 export const providerName = { claude: 'Claude', codex: 'Codex', agy: 'agy' };
-const time = new Intl.DateTimeFormat('tr-TR', { hour: '2-digit', minute: '2-digit' });
-
-export function formatStart(startedAt: number) {
-  return startedAt > 0 ? time.format(startedAt) : '—';
+export function formatStart(startedAt: number, locale = 'en-US') {
+  return startedAt > 0 ? new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(startedAt) : '—';
 }
 
 export function formatContext(value: number | null) {
@@ -60,14 +59,15 @@ export function countStatuses(agents: Agent[]): Record<AgentStatus, number> {
 }
 
 const stateOrder = ['err', 'stuck', 'run', 'done'] as const;
-const statusCounts: [AgentStatus, string, string][] = [
-  ['run', 'var(--run)', 'çalışıyor'],
-  ['stuck', 'var(--warn)', 'takıldı'],
-  ['done', 'var(--done)', 'bitti'],
-  ['err', 'var(--err)', 'hata'],
+const statusCounts: [AgentStatus, string, 'status.run' | 'status.stuckShort' | 'status.done' | 'status.err'][] = [
+  ['run', 'var(--run)', 'status.run'],
+  ['stuck', 'var(--warn)', 'status.stuckShort'],
+  ['done', 'var(--done)', 'status.done'],
+  ['err', 'var(--err)', 'status.err'],
 ];
 
 function SessionCard({ entry, onPick }: { entry: SessionEntry; onPick: (id: string) => void }) {
+  const t = useT();
   const { session, agents } = entry;
   const { id, provider, model, project, contextPct, startedAt, tokens } = session;
   const count = countStatuses(agents);
@@ -81,18 +81,18 @@ function SessionCard({ entry, onPick }: { entry: SessionEntry; onPick: (id: stri
           <div className="prov">{providerName[provider]} · {model ?? '—'}</div>
           <div className="task">{project || '—'}</div>
         </div>
-        <span className={count.run ? 'badge hot' : 'badge'}>{agents.length} ajan</span>
+        <span className={count.run ? 'badge hot' : 'badge'}>{t('session.agents', { n: agents.length })}</span>
       </div>
       <div className="scount">
         {statusCounts.map(([status, color, label]) => count[status] > 0 && (
-          <span key={status}><i style={{ background: color }} />{count[status]} {label}</span>
+          <span key={status}><i style={{ background: color }} />{count[status]} {t(label)}</span>
         ))}
-        {!agents.length && <span>alt ajan yok</span>}
+        {!agents.length && <span>{t('session.none')}</span>}
       </div>
       <div className="sctx"><div style={{ width: `${contextPct ?? 0}%`, background: contextColor(contextPct) }} /></div>
       <div className="foot">
-        <span>bağlam {formatContext(contextPct)} · başlangıç {formatStart(startedAt)}</span>
-        <span>{formatTokens(tokens?.input ?? null)} giriş</span>
+        <span>{t('session.footer', { context: formatContext(contextPct), start: formatStart(startedAt, t('locale')) })}</span>
+        <span>{t('session.input', { tokens: formatTokens(tokens?.input ?? null) })}</span>
       </div>
     </div>
   );

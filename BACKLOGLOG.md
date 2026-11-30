@@ -2,6 +2,15 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 1 Task 8: i18n (English default, Turkish)
+
+- Commit: see git log: feat(ui): English/Turkish i18n with English default. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.
+- Tests: 222 passed, 2 skipped (27 files); `tsc --noEmit` clean; `npm run build` ok.
+- New `ui/src/i18n/` (`en.ts` key source, `tr.ts` typed `Record<MessageKey, string>`, `index.ts` with `translate`, `LanguageContext`, `useT`; no dependency). `App` wraps `AppBody` in `LanguageContext` from `settings.language` (fallback `en`) and sets `document.documentElement.lang`.
+- All user-visible literals in `App.tsx` and `components/*.tsx` moved to the dictionaries (including English-looking ones: provider chips keep names). Date/time formatters use the `locale` key (en-US / tr-TR). Settings has a language select (sends `settings.language`).
+- Scanner test in `i18n.test.ts` fails on Turkish letters outside comments in `App.tsx` and `components/*.tsx`; the language names (`lang.tr` = Türkçe) live in the dictionaries.
+- Existing tests now assert the English default. Components outside a provider (unit tests) render English, so tests that mock `../coreStore` are unaffected.
+
 ## 2026-11-30 — Phase 1 Task 6: renderer transport over window.core
 
 - Commit: see git log: feat(ui): core store over preload transport. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.

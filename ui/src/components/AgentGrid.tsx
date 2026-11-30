@@ -3,14 +3,9 @@ import type { AgentStatus } from '@shared/types';
 import { AgentCard, isLive } from './AgentCard';
 import { countStatuses, projectName, type SessionEntry } from './SessionGrid';
 import type { TerminalTab } from './Terminal';
+import { useT } from '../i18n';
 
-const tabs = [
-  ['run', 'Çalışan'],
-  ['stuck', 'Takılan'],
-  ['done', 'Biten'],
-  ['err', 'Hatalı'],
-  ['all', 'Tümü'],
-] as const;
+const tabs = ['run', 'stuck', 'done', 'err', 'all'] as const;
 
 export function AgentGrid({ entry, now, today, onOpen }: {
   entry: SessionEntry;
@@ -18,6 +13,7 @@ export function AgentGrid({ entry, now, today, onOpen }: {
   today: number | null;
   onOpen: (id: string, tab: TerminalTab) => void;
 }) {
+  const t = useT();
   const [tab, setTab] = useState<AgentStatus | 'all'>('all');
   const { session, agents, virtual } = entry;
   const statuses = countStatuses(agents);
@@ -28,19 +24,19 @@ export function AgentGrid({ entry, now, today, onOpen }: {
     <>
       <div className="toolbar" id="toolbar">
         <div className="tabs" id="tabs">
-          {tabs.map(([key, label]) => (
+          {tabs.map(key => (
             <button key={key} type="button" className={tab === key ? 'on' : ''} aria-pressed={tab === key} onClick={() => setTab(key)}>
-              {label}<em>{counts[key]}</em>
+              {t(`grid.${key}`)}<em>{counts[key]}</em>
             </button>
           ))}
         </div>
-        <div className="meta2">bugün: <span id="today">{today === null ? '—' : (today / 1000).toFixed(1)}</span>{today === null ? ' token' : 'k token'}</div>
+        <div className="meta2">{t('grid.today')} <span id="today">{today === null ? '—' : (today / 1000).toFixed(1)}</span>{t(today === null ? 'grid.tokens' : 'grid.kTokens')}</div>
       </div>
       <section className="grid" id="grid">
         {filtered.length ? filtered.map(agent => (
           <AgentCard key={agent.id} agent={agent} now={now} project={virtual ? projectName(agent.cwd) : session.project || '—'}
             onOpen={tab => onOpen(agent.id, tab)} />
-        )) : <div className="empty">Bu filtrede ajan yok.</div>}
+        )) : <div className="empty">{t('grid.empty')}</div>}
       </section>
     </>
   );

@@ -11,7 +11,7 @@ const snapshot = { ...DEFAULT_SETTINGS, projectsRoot: 'C:/original' };
 const props = { connected: true, sound: DEFAULT_SOUND, onSoundChange: vi.fn(), onClose: vi.fn(), onUsage: vi.fn() };
 
 function editRoot(value: string) {
-  const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Proje klasörü' });
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Projects folder' });
   fireEvent.change(input, { target: { value } });
   fireEvent.blur(input);
   return input;
@@ -40,4 +40,10 @@ test('restores the latest snapshot when an optimistic update receives no matchin
   expect(input.value).toBe('C:/pending');
   act(() => vi.advanceTimersByTime(1));
   expect(input.value).toBe(latest.projectsRoot);
+});
+
+test('the language select sends settings.language', () => {
+  render(<Settings {...props} settings={snapshot} />);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Language' }), { target: { value: 'tr' } });
+  expect(send).toHaveBeenCalledWith({ type: 'settings', settings: { ...snapshot, language: 'tr' } });
 });

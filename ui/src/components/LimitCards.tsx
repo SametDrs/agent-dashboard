@@ -3,25 +3,27 @@ import type { Limits, LimitWindow, Provider } from '@shared/types';
 import { Mascot } from '../mascots';
 import { send } from '../coreStore';
 import { providerName } from './SessionGrid';
+import { useT } from '../i18n';
+import type { T } from '../i18n';
 
 const minuteMs = 60_000;
 
-function resetTime(resetsAt: number | null, now: number) {
+function resetTime(resetsAt: number | null, now: number, t: T) {
   if (resetsAt === null) return '—';
   const minutes = Math.max(0, Math.floor((resetsAt - now) / minuteMs));
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
-  if (days) return `${days}g ${hours % 24}s`;
-  if (hours) return `${hours}s ${String(minutes % 60).padStart(2, '0')}dk`;
-  return `${minutes}dk`;
+  if (days) return t('limits.resetDays', { d: days, h: hours % 24 });
+  if (hours) return t('limits.resetHours', { h: hours, m: String(minutes % 60).padStart(2, '0') });
+  return t('limits.resetMinutes', { m: minutes });
 }
 
 function age(updatedAt: number | null, now: number) {
   return updatedAt === null ? null : Math.max(0, Math.floor((now - updatedAt) / minuteMs));
 }
 
-function staleLabel(minutes: number | null, stale: boolean) {
-  return minutes !== null && stale ? ` · son güncelleme: ${minutes} dk önce` : '';
+function staleLabel(minutes: number | null, stale: boolean, t: T) {
+  return minutes !== null && stale ? t('limits.stale', { m: minutes }) : '';
 }
 
 interface LimitCardProps {
@@ -35,6 +37,7 @@ interface LimitCardProps {
 }
 
 function LimitCard({ provider, subtitle, rows, source, sourceTitle, now, threshold }: LimitCardProps) {
+  const t = useT();
   return (
     <div className={`lim ${provider}`}>
       <Mascot provider={provider} />
@@ -43,8 +46,8 @@ function LimitCard({ provider, subtitle, rows, source, sourceTitle, now, thresho
         {rows.map(([label, window]) => {
           const used = window?.usedPct;
           return (
-            <div className="row" key={label} title={window === null ? 'kaynak yok' : undefined}>
-              <span>{label}<small>{resetTime(window?.resetsAt ?? null, now)}</small></span>
+            <div className="row" key={label} title={window === null ? t('limits.noSource') : undefined}>
+              <span>{label}<small>{resetTime(window?.resetsAt ?? null, now, t)}</small></span>
               <div className="bar">
                 <div style={{ width: `${used ?? 0}%`, background: used !== undefined && used >= threshold ? 'var(--warn)' : `var(--${provider})` }} />
               </div>
@@ -69,6 +72,7 @@ interface LimitCardsProps {
 }
 
 export function LimitCards({ limits, now, threshold, agyIntervalMin, connected, claudeActive, codexActive }: LimitCardsProps) {
+  const t = useT();
   const { claude, codex, agy } = limits;
   const claudeAge = age(claude.updatedAt, now);
   const codexAge = age(codex.updatedAt, now);
@@ -79,16 +83,16 @@ export function LimitCards({ limits, now, threshold, agyIntervalMin, connected, 
   return (
     <section className="limits">
       <LimitCard provider="claude" subtitle="Max" now={now} threshold={threshold}
-        rows={ [['5 saat', claude.fiveHour], ['Haftalık', claude.weekly]] }
-        source={`kaynak: doğrulanacak${staleLabel(claudeAge, !connected || !claudeActive)}`} />
+        rows={ [[t('limits.fiveHour'), claude.fiveHour], [t('limits.weekly'), claude.weekly]] }
+        source={`${t('limits.sourceClaude')}${staleLabel(claudeAge, !connected || !claudeActive, t)}`} />
       <LimitCard provider="codex" subtitle="GPT" now={now} threshold={threshold}
-        rows={ [['5 saat', codex.fiveHour], ['Haftalık', codex.weekly]] }
-        source={`kaynak: ~/.codex/sessions${codexCurrent && codexAge !== null ? ' · anlık' : staleLabel(codexAge, !codexCurrent)}`} />
+        rows={ [[t('limits.fiveHour'), codex.fiveHour], [t('limits.weekly'), codex.weekly]] }
+        source={`${t('limits.sourceCodex')}${codexCurrent && codexAge !== null ? t('limits.live') : staleLabel(codexAge, !codexCurrent, t)}`} />
       <LimitCard provider="agy" subtitle="Antigravity" now={now} threshold={threshold}
-        rows={ [['Gemini 5s', agy.geminiFiveHour], ['Gemini hafta', agy.geminiWeekly], ['Argon hafta', agy.argonWeekly]] }
+        rows={ [[t('limits.geminiFive'), agy.geminiFiveHour], [t('limits.geminiWeek'), agy.geminiWeekly], [t('limits.argonWeek'), agy.argonWeekly]] }
         sourceTitle={agy.error ?? undefined}
-        source={<>kaynak: agy /usage{agyStale ? staleLabel(agyAge, true) : agyAge !== null && ` · ${agyAge} dk önce`}{' '}
-          <button type="button" aria-label="Yenile" disabled={!connected} onClick={() => send({ type: 'refreshAgy' })}
+        source={<>{t('limits.sourceAgy')}{agyStale ? staleLabel(agyAge, true, t) : agyAge !== null && t('limits.ago', { m: agyAge })}{' '}
+          <button type="button" aria-label={t('limits.refresh')} disabled={!connected} onClick={() => send({ type: 'refreshAgy' })}
             style={{ background: 'none', border: 0, color: 'inherit', cursor: 'pointer' }}>⟳</button></>} />
     </section>
   );

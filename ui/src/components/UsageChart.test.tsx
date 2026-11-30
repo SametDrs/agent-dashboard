@@ -26,11 +26,11 @@ test('shows the hovered total and toggles a table with daily totals', () => {
   const { container } = render(<UsageChart daily={daily} now={new Date(2026, 10, 26).getTime()} />);
   fireEvent.mouseMove(container.querySelector('.hit')!);
   expect(within(screen.getByRole('tooltip')).getByText('260k')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'tablo' }));
+  fireEvent.click(screen.getByRole('button', { name: 'table' }));
   const table = within(screen.getByRole('table'));
-  expect(table.getByText('Toplam')).toBeTruthy();
+  expect(table.getByText('Total')).toBeTruthy();
   expect(table.getByText('260k')).toBeTruthy();
   expect(table.getByText('266k')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'grafik' }));
+  fireEvent.click(screen.getByRole('button', { name: 'chart' }));
   expect(screen.getByRole('img')).toBeTruthy();
 });

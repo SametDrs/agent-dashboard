@@ -3,10 +3,12 @@ import type { EventKind, ServerSettings } from '@shared/types';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import { beep, type SoundSettings } from '../sound';
 import { send } from '../coreStore';
+import { useT } from '../i18n';
+import type { MessageKey } from '../i18n';
 
 const settingsEchoTimeout = 3000;
-const soundEvents: [EventKind, string][] = [
-  ['done', 'Ajan bitti'], ['err', 'Ajan hata verdi'], ['stuck', 'Ajan takıldı'], ['limit', 'Limit eşiği aşıldı'],
+const soundEvents: [EventKind, MessageKey][] = [
+  ['done', 'settings.ev.done'], ['err', 'settings.ev.err'], ['stuck', 'settings.ev.stuck'], ['limit', 'settings.ev.limit'],
 ];
 
 interface SettingsProps {
@@ -67,6 +69,7 @@ function sameSettings(a: ServerSettings, b: ServerSettings) {
 }
 
 export function Settings({ settings, connected, sound, onSoundChange, onClose, onUsage }: SettingsProps) {
+  const t = useT();
   const pending = useRef<ServerSettings[]>([]);
   const latestSettings = useRef(settings);
   const echoTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -106,63 +109,75 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
   return (
     <div className="shade open" id="sshade" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-        <div className="sh"><h3 id="settings-title">Ayarlar</h3><button type="button" className="x" aria-label="Kapat" autoFocus onClick={onClose}>×</button></div>
+        <div className="sh"><h3 id="settings-title">{t('settings.title')}</h3><button type="button" className="x" aria-label={t('settings.close')} autoFocus onClick={onClose}>×</button></div>
         <div className={sound.snd ? 'sb' : 'sb disabled'} id="sb">
-          <h5>Ses</h5>
+          <h5>{t('settings.sound')}</h5>
           <div className="opt">
-            <label htmlFor="snd">Sesli uyarılar<small>Olaylarda kısa ses çal</small></label>
-            <Switch id="snd" label="Sesli uyarılar" value={sound.snd} onChange={snd => onSoundChange({ ...sound, snd })} />
+            <label htmlFor="snd">{t('settings.soundAlerts')}<small>{t('settings.soundAlertsHint')}</small></label>
+            <Switch id="snd" label={t('settings.soundAlerts')} value={sound.snd} onChange={snd => onSoundChange({ ...sound, snd })} />
           </div>
           <div className="opt ev">
-            <label htmlFor="vol">Ses düzeyi</label>
+            <label htmlFor="vol">{t('settings.volume')}</label>
             <input type="range" id="vol" min={0} max={100} value={sound.vol} disabled={!sound.snd}
               onChange={event => onSoundChange({ ...sound, vol: event.currentTarget.valueAsNumber })} />
           </div>
-          {soundEvents.map(([kind, label]) => (
+          {soundEvents.map(([kind, key]) => {
+            const label = t(key);
+            return (
             <div className="opt ev" key={kind}>
               <label htmlFor={`sound-${kind}`}>{label}</label>
               <div className="r">
-                <button type="button" className="play" aria-label={`${label} sesini çal`} disabled={!sound.snd}
+                <button type="button" className="play" aria-label={t('settings.play', { label })} disabled={!sound.snd}
                   onClick={() => beep(kind, sound.vol)}>▶</button>
                 <Switch id={`sound-${kind}`} label={label} value={sound.ev[kind]} disabled={!sound.snd} eventKind={kind}
                   onChange={enabled => onSoundChange({ ...sound, ev: { ...sound.ev, [kind]: enabled } })} />
               </div>
             </div>
-          ))}
+            );
+          })}
           <div className="opt ev">
-            <label htmlFor="sound-running">Yalnızca ajan çalışırken ses çal</label>
-            <Switch id="sound-running" label="Yalnızca ajan çalışırken ses çal" value={sound.onlyWhenRunning} disabled={!sound.snd}
+            <label htmlFor="sound-running">{t('settings.onlyRunning')}</label>
+            <Switch id="sound-running" label={t('settings.onlyRunning')} value={sound.onlyWhenRunning} disabled={!sound.snd}
               onChange={onlyWhenRunning => onSoundChange({ ...sound, onlyWhenRunning })} />
           </div>
-          <h5>Veri</h5>
+          <h5>{t('settings.language')}</h5>
+          <div className="opt">
+            <label htmlFor="language">{t('settings.language')}</label>
+            <select id="language" aria-label={t('settings.language')} disabled={serverDisabled} value={fields.language}
+              onChange={event => update({ language: event.currentTarget.value === 'tr' ? 'tr' : 'en' })}>
+              <option value="en">{t('lang.en')}</option>
+              <option value="tr">{t('lang.tr')}</option>
+            </select>
+          </div>
+          <h5>{t('settings.data')}</h5>
           <button type="button" className="opt opt-link" onClick={onUsage}>
-            <span>Token kullanımı<small>Son 7 gün, sağlayıcı bazında</small></span><span className="r">›</span>
+            <span>{t('settings.usage')}<small>{t('settings.usageHint')}</small></span><span className="r">›</span>
           </button>
           <div className="opt">
-            <label htmlFor="projectsroot">Proje klasörü</label>
-            <SettingInput id="projectsroot" label="Proje klasörü" value={fields.projectsRoot} disabled={serverDisabled}
+            <label htmlFor="projectsroot">{t('settings.projectsRoot')}</label>
+            <SettingInput id="projectsroot" label={t('settings.projectsRoot')} value={fields.projectsRoot} disabled={serverDisabled}
               onCommit={input => update({ projectsRoot: input.value.trim() })} />
           </div>
-          <h5>Eşikler</h5>
+          <h5>{t('settings.thresholds')}</h5>
           <div className="opt">
-            <label htmlFor="stuckmin">Takılma süresi<small>Bu kadar dakika yeni satır gelmezse işaretle</small></label>
-            <div className="r"><SettingInput id="stuckmin" label="Takılma süresi" value={fields.stuckMinutes}
-              disabled={serverDisabled} min={1} onCommit={input => update({ stuckMinutes: input.valueAsNumber })} /> dk</div>
+            <label htmlFor="stuckmin">{t('settings.stuck')}<small>{t('settings.stuckHint')}</small></label>
+            <div className="r"><SettingInput id="stuckmin" label={t('settings.stuck')} value={fields.stuckMinutes}
+              disabled={serverDisabled} min={1} onCommit={input => update({ stuckMinutes: input.valueAsNumber })} /> {t('settings.minutes')}</div>
           </div>
           <div className="opt">
-            <label htmlFor="limpct">Limit uyarısı<small>Herhangi bir pencere bu yüzdeyi geçince</small></label>
-            <div className="r"><SettingInput id="limpct" label="Limit uyarısı" value={fields.limitPct}
+            <label htmlFor="limpct">{t('settings.limitWarn')}<small>{t('settings.limitWarnHint')}</small></label>
+            <div className="r"><SettingInput id="limpct" label={t('settings.limitWarn')} value={fields.limitPct}
               disabled={serverDisabled} min={1} max={100} step="any" onCommit={input => update({ limitPct: input.valueAsNumber })} /> %</div>
           </div>
-          <h5>agy kota sorgusu</h5>
+          <h5>{t('settings.agyQuota')}</h5>
           <div className="opt">
-            <label htmlFor="agyint">Sorgu aralığı<small>Her /usage çağrısı az miktarda kota harcar</small></label>
-            <div className="r"><SettingInput id="agyint" label="Sorgu aralığı" value={fields.agyIntervalMin}
-              disabled={serverDisabled} min={1} step="any" onCommit={input => update({ agyIntervalMin: input.valueAsNumber })} /> dk</div>
+            <label htmlFor="agyint">{t('settings.agyInterval')}<small>{t('settings.agyIntervalHint')}</small></label>
+            <div className="r"><SettingInput id="agyint" label={t('settings.agyInterval')} value={fields.agyIntervalMin}
+              disabled={serverDisabled} min={1} step="any" onCommit={input => update({ agyIntervalMin: input.valueAsNumber })} /> {t('settings.minutes')}</div>
           </div>
           <div className="opt">
-            <label htmlFor="agyrun">Yalnızca ajan çalışırken sorgula</label>
-            <Switch id="agyrun" label="Yalnızca ajan çalışırken sorgula" value={fields.agyOnlyWhenRunning} disabled={serverDisabled}
+            <label htmlFor="agyrun">{t('settings.agyOnlyRunning')}</label>
+            <Switch id="agyrun" label={t('settings.agyOnlyRunning')} value={fields.agyOnlyWhenRunning} disabled={serverDisabled}
               onChange={agyOnlyWhenRunning => update({ agyOnlyWhenRunning })} />
           </div>
         </div>

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Mascot } from '../mascots';
 import { isLive } from './AgentCard';
+import { useT } from '../i18n';
 import { activateOnKey, contextColor, formatContext, formatStart, groupSessions, providerName } from './SessionGrid';
 import type { SessionEntry } from './SessionGrid';
 
@@ -13,6 +14,7 @@ interface SidebarProps {
 }
 
 function SidebarSession({ entry, selected, onPick }: Pick<SidebarProps, 'selected' | 'onPick'> & { entry: SessionEntry }) {
+  const t = useT();
   const { session, agents } = entry;
   const { id, provider, model, project, startedAt, contextPct } = session;
   const running = agents.filter(isLive).length;
@@ -24,7 +26,7 @@ function SidebarSession({ entry, selected, onPick }: Pick<SidebarProps, 'selecte
       <Mascot provider={provider} />
       <div style={{ minWidth: 0 }}>
         <div className="t">{project || '—'}{warning && <> <span style={{ color: 'var(--warn)' }}>•</span></>}</div>
-        <div className="s">{providerName[provider]} · {model ?? '—'} · {formatStart(startedAt)}</div>
+        <div className="s">{providerName[provider]} · {model ?? '—'} · {formatStart(startedAt, t('locale'))}</div>
         <div className="ctx" aria-label={formatContext(contextPct)}>
           <div style={{ width: `${contextPct ?? 0}%`, background: contextColor(contextPct) }} />
         </div>
@@ -35,6 +37,7 @@ function SidebarSession({ entry, selected, onPick }: Pick<SidebarProps, 'selecte
 }
 
 export function Sidebar({ active, selected, connected, onPick, onSettings }: SidebarProps) {
+  const t = useT();
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const activeAgents = active.flatMap(entry => entry.agents);
   const pickAll = () => onPick(null);
@@ -60,7 +63,7 @@ export function Sidebar({ active, selected, connected, onPick, onSettings }: Sid
         <div className={`sess all${selected === null ? ' on' : ''}`} data-s="all" role="button" tabIndex={0}
           aria-current={selected === null ? 'page' : undefined} onClick={pickAll} onKeyDown={event => activateOnKey(event, pickAll)}>
           <div className="mascot">∑</div>
-          <div><div className="t">Tüm oturumlar</div><div className="s" id="allsub">{active.length} aktif · {activeAgents.length} ajan</div></div>
+          <div><div className="t">{t('sidebar.all')}</div><div className="s" id="allsub">{t('sidebar.summary', { sessions: active.length, agents: activeAgents.length })}</div></div>
           <span className="badge hot" id="allhot">{activeAgents.filter(isLive).length}</span>
         </div>
       </div>
@@ -78,8 +81,8 @@ export function Sidebar({ active, selected, connected, onPick, onSettings }: Sid
         ))}
       </div>
       <div className="side-foot">
-        <button type="button" className="side-btn" onClick={onSettings}>⚙ Ayarlar <kbd>,</kbd></button>
-        <div className="ws">{connected ? 'bağlı' : 'bağlantı yok'}</div>
+        <button type="button" className="side-btn" onClick={onSettings}>⚙ {t('sidebar.settings')} <kbd>,</kbd></button>
+        <div className="ws">{t(connected ? 'sidebar.connected' : 'sidebar.disconnected')}</div>
       </div>
     </aside>
   );

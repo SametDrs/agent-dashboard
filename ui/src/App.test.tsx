@@ -39,7 +39,7 @@ test('dashboard shortcuts ignore modifiers and open modal dialogs', () => {
   }
 
   fireEvent.keyDown(document, { key: ',' });
-  fireEvent.click(screen.getByRole('button', { name: /Token kullanımı/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Token usage/ }));
   const usage = screen.getByRole('dialog');
   fireEvent.keyDown(document, { key: ',' });
   expect(screen.getByRole('dialog')).toBe(usage);
@@ -67,7 +67,7 @@ test.each([
 
   expect(Boolean(sidebar.queryByText('Sample'))).toBe(visible);
   expect(Boolean(grid.queryByText('Sample'))).toBe(visible);
-  expect(sidebar.getByText(visible ? '1 aktif · 1 ajan' : '0 aktif · 0 ajan')).toBeTruthy();
+  expect(sidebar.getByText(visible ? '1 active · 1 agents' : '0 active · 0 agents')).toBeTruthy();
 });
 
 test('shows only active folder groups and uses workspace when cwd is missing', () => {
@@ -103,8 +103,27 @@ test('hides agents from filtered sessions and filters unmatched agents by their 
   const sidebar = within(container.querySelector('aside')!);
   const main = within(container.querySelector('main')!);
 
-  expect(sidebar.getByText('1 aktif · 1 ajan')).toBeTruthy();
-  fireEvent.click(main.getByRole('button', { name: /Eşleşmeyen/ }));
+  expect(sidebar.getByText('1 active · 1 agents')).toBeTruthy();
+  fireEvent.click(main.getByRole('button', { name: /Unmatched/ }));
   expect(main.getByText('Visible unmatched agent')).toBeTruthy();
   expect(main.queryByText(/Hidden .* agent/)).toBeNull();
+});
+
+test('app renders English when settings.language is missing or en', () => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, settings: { ...settings, language: 'en' } });
+  const { unmount } = render(<App />);
+  expect(screen.getByText('All sessions')).toBeTruthy();
+  expect(document.documentElement.lang).toBe('en');
+  unmount();
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, settings: null });
+  render(<App />);
+  expect(screen.getByText('All sessions')).toBeTruthy();
+});
+
+test('app renders Turkish when settings.language is tr', () => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, settings: { ...settings, language: 'tr' } });
+  render(<App />);
+  expect(screen.getByText('Tüm oturumlar')).toBeTruthy();
+  expect(screen.queryByText('All sessions')).toBeNull();
+  expect(document.documentElement.lang).toBe('tr');
 });

@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
 import type { DailyTokens } from '@shared/types';
 import { providerName } from './SessionGrid';
+import { useT } from '../i18n';
 
 const order = ['claude', 'codex', 'agy'] as const;
 const colors = { claude: '#d97757', codex: '#6d8cff', agy: '#e6d3a8' };
-const dayLabel = new Intl.DateTimeFormat('tr-TR', { day: 'numeric', month: 'short' });
 const dayKey = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' });
 const width = 760;
 const height = 220;
@@ -26,6 +26,8 @@ function roundedBar(x: number, y: number, base: number) {
 }
 
 export function UsageChart({ daily, now }: { daily: DailyTokens[]; now: number }) {
+  const t = useT();
+  const dayLabel = new Intl.DateTimeFormat(t('locale'), { day: 'numeric', month: 'short' });
   const [tableView, setTableView] = useState(false);
   const [hover, setHover] = useState<{ index: number; x: number; y: number } | null>(null);
   const box = useRef<HTMLElement>(null);
@@ -46,26 +48,26 @@ export function UsageChart({ daily, now }: { daily: DailyTokens[]; now: number }
   return (
     <section className="chartbox" ref={box} style={{ border: 0, borderRadius: 0 }}>
       <div className="ch">
-        <h3 style={{ color: 'var(--muted)', fontWeight: 500 }}>Son 7 gün</h3>
+        <h3 style={{ color: 'var(--muted)', fontWeight: 500 }}>{t('usage.last7')}</h3>
         <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
           <div className="legend">
             {order.map(provider => <span key={provider}><i style={{ background: `var(--${provider})` }} />{providerName[provider]}</span>)}
           </div>
           <button type="button" className="linkbtn" id="tvbtn" onClick={() => { setHover(null); setTableView(value => !value); }}>
-            {tableView ? 'grafik' : 'tablo'}
+            {t(tableView ? 'usage.chart' : 'usage.table')}
           </button>
         </div>
       </div>
       <div id="chart">
         {tableView ? (
           <table className="tv">
-            <thead><tr><th scope="col">Gün</th>{order.map(provider => <th key={provider} scope="col">{providerName[provider]}</th>)}<th scope="col">Toplam</th></tr></thead>
+            <thead><tr><th scope="col">{t('usage.day')}</th>{order.map(provider => <th key={provider} scope="col">{providerName[provider]}</th>)}<th scope="col">{t('usage.total')}</th></tr></thead>
             <tbody>{days.map(row => (
               <tr key={row.day}><td>{row.label}</td>{order.map(provider => <td key={provider}>{shortTokens(row[provider])}</td>)}<td>{shortTokens(row.total)}</td></tr>
             ))}</tbody>
           </table>
         ) : (
-          <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label="Son 7 gün sağlayıcı bazında token kullanımı">
+          <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={t('usage.aria')}>
             {Array.from({ length: ticks + 1 }, (_, index) => {
               const value = index * tick;
               const y = bottom - value * scale;
@@ -117,7 +119,7 @@ export function UsageChart({ daily, now }: { daily: DailyTokens[]; now: number }
           {[...order].reverse().map(provider => (
             <div key={provider}><span><i style={{ background: colors[provider] }} />{providerName[provider]}</span><span>{shortTokens(hovered[provider])}</span></div>
           ))}
-          <div style={{ borderTop: '1px solid var(--line)', marginTop: 4, paddingTop: 4 }}><span>Toplam</span><span>{shortTokens(hovered.total)}</span></div>
+          <div style={{ borderTop: '1px solid var(--line)', marginTop: 4, paddingTop: 4 }}><span>{t('usage.total')}</span><span>{shortTokens(hovered.total)}</span></div>
         </div>
       )}
     </section>

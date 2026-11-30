@@ -15,7 +15,7 @@ test('shows missing tokens, the error tint, and the transcript diff totals', () 
   const { container } = render(<AgentCard agent={agent} project="örnek" now={3000} />);
   expect(screen.getAllByText('—')).toHaveLength(3);
   expect(container.querySelector('.card.err')).toBeTruthy();
-  expect(container.querySelector('.dchip')?.textContent).toBe('± 2 dosya +12 -3');
+  expect(container.querySelector('.dchip')?.textContent).toBe('± 2 files +12 -3');
 });
 
 test('keeps the full text of truncated fields available on hover', () => {
@@ -29,9 +29,9 @@ test('keeps the full text of truncated fields available on hover', () => {
 
   expect(screen.getByTitle(task).textContent).toBe(task);
   expect(screen.getByTitle(`claude · ${model}`).textContent).toContain(model);
-  expect(screen.getByTitle(`${now} · uzun araç çağrısı`)).toBeTruthy();
-  expect(screen.getByText(`${project} · 2 adım`).getAttribute('title')).toBe(`${project} · 2 adım\n${cwd}`);
-  expect(screen.getByTitle('≈ eşleşme')).toBeTruthy();
+  expect(screen.getByTitle(`${now} · long tool call`)).toBeTruthy();
+  expect(screen.getByText(`${project} · 2 steps`).getAttribute('title')).toBe(`${project} · 2 steps\n${cwd}`);
+  expect(screen.getByTitle('≈ match')).toBeTruthy();
   expect(screen.getByTitle('123456').textContent).toBe('123.5k');
-  expect(screen.getByTitle('± 2 dosya +12 -3')).toBeTruthy();
+  expect(screen.getByTitle('± 2 files +12 -3')).toBeTruthy();
 });

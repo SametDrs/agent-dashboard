@@ -1,13 +1,7 @@
 import type { Agent, AgentStatus } from '@shared/types';
 import { Mascot } from '../mascots';
 import type { TerminalTab } from './Terminal';
-
-const statusLabel: Record<AgentStatus, string> = {
-  run: 'çalışıyor',
-  stuck: 'takıldı?',
-  done: 'bitti',
-  err: 'hata',
-};
+import { useT } from '../i18n';
 
 export function isLive(agent: Agent) {
   return agent.status === 'run' || agent.status === 'stuck';
@@ -29,60 +23,63 @@ export function AgentCard({ agent, project, now, onOpen }: {
   now: number;
   onOpen?: (tab: TerminalTab) => void;
 }) {
+  const t = useT();
   const { provider, model, status, task, tokens, diff } = agent;
+  const label = t(`status.${status}`);
   const providerModel = `${provider} · ${model ?? '—'}`;
   const title = task || '—';
-  const step = `${agent.now || '—'}${agent.longToolCall ? ' · uzun araç çağrısı' : ''}`;
+  const step = `${agent.now || '—'}${agent.longToolCall ? t('card.longTool') : ''}`;
   const duration = formatDuration(agent, now);
-  const projectLine = `${project} · ${agent.steps} adım`;
-  const diffSummary = `± ${diff.files} dosya +${diff.added} -${diff.removed}`;
+  const projectLine = t('card.steps', { project, n: agent.steps });
+  const diffChip = t('diff.files', { n: diff.files });
+  const diffSummary = `${diffChip} +${diff.added} -${diff.removed}`;
   return (
     <div className={`card agent-card ${provider} ${status}`} onClick={onOpen ? () => onOpen('conv') : undefined}>
-      {onOpen && <button type="button" className="card-open" aria-label={`Konuşmayı aç · ${title}`} />}
+      {onOpen && <button type="button" className="card-open" aria-label={t('card.openConversation', { title })} />}
       <div className="head">
         <Mascot provider={provider} />
         <div>
           <div className="prov">
             <span className="card-text" title={providerModel}>{providerModel}</span>
-            {agent.link === 'heuristic' && <span className="badge card-text" title="≈ eşleşme">≈ eşleşme</span>}
+            {agent.link === 'heuristic' && <span className="badge card-text" title={t('card.heuristic')}>{t('card.heuristic')}</span>}
           </div>
           <div className="task card-text" title={title}>{title}</div>
         </div>
-        <span className={`st ${status}`} title={statusLabel[status]}>
-          <i /><span className="card-text">{statusLabel[status]}</span>
+        <span className={`st ${status}`} title={label}>
+          <i /><span className="card-text">{label}</span>
         </span>
       </div>
       <div className="now card-text" title={step}>{step}</div>
       <div className="stats">
         <div>
-          <span className="card-text" title="Giriş">Giriş</span>
+          <span className="card-text" title={t('card.input')}>{t('card.input')}</span>
           <b className="card-text" title={String(tokens?.input ?? '—')} data-live={status === 'run' ? '' : undefined}>
             {formatTokens(tokens?.input ?? null)}
           </b>
         </div>
         <div>
-          <span className="card-text" title="Çıkış">Çıkış</span>
+          <span className="card-text" title={t('card.output')}>{t('card.output')}</span>
           <b className="card-text" title={String(tokens?.output ?? '—')}>{formatTokens(tokens?.output ?? null)}</b>
         </div>
         <div>
-          <span className="card-text" title="Önbellek">Önbellek</span>
+          <span className="card-text" title={t('card.cache')}>{t('card.cache')}</span>
           <b className="card-text" title={String(tokens?.cache ?? '—')}>{formatTokens(tokens?.cache ?? null)}</b>
         </div>
         <div>
-          <span className="card-text" title="Süre">Süre</span>
+          <span className="card-text" title={t('card.duration')}>{t('card.duration')}</span>
           <b className="card-text" title={duration} data-tt={isLive(agent) ? '' : undefined}>{duration}</b>
         </div>
       </div>
       <div className="foot">
         <span className="card-text" title={agent.cwd ? `${projectLine}\n${agent.cwd}` : projectLine}>{projectLine}</span>
         {onOpen ? (
-          <button type="button" className="dchip card-text" title={diffSummary} aria-label={`Değişiklikleri aç · ${diffSummary}`}
+          <button type="button" className="dchip card-text" title={diffSummary} aria-label={t('card.openChanges', { summary: diffSummary })}
             onClick={event => { event.stopPropagation(); onOpen('diff'); }}>
-            ± {diff.files} dosya <span className="a">+{diff.added}</span> <span className="d">-{diff.removed}</span>
+            {diffChip} <span className="a">+{diff.added}</span> <span className="d">-{diff.removed}</span>
           </button>
         ) : (
           <span className="dchip card-text" title={diffSummary}>
-            ± {diff.files} dosya <span className="a">+{diff.added}</span> <span className="d">-{diff.removed}</span>
+            {diffChip} <span className="a">+{diff.added}</span> <span className="d">-{diff.removed}</span>
           </span>
         )}
       </div>

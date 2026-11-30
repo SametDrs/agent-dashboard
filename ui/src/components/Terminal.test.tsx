@@ -61,7 +61,7 @@ test('folds tool output after 40 lines and keeps expanded output on reset', () =
   const output = Array.from({ length: 41 }, (_, i) => `Output ${i + 1}`).join('\n');
   deliver([line(1, output, 'out')], { reset: true });
   expect(screen.queryByText(/Output 41/)).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'devamını göster' }));
+  fireEvent.click(screen.getByRole('button', { name: 'show more' }));
   deliver([line(1, output, 'out'), line(2, 'New output')], { reset: true });
   expect(screen.getByText(/Output 41/)).toBeTruthy();
 });
@@ -135,8 +135,8 @@ test('preserves the scroll position when an older page arrives in the changes ta
   const anchor = screen.getByText('Latest');
   Object.defineProperty(anchor, 'offsetTop', { get: () => anchor.previousElementSibling ? 75 : 0 });
   scrollToTop(container);
-  fireEvent.click(screen.getByRole('button', { name: /Değişiklikler/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Changes/ }));
   deliver([line(1, 'Older')], { older: true, requestId: latestOlderRequest().requestId });
-  fireEvent.click(screen.getByRole('button', { name: 'Konuşma' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Conversation' }));
   expect(viewport.scrollTop).toBe(75);
 });

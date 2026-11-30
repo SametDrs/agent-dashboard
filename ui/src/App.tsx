@@ -15,6 +15,8 @@ import { UsageModal } from './components/UsageModal';
 import { Mascot } from './mascots';
 import { loadSoundSettings, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
 import { onEvent, useCore } from './coreStore';
+import { LanguageContext, useT } from './i18n';
+import type { T } from './i18n';
 
 function parentDirectory(cwd: string) {
   const root = cwd.match(/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]?|[\\/])/i)?.[0] ?? '';
@@ -35,7 +37,7 @@ function normalizeDirectory(directory: string | null) {
   return (root && !root.endsWith('/') ? root + '/' : root) + parts.join('/');
 }
 
-function sessionEntries(sessions: Session[], agents: Agent[], projectsRoot: string | null) {
+function sessionEntries(sessions: Session[], agents: Agent[], projectsRoot: string | null, unmatchedLabel: string) {
   const root = normalizeDirectory(projectsRoot);
   if (!root) return [];
   const prefix = root.endsWith('/') ? root : root + '/';
@@ -68,7 +70,7 @@ function sessionEntries(sessions: Session[], agents: Agent[], projectsRoot: stri
     if (!entry) {
       entry = {
         session: {
-          id, provider: agent.provider, model: null, project: 'Eşleşmeyen', workspace, cwd: directory,
+          id, provider: agent.provider, model: null, project: unmatchedLabel, workspace, cwd: directory,
           startedAt: agent.startedAt, active: true, endedAt: null, contextPct: null, tokens: null, agentIds: [],
         },
         agents: [],
@@ -95,18 +97,19 @@ function SessionHeader({ selected, active, onOpen }: {
   active: SessionEntry[];
   onOpen: (id: string) => void;
 }) {
+  const t = useT();
   if (!selected) {
     const agents = active.flatMap(entry => entry.agents);
     const { run, stuck } = countStatuses(agents);
     return (
       <section className="sesshead" id="sesshead">
         <div>
-          <h2>Tüm aktif oturumlar</h2>
+          <h2>{t('header.all')}</h2>
           <div className="meta">
-            <span><b>{active.length}</b> oturum</span>
-            <span><b>{agents.length}</b> alt ajan</span>
-            <span><b>{run}</b> çalışıyor</span>
-            <span><b style={{ color: 'var(--warn)' }}>{stuck}</b> takıldı</span>
+            <span><b>{active.length}</b> {t('header.sessions')}</span>
+            <span><b>{agents.length}</b> {t('header.subagents')}</span>
+            <span><b>{run}</b> {t('header.running')}</span>
+            <span><b style={{ color: 'var(--warn)' }}>{stuck}</b> {t('header.stuck')}</span>
           </div>
         </div>
       </section>
@@ -122,19 +125,19 @@ function SessionHeader({ selected, active, onOpen }: {
           <h2>{project || '—'}</h2>
           <div className="meta">
             <span>{providerName[provider]} · <b>{model ?? '—'}</b></span>
-            <span>başlangıç <b>{formatStart(startedAt)}</b></span>
-            <span>bağlam <b style={{ color: contextColor(contextPct) }}>{formatContext(contextPct)}</b></span>
+            <span>{t('header.started')} <b>{formatStart(startedAt, t('locale'))}</b></span>
+            <span>{t('header.context')} <b style={{ color: contextColor(contextPct) }}>{formatContext(contextPct)}</b></span>
           </div>
         </div>
       </div>
-      {!selected.virtual && <button type="button" className="btn" onClick={() => onOpen(selected.session.id)}>Ana oturumu aç ›</button>}
+      {!selected.virtual && <button type="button" className="btn" onClick={() => onOpen(selected.session.id)}>{t('header.openMain')}</button>}
     </section>
   );
 }
 
 type Dialog = { type: 'settings' | 'usage' } | { type: 'agent' | 'session'; id: string; tab: TerminalTab };
 
-function terminalTarget(dialog: Dialog | null, agents: Agent[], sessions: Session[], now: number): TerminalTarget | null {
+function terminalTarget(dialog: Dialog | null, agents: Agent[], sessions: Session[], now: number, t: T): TerminalTarget | null {
   if (dialog?.type === 'agent') {
     const agent = agents.find(item => item.id === dialog.id);
     if (!agent) return null;
@@ -144,12 +147,13 @@ function terminalTarget(dialog: Dialog | null, agents: Agent[], sessions: Sessio
   if (dialog?.type === 'session') {
     const session = sessions.find(item => item.id === dialog.id);
     if (!session) return null;
-    return { ...session, task: 'Ana oturum', duration: '—', project: session.project || '—' };
+    return { ...session, task: t('app.mainSession'), duration: '—', project: session.project || '—' };
   }
   return null;
 }
 
-export function App() {
+function AppBody() {
+  const t = useT();
   const { agents, sessions, limits, daily, settings, connected } = useCore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -159,8 +163,8 @@ export function App() {
   const [toast, setToast] = useState('');
   const projectsRoot = settings?.projectsRoot ?? null;
   const active = useMemo(
-    () => sessionEntries(sessions, agents, projectsRoot).filter(entry => entry.session.active),
-    [sessions, agents, projectsRoot],
+    () => sessionEntries(sessions, agents, projectsRoot, t('app.unmatched')).filter(entry => entry.session.active),
+    [sessions, agents, projectsRoot, t],
   );
   const day = localDay(now);
   const selected = active.find(entry => entry.session.id === selectedId);
@@ -169,7 +173,7 @@ export function App() {
   const claudeActive = sessions.some(session => session.provider === 'claude' && session.active);
   const codexActive = sessions.some(session => session.provider === 'codex' && session.active) ||
     agents.some(agent => agent.provider === 'codex' && isLive(agent));
-  const target = terminalTarget(dialog, agents, sessions, now);
+  const target = terminalTarget(dialog, agents, sessions, now, t);
   const threshold = settings?.limitPct ?? DEFAULT_SETTINGS.limitPct;
   const closeDialog = () => setDialog(null);
   const openSettings = () => setDialog({ type: 'settings' });
@@ -247,4 +251,11 @@ export function App() {
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
   );
+}
+
+export function App() {
+  const { settings } = useCore();
+  const language = settings?.language === 'tr' ? 'tr' : 'en';
+  useEffect(() => { document.documentElement.lang = language; }, [language]);
+  return <LanguageContext.Provider value={language}><AppBody /></LanguageContext.Provider>;
 }

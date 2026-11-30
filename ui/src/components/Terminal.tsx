@@ -3,6 +3,7 @@ import type { ConvLine, FileDiff, Provider, Tokens } from '@shared/types';
 import { onTerminal, send } from '../coreStore';
 import { formatTokens } from './AgentCard';
 import { DiffView } from './DiffView';
+import { useT } from '../i18n';
 
 export type TerminalTab = 'conv' | 'diff';
 export interface TerminalTarget {
@@ -39,18 +40,20 @@ function loadSize(): Size | null {
 }
 
 function TranscriptLine({ line }: { line: ConvLine }) {
+  const t = useT();
   const [expanded, setExpanded] = useState(false);
   const output = line.kind === 'out' && !expanded ? line.text.split(/\r?\n/) : null;
   const folded = output !== null && output.length > 40;
   return (
     <div className={`l c-${line.kind}`}>
       {folded ? output.slice(0, 40).join('\n') : line.text}
-      {folded && <div><button type="button" className="linkbtn" onClick={() => setExpanded(true)}>devamını göster</button></div>}
+      {folded && <div><button type="button" className="linkbtn" onClick={() => setExpanded(true)}>{t('terminal.more')}</button></div>}
     </div>
   );
 }
 
 function TerminalContent({ target, connected, initialTab }: Omit<TerminalProps, 'onClose'>) {
+  const t = useT();
   const [tab, setTab] = useState(initialTab);
   const [lines, setLines] = useState<ConvLine[]>([]);
   const heldLines = useRef(lines);
@@ -137,16 +140,16 @@ function TerminalContent({ target, connected, initialTab }: Omit<TerminalProps, 
     <>
       <div className="ttabs">
         <button type="button" id="tt1" className={tab === 'conv' ? 'on' : undefined} aria-pressed={tab === 'conv'}
-          onClick={() => setTab('conv')}>Konuşma</button>
+          onClick={() => setTab('conv')}>{t('terminal.conv')}</button>
         <button type="button" id="tt2" className={tab === 'diff' ? 'on' : undefined} aria-pressed={tab === 'diff'}
-          onClick={() => setTab('diff')}>Değişiklikler ({files.length})</button>
+          onClick={() => setTab('diff')}>{t('terminal.changes', { n: files.length })}</button>
       </div>
       <div className="tstat" id="tstat">
-        <span>giriş <b>{formatTokens(tokens?.input ?? null)}</b></span>
-        <span>çıkış <b>{formatTokens(tokens?.output ?? null)}</b></span>
-        <span>önbellek <b>{formatTokens(tokens?.cache ?? null)}</b></span>
-        <span>süre <b>{duration}</b></span>
-        <span title={project}>dizin <b>{project}</b></span>
+        <span>{t('terminal.in')} <b>{formatTokens(tokens?.input ?? null)}</b></span>
+        <span>{t('terminal.out')} <b>{formatTokens(tokens?.output ?? null)}</b></span>
+        <span>{t('terminal.cache')} <b>{formatTokens(tokens?.cache ?? null)}</b></span>
+        <span>{t('terminal.time')} <b>{duration}</b></span>
+        <span title={project}>{t('terminal.dir')} <b>{project}</b></span>
       </div>
       <div className="tbody" id="tbody" ref={body} hidden={tab !== 'conv'} tabIndex={0}
         onScroll={({ currentTarget }) => {
@@ -174,6 +177,7 @@ function TerminalContent({ target, connected, initialTab }: Omit<TerminalProps, 
 }
 
 export function Terminal({ target, connected, initialTab, onClose }: TerminalProps) {
+  const t = useT();
   const [size, setSize] = useState(loadSize);
   const [maximized, setMaximized] = useState(false);
   const terminal = useRef<HTMLDivElement>(null);
@@ -210,12 +214,12 @@ export function Terminal({ target, connected, initialTab, onClose }: TerminalPro
         style={size ? { width: size.w, height: size.h } : undefined}>
         <div className="tbar">
           <div className="dots">
-            <button type="button" title="Kapat" aria-label="Kapat" autoFocus onClick={onClose} />
-            <button type="button" title="Varsayılan boyut" aria-label="Varsayılan boyut" onClick={resetSize} />
-            <button type="button" title="Tam ekran" aria-label="Tam ekran" aria-pressed={maximized} onClick={() => setMaximized(value => !value)} />
+            <button type="button" title={t('terminal.close')} aria-label={t('terminal.close')} autoFocus onClick={onClose} />
+            <button type="button" title={t('terminal.defaultSize')} aria-label={t('terminal.defaultSize')} onClick={resetSize} />
+            <button type="button" title={t('terminal.maximize')} aria-label={t('terminal.maximize')} aria-pressed={maximized} onClick={() => setMaximized(value => !value)} />
           </div>
           <div className="title" id="ttitle" title={title}>{title}</div>
-          <span className="ro">salt okunur</span>
+          <span className="ro">{t('terminal.readonly')}</span>
         </div>
         <TerminalContent key={target.id} target={target} initialTab={initialTab} connected={connected} />
       </div>

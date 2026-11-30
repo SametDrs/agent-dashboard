@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { FileDiff } from '@shared/types';
 import { activateOnKey } from './SessionGrid';
+import { useT } from '../i18n';
 
 function diffLineClass(line: string) {
   if (/^(?:@@|diff --git |index |--- |\+\+\+ )/.test(line)) return 'h';
@@ -10,9 +11,10 @@ function diffLineClass(line: string) {
 }
 
 export function DiffView({ files }: { files: FileDiff[] }) {
+  const t = useT();
   const [selected, setSelected] = useState<string>();
   const file = files.find(candidate => candidate.path === selected) ?? files[0];
-  if (!file) return <div className="diff-empty">değişiklik bilgisi yok</div>;
+  if (!file) return <div className="diff-empty">{t('diff.empty')}</div>;
 
   return (
     <div className="diffwrap">
