@@ -22,6 +22,7 @@ Layout after phase 1 Task 5.
   - `process/` — `job.ts` (`ProcessJob`, `createProcessJob`), `jobWin32.ts` (koffi kill-on-close Job Object, lazy-loaded)
   - `watcher.ts`, `store.ts`, `linking.ts`, `daily.ts`, `settings.ts` (persists via `AppDb`), `paths.ts`, `agyUsage.ts`
   - `providers/` — `types.ts` (`ProviderAdapter`, `ProviderSession`, `AdapterEvent`), `resolveBinary.ts` (`resolveClaudeBinary`), `ndjson.ts` (UTF-8-safe line reader), `claude/protocol.ts` (zod schemas, `parseClaudeOut`, stdin encoders), `claude/adapter.ts` (`createClaudeAdapter`: spawn, approvals, control requests, close/kill)
+  - `sessions/` — `repo.ts` (`createSessionRepo`: controlled sessions and chat items in `app.db`)
   - `readers/` — `claude`, `codex`, `agy`, `model`, `statusline`
   - `bridge/statusline.ts` — opt-in Claude statusline bridge (install, uninstall, byte-identical restore)
   - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`

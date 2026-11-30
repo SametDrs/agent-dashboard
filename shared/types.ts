@@ -61,3 +61,14 @@ export const DEFAULT_SETTINGS: ServerSettings = {
   stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,
   projectsRoot: '', language: 'en', statuslineBridge: false,
 };
+
+/** Persisted chat timeline entry of a controlled session. seq is assigned by the caller (previous max + 1). */
+export type ChatItem = { seq: number; ts: number } & (
+  | { kind: 'user'; text: string }
+  | { kind: 'assistant'; text: string; truncated?: true }
+  | { kind: 'tool'; toolUseId: string; name: string; summary: string }
+  | { kind: 'toolResult'; toolUseId: string; ok: boolean; text: string; truncated?: true }
+  | { kind: 'approval'; approvalId: string; tool: string; summary: string; decision: 'allow' | 'allowSession' | 'deny' | 'answer' | 'cancelled' }
+  | { kind: 'turn'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null }
+  | { kind: 'notice'; code: 'exited' | 'resumed' | 'forked' | 'spawnFailed'; detail?: string }
+);

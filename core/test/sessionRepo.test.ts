@@ -1,0 +1,86 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import { openAppDb, type AppDb } from '../src/db';
+import { createSessionRepo, type SessionRecord } from '../src/sessions/repo';
+import { DatabaseSync } from '../src/util/sqlite';
+import type { ChatItem } from '../../shared/types';
+
+let dir: string;
+let db: AppDb | undefined;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'agent-dashboard-repo-')); });
+afterEach(() => {
+  db?.close();
+  db = undefined;
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+function rec(id: string, over: Partial<SessionRecord> = {}): SessionRecord {
+  return {
+    id, provider: 'claude', nativeId: `native-${id}`, cwd: 'C:/work/demo', model: null, effort: null,
+    permissionMode: 'ask', parentId: null, title: '', createdAt: 1000, updatedAt: 1000, endedAt: null, ...over,
+  };
+}
+const user = (seq: number, text = `m${seq}`): ChatItem => ({ kind: 'user', seq, ts: 10 + seq, text });
+
+test('migrates a phase-1 db (user_version 1) without losing settings', () => {
+  const raw = new DatabaseSync(join(dir, 'app.db'));
+  raw.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  raw.exec(`INSERT INTO settings VALUES ('k', '"v"')`);
+  raw.exec('PRAGMA user_version = 1');
+  raw.close();
+  db = openAppDb(dir);
+  expect(db.getSetting('k')).toBe('"v"');
+  const repo = createSessionRepo(db);
+  repo.insert(rec('a'));
+  expect(repo.open()).toHaveLength(1);
+  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2);
+});
+
+test('insert/open/update; ended sessions are excluded from open()', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  repo.insert(rec('b', { createdAt: 2000 }));
+  repo.insert(rec('a', { createdAt: 1000 }));
+  expect(repo.open().map(r => r.id)).toEqual(['a', 'b']);
+  repo.update('a', { title: 'T', model: 'haiku', effort: 'low', permissionMode: 'plan', nativeId: 'n2', updatedAt: 5 });
+  expect(repo.open()[0]).toMatchObject({ id: 'a', title: 'T', model: 'haiku', effort: 'low', permissionMode: 'plan', nativeId: 'n2', updatedAt: 5, createdAt: 1000 });
+  repo.update('a', { endedAt: 9 });
+  expect(repo.open().map(r => r.id)).toEqual(['b']);
+  repo.update('b', {});
+  expect(repo.open()).toHaveLength(1);
+});
+
+test('page returns newest-first windows in ascending order with hasMore', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  repo.insert(rec('s'));
+  expect(repo.lastSeq('s')).toBe(-1);
+  expect(repo.page('s', null, 3)).toEqual({ items: [], hasMore: false });
+  for (let i = 0; i < 7; i++) repo.appendItem('s', user(i));
+  expect(repo.lastSeq('s')).toBe(6);
+  const p1 = repo.page('s', null, 3);
+  expect(p1.items.map(i => i.seq)).toEqual([4, 5, 6]);
+  expect(p1.hasMore).toBe(true);
+  const p2 = repo.page('s', 4, 3);
+  expect(p2.items.map(i => i.seq)).toEqual([1, 2, 3]);
+  expect(p2.hasMore).toBe(true);
+  const p3 = repo.page('s', 1, 3);
+  expect(p3.items.map(i => i.seq)).toEqual([0]);
+  expect(p3.hasMore).toBe(false);
+  expect(repo.page('s', null, 7).hasMore).toBe(false);
+  repo.insert(rec('t'));
+  expect(repo.lastSeq('t')).toBe(-1);
+});
+
+test('non-ASCII text round-trips', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  repo.insert(rec('u', { cwd: 'C:/Çalışma klasörü/ğüşiöç', title: 'Başlık 🚀' }));
+  const text = 'Merhaba dünya, İstanbul ŞĞÜ 😀 日本語';
+  repo.appendItem('u', user(0, text));
+  repo.appendItem('u', { kind: 'notice', seq: 1, ts: 1, code: 'spawnFailed', detail: 'hata: ığ' });
+  expect(repo.page('u', null, 10).items[0]).toMatchObject({ kind: 'user', text });
+  expect(repo.open()[0]).toMatchObject({ cwd: 'C:/Çalışma klasörü/ğüşiöç', title: 'Başlık 🚀' });
+});

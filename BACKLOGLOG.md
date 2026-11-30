@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 2 Task 4: Controlled-session store in app.db
+
+- Commit: see git log (feat(core): controlled session and chat item storage). Writer: coder. Reviewer: manager DONE WHEN.
+- Migration index 1 (`user_version` 2): tables `controlled_sessions` and `chat_items`. `AppDb.raw()` added. `core/src/sessions/repo.ts` (`createSessionRepo`, `SessionRecord`); `ChatItem` union in `shared/types.ts`. `db.test.ts` now expects `user_version` 2.
+- Repo stores what it gets; the 16 000-char text cap stays in Task 5's manager. `PermissionMode` is imported from `core/src/providers/types.ts` until Task 5 moves it to `shared/types.ts`.
+
 ## 2026-11-30 — Phase 2 Task 3: ProviderAdapter interface and Claude adapter
 
 - Commit: see git log (feat(core): provider adapter interface and claude adapter). Writer: coder-critical. Reviewer: Neon high diff review, all 9 findings fixed.

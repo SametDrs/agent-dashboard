@@ -6,12 +6,21 @@ export interface AppDb {
   /** Raw JSON text, or undefined when the key was never written. */
   getSetting(key: string): string | undefined;
   setSetting(key: string, json: string): void;
+  /** The open handle, for repos in core/src only. */
+  raw(): DatabaseSync;
   close(): void;
 }
 
 // Each entry migrates from user_version = index to index + 1.
 const migrations: string[] = [
   'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+  `CREATE TABLE controlled_sessions (
+    id TEXT PRIMARY KEY, provider TEXT NOT NULL, native_id TEXT NOT NULL, cwd TEXT NOT NULL,
+    model TEXT, effort TEXT, permission_mode TEXT NOT NULL, parent_id TEXT, title TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ended_at INTEGER);
+  CREATE TABLE chat_items (
+    session_id TEXT NOT NULL, seq INTEGER NOT NULL, ts INTEGER NOT NULL, json TEXT NOT NULL,
+    PRIMARY KEY (session_id, seq));`,
 ];
 
 export function openAppDb(dataDir: string): AppDb {
@@ -50,6 +59,7 @@ export function openAppDb(dataDir: string): AppDb {
   return {
     getSetting: key => (get.get(key) as { value: string } | undefined)?.value,
     setSetting: (key, json) => { set.run(key, json); },
+    raw: () => db,
     close: () => db.close(),
   };
 }

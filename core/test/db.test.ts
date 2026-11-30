@@ -15,11 +15,11 @@ function userVersion(file: string) {
   finally { handle.close(); }
 }
 
-test('openAppDb creates app.db and user_version is 1', () => {
+test('openAppDb creates app.db and user_version is 2', () => {
   const nested = join(dir, 'a', 'b');
   openAppDb(nested).close();
   expect(existsSync(join(nested, 'app.db'))).toBe(true);
-  expect(userVersion(join(nested, 'app.db'))).toBe(1);
+  expect(userVersion(join(nested, 'app.db'))).toBe(2);
 });
 
 test('setSetting/getSetting round-trip', () => {
@@ -45,7 +45,7 @@ test('opening twice on the same dir runs migrations once', () => {
   const second = openAppDb(dir);
   first.setSetting('k', '1');
   expect(second.getSetting('k')).toBe('1');
-  expect(userVersion(join(dir, 'app.db'))).toBe(1);
+  expect(userVersion(join(dir, 'app.db'))).toBe(2);
   first.close();
   second.close();
 });
