@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 1 Task 3: kill-on-close Windows Job Object
+
+- Commit: see git log: feat(core): kill-on-close Windows Job Object. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.
+- Tests: 207 passed, 2 skipped (25 files; job tests: 4 run on win32, the non-win32 case skipped); `tsc --noEmit` clean.
+- New: `core/src/process/job.ts`, `core/src/process/jobWin32.ts`, `core/test/job.test.ts`. `koffi` pinned `3.3.8` (exact).
+- koffi is loaded lazily (`createRequire`) on the first win32 `createProcessJob()`; struct types are registered once per process (koffi type names are global). x64 `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` size is asserted to be 144 at bind time.
+- `terminate()` calls `TerminateJobObject` then closes; `close()` is idempotent. Test cleanup kills leftover children, grandchildren and jobs in `afterEach`.
+
 ## 2026-11-30 — Phase 1 Task 2: transport-agnostic CoreHub
 
 - Commit: see git log: feat(core): transport-agnostic CoreHub replaces HTTP/WS server. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.

@@ -17,6 +17,7 @@ Layout after phase 1 Task 1 (`app/` is created in Task 5).
 - `core/src/` — headless core
   - `hub.ts` — `CoreHub` + `CoreClient`: transport-agnostic message hub (no sockets)
   - `db.ts` — `openAppDb`: SQLite `app.db` (settings table, `user_version` migrations)
+  - `process/` — `job.ts` (`ProcessJob`, `createProcessJob`), `jobWin32.ts` (koffi kill-on-close Job Object, lazy-loaded)
   - `watcher.ts`, `store.ts`, `linking.ts`, `daily.ts`, `settings.ts` (persists via `AppDb`), `paths.ts`, `agyUsage.ts`
   - `readers/` — `claude`, `codex`, `agy`, `model`, `statusline`
   - `bridge/statusline.ts` — opt-in Claude statusline bridge (install, uninstall, byte-identical restore)
