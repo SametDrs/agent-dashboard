@@ -5,7 +5,7 @@
 - Phase 1 done: Tasks 1-10, phase-end review and its fixes are committed; `v2` is fast-forwarded to `main`.
 - Phase 2 plan written: `docs/superpowers/plans/2026-11-30-v2-phase2-claude-control.md`.
 - Phase 2 Tasks 1-4 done (probe + fixtures; zod protocol schemas + NDJSON reader; `ProviderAdapter` + Claude adapter + binary resolver + fake CLI). Task 3 passed a Neon high diff review (all findings fixed). Task 4: controlled-session store in `app.db`. Task 5: `SessionManager` + hub protocol + `claudePath` setting (written by coder-critical; Neon high diff review, all findings fixed). Next: phase 2 Task 6 (renderer: new session dialog, chat view, composer).
-- Phase 2 Task 6 done (renderer: new session dialog, chat view, composer, folder picker, `claudePath` setting). Task 7 done (approval cards, pending badge, title prefix, approval sound). Next: Task 8 (e2e control flow with a fake Claude, resume after restart).
+- Phase 2 Task 6 done (renderer: new session dialog, chat view, composer, folder picker, `claudePath` setting). Task 7 done (approval cards, pending badge, title prefix, approval sound). Task 8 done (e2e control flow). Next: phase end: branch review (`reviewer-critical` + Neon high) and fixes, manual smoke with the real `claude`, fast-forward `main`.
 - Blockers: none.
 
 ## Phase 1 tasks
@@ -30,7 +30,7 @@
 - [x] 5 `SessionManager` + hub protocol + `claudePath` setting
 - [x] 6 Renderer: new session dialog, chat view, composer, folder picker
 - [x] 7 Approval cards + pending badge + approval sound
-- [ ] 8 E2E with fake claude (stream, approve, reload, stop, resume, no orphan)
+- [x] 8 E2E with fake claude (stream, approve, reload, stop, resume, no orphan)
 
 ## Deferred from phase 2
 

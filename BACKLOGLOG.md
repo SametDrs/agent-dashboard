@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 2 Task 8: E2E control flow with a fake Claude
+
+- Commit: not committed yet (manager commits). Writer: coder. Reviewer: manager DONE WHEN.
+- Added `e2e/control.spec.ts` (6 tests). Each launch passes `AD_E2E_CLAUDE_COMMAND` = `[process.execPath, core/test/helpers/fakeClaude.mjs, --fixture <fixture>, --report <file>]`; the empty fixture home and a temp cwd keep it hermetic. No product code or testids were needed (roles and labels).
+- Flows: new session + message + streamed reply (`new-session`); approval card Allow clears the card, badge and `(1)` title (`approval-allow`); reload keeps the pending approval, the badge reopens the chat and Allow still works; Stop shows "Turn stopped" (`interrupt`); restart with the same userData lists the session under Controlled, shows stored history without spawning anything, then a send spawns the fake with `--resume <the --session-id of the first run>` (read from the `--report` file) and shows "Session resumed" (`resume`); no `node` process whose command line has the report file name remains after the app closes while the fake was live (PowerShell `Get-CimInstance`, polled up to 10 s, Windows only).
+- Gotcha: the resume test first passed by accident because the stored history already had an `ok` reply; it now asserts two assistant messages and polls the report file.
+- Tests: `npm run e2e` 13 passed, three runs in a row; full `npx vitest run` 400 passed, 2 skipped; `tsc --noEmit` clean.
+
 ## 2026-11-30 — Phase 2 Task 7: Approval cards and the pending badge
 
 - Commit: not committed yet (manager commits). Writer: coder. Reviewer: manager DONE WHEN.
