@@ -25,7 +25,8 @@ if (!app.requestSingleInstanceLock()) {
     e.preventDefault();
     void (core?.shutdown() ?? Promise.resolve())
       .catch(error => console.error('shutdown failed:', error))
-      .finally(() => app.exit(0));
+      // Quit normally (quitting is set, so before-quit returns early): app.exit(0) intermittently hung the process on Windows.
+      .finally(() => app.quit());
   });
   app.on('window-all-closed', () => app.quit());
   void app.whenReady().then(async () => {

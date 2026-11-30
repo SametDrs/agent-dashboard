@@ -10,6 +10,7 @@ Newest first. One entry per finished task: date, task, commit, writer/reviewer, 
 - AD_E2E hooks (only when `AD_E2E === '1'`): `--home=${AD_E2E_HOME}` for core, `globalThis.__corePid`, `globalThis.__coreSnapshot()` (throwaway port client returning the first snapshot).
 - Product bugs fixed: (1) `ui/src/App.tsx` `sessionEntries` returned no sessions when `projectsRoot` was '' although '' means "no filter" (fresh machine showed an empty grid); unit test added. (2) After a core crash the restarted core had no port to the window, so it stayed disconnected; `startCore(dataDir, onRestarted)` now reloads the window after a restart.
 - Deviation: "three fixture sessions" are three cards (Claude, agy, Codex unmatched agent) plus the snapshot check (`claude:main`, `agy:cascade`, one Codex agent).
+- Follow-up fix: "closing the app leaves no core process" hung intermittently (about 1 in 5 runs; 60 s test and teardown timeouts). Core shutdown was fast and logged `exit`, but `app.exit(0)` in the `before-quit` path then left the Electron main process alive. Main now calls `app.quit()` after core shutdown (the `quitting` flag lets the second `before-quit` pass); 0 hangs in 27 close-test runs and 3 full e2e runs (7/7 each).
 
 ## 2026-11-30 — Phase 1 Task 7: opt-in statusline bridge in Settings
 
