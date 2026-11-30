@@ -66,20 +66,25 @@ const statusCounts: [AgentStatus, string, 'status.run' | 'status.stuckShort' | '
   ['err', 'var(--err)', 'status.err'],
 ];
 
-function SessionCard({ entry, onPick }: { entry: SessionEntry; onPick: (id: string) => void }) {
+/** reader session id -> controlled session id, for sessions this app started. */
+export type ControlledLinks = ReadonlyMap<string, string>;
+
+function SessionCard({ entry, onPick, controlledId, onPickChat }: {
+  entry: SessionEntry; onPick: (id: string) => void; controlledId?: string; onPickChat?: (id: string) => void;
+}) {
   const t = useT();
   const { session, agents } = entry;
   const { id, provider, model, project, contextPct, startedAt, tokens } = session;
   const count = countStatuses(agents);
   const state = stateOrder.find(status => count[status]) ?? 'done';
-  const pick = () => onPick(id);
+  const pick = () => (controlledId && onPickChat ? onPickChat(controlledId) : onPick(id));
   return (
     <div className={`card ${provider} ${state}`} role="button" tabIndex={0} onClick={pick} onKeyDown={event => activateOnKey(event, pick)}>
       <div className="head">
         <Mascot provider={provider} />
         <div>
           <div className="prov">{providerName[provider]} · {model ?? '—'}</div>
-          <div className="task">{project || '—'}</div>
+          <div className="task">{project || '—'}{controlledId && <> <span className="badge ctlbadge">{t('session.controlled')}</span></>}</div>
         </div>
         <span className={count.run ? 'badge hot' : 'badge'}>{t('session.agents', { n: agents.length })}</span>
       </div>
@@ -98,13 +103,16 @@ function SessionCard({ entry, onPick }: { entry: SessionEntry; onPick: (id: stri
   );
 }
 
-export function SessionGrid({ entries, onPick }: { entries: SessionEntry[]; onPick: (id: string) => void }) {
+export function SessionGrid({ entries, onPick, controlled, onPickChat }: {
+  entries: SessionEntry[]; onPick: (id: string) => void; controlled?: ControlledLinks; onPickChat?: (id: string) => void;
+}) {
   return (
     <section className="grid" id="grid">
       {Array.from(groupSessions(entries), ([key, { workspace, entries }]) => (
         <Fragment key={key}>
           <div className="gh">📁 {workspace}</div>
-          {entries.map(entry => <SessionCard key={entry.session.id} entry={entry} onPick={onPick} />)}
+          {entries.map(entry => <SessionCard key={entry.session.id} entry={entry} onPick={onPick}
+            controlledId={controlled?.get(entry.session.id)} onPickChat={onPickChat} />)}
         </Fragment>
       ))}
     </section>

@@ -1,0 +1,90 @@
+import type { ChatItem } from '@shared/types';
+import { useT } from '../i18n';
+import type { MessageKey, T } from '../i18n';
+
+type ToolResult = Extract<ChatItem, { kind: 'toolResult' }>;
+
+/** Exit/spawn notices carry JSON `{ code, stderr }`; anything else is shown as plain text. */
+function parseNotice(detail: string | undefined): { code: number | null; stderr: string } {
+  if (!detail) return { code: null, stderr: '' };
+  try {
+    const value: unknown = JSON.parse(detail);
+    if (value && typeof value === 'object') {
+      const { code, stderr } = value as { code?: unknown; stderr?: unknown };
+      return { code: typeof code === 'number' ? code : null, stderr: typeof stderr === 'string' ? stderr : '' };
+    }
+  } catch { /* not JSON */ }
+  return { code: null, stderr: detail };
+}
+
+function Notice({ item }: { item: Extract<ChatItem, { kind: 'notice' }> }) {
+  const t = useT();
+  const { code, stderr } = parseNotice(item.detail);
+  const label = t(`chat.notice.${item.code}`) + (code === null ? '' : ` · ${t('chat.exitCode', { code })}`);
+  if (!stderr) return <div className="cline">{label}</div>;
+  return (
+    <details className="cline">
+      <summary>{label}</summary>
+      <div className="cdetail-title">{t('chat.stderr')}</div>
+      <pre>{stderr}</pre>
+    </details>
+  );
+}
+
+function turnText(item: Extract<ChatItem, { kind: 'turn' }>, t: T) {
+  const label = item.interrupted ? t('chat.turn.interrupted') : item.ok ? t('chat.turn.done') : t('chat.turn.failed');
+  const parts = [label];
+  if (item.durationMs !== null) parts.push(t('chat.turn.seconds', { s: (item.durationMs / 1000).toFixed(1) }));
+  if (item.costUsd !== null) parts.push(`$${item.costUsd.toFixed(4)}`);
+  return parts.join(' · ');
+}
+
+function ChatEntry({ item, result }: { item: ChatItem; result: ToolResult | undefined }) {
+  const t = useT();
+  const truncated = 'truncated' in item && item.truncated ? ` ${t('chat.truncated')}` : '';
+  switch (item.kind) {
+    case 'user':
+      return <div className="msg user">{item.text}{truncated}</div>;
+    case 'assistant':
+      return <div className="msg assistant">{item.text}{truncated}</div>;
+    case 'tool':
+      return (
+        <details className="tool">
+          <summary>
+            <span className="tname">{item.name}</span> <span className="tsum">{item.summary}</span>{' '}
+            <span className={result && !result.ok ? 'tstate bad' : 'tstate'}>
+              {result ? t(result.ok ? 'chat.toolOk' : 'chat.toolFailed') : t('chat.toolRunning')}
+            </span>
+          </summary>
+          {result && <pre>{result.text}{result.truncated ? ` ${t('chat.truncated')}` : ''}</pre>}
+        </details>
+      );
+    case 'toolResult':
+      // A result whose call is not loaded (older page missing).
+      return <details className="tool"><summary>{t(item.ok ? 'chat.toolOk' : 'chat.toolFailed')}</summary><pre>{item.text}{truncated}</pre></details>;
+    case 'approval':
+      return <div className="cline">{t('chat.approval', { tool: item.tool, decision: t(`chat.decision.${item.decision}` satisfies MessageKey) })} · {item.summary}</div>;
+    case 'turn':
+      return <div className="cline">{turnText(item, t)}</div>;
+    case 'notice':
+      return <Notice item={item} />;
+  }
+}
+
+/** The timeline: tool results nest under their call, everything is plain text. */
+export function ChatItems({ items }: { items: ChatItem[] }) {
+  const calls = new Set<string>();
+  const results = new Map<string, ToolResult>();
+  for (const item of items) {
+    if (item.kind === 'tool') calls.add(item.toolUseId);
+    else if (item.kind === 'toolResult') results.set(item.toolUseId, item);
+  }
+  return (
+    <>
+      {items.map(item => {
+        if (item.kind === 'toolResult' && calls.has(item.toolUseId)) return null;
+        return <ChatEntry key={item.seq} item={item} result={item.kind === 'tool' ? results.get(item.toolUseId) : undefined} />;
+      })}
+    </>
+  );
+}

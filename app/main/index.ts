@@ -1,7 +1,8 @@
-import { app, dialog, type BrowserWindow } from 'electron';
+import { app, dialog, ipcMain, type BrowserWindow } from 'electron';
 import path from 'node:path';
 import { APP_NAME } from '../../shared/appInfo';
 import { startCore, type CoreHandle } from './coreProcess';
+import { handlePickFolder, PICK_FOLDER_CHANNEL } from './pickFolder';
 import { connectWindow, createWindow, notifyDisconnected } from './window';
 
 app.setName(APP_NAME);
@@ -55,6 +56,7 @@ if (!app.requestSingleInstanceLock()) {
       }
       return undefined;
     });
+    ipcMain.handle(PICK_FOLDER_CHANNEL, event => handlePickFolder(event, liveWindow(), (w, options) => dialog.showOpenDialog(w, options)));
     core = await starting;
     if (!core || quitting) return;
     console.log('core ready');

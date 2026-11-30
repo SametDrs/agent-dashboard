@@ -98,6 +98,10 @@ contextBridge.exposeInMainWorld('core', {
     if (pending.length) scheduleFlush();
     return () => { messageListeners.delete(cb); };
   },
+  async pickFolder(): Promise<string | null> {
+    const folder: unknown = await ipcRenderer.invoke('pick-folder');
+    return typeof folder === 'string' ? folder : null;
+  },
   onConnection(cb: (connected: boolean) => void) {
     requireFunction(cb);
     connectionListeners.add(cb);

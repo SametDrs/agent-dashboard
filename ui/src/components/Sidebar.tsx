@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { APP_NAME } from '@shared/appInfo';
+import type { ControlledSession } from '@shared/types';
 import { Mascot } from '../mascots';
 import { isLive } from './AgentCard';
 import { useT } from '../i18n';
-import { activateOnKey, contextColor, formatContext, formatStart, groupSessions, providerName } from './SessionGrid';
+import { activateOnKey, contextColor, formatContext, formatStart, groupSessions, projectName, providerName } from './SessionGrid';
 import type { SessionEntry } from './SessionGrid';
 
 interface SidebarProps {
@@ -12,6 +13,10 @@ interface SidebarProps {
   connected: boolean;
   onPick: (id: string | null) => void;
   onSettings: () => void;
+  controlled?: ControlledSession[];
+  selectedChat?: string | null;
+  onPickChat?: (id: string) => void;
+  onNew?: () => void;
 }
 
 function SidebarSession({ entry, selected, onPick }: Pick<SidebarProps, 'selected' | 'onPick'> & { entry: SessionEntry }) {
@@ -37,7 +42,24 @@ function SidebarSession({ entry, selected, onPick }: Pick<SidebarProps, 'selecte
   );
 }
 
-export function Sidebar({ active, selected, connected, onPick, onSettings }: SidebarProps) {
+function ControlledItem({ session, selected, onPick }: { session: ControlledSession; selected: boolean; onPick: (id: string) => void }) {
+  const t = useT();
+  const pick = () => onPick(session.id);
+  const status = t(`chat.status.${session.status}`);
+  return (
+    <div className={`sess ctl${selected ? ' on' : ''}`} data-c={session.id} role="button" tabIndex={0}
+      aria-current={selected ? 'page' : undefined} onClick={pick} onKeyDown={event => activateOnKey(event, pick)}>
+      <Mascot provider={session.provider} />
+      <div style={{ minWidth: 0 }}>
+        <div className="t">{session.title || projectName(session.cwd)}</div>
+        <div className="s">{projectName(session.cwd)}</div>
+      </div>
+      <span className={`cdot ${session.status}`} role="img" aria-label={status} title={status} />
+    </div>
+  );
+}
+
+export function Sidebar({ active, selected, connected, onPick, onSettings, controlled = [], selectedChat = null, onPickChat, onNew }: SidebarProps) {
   const t = useT();
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const activeAgents = active.flatMap(entry => entry.agents);
@@ -67,6 +89,15 @@ export function Sidebar({ active, selected, connected, onPick, onSettings }: Sid
           <div><div className="t">{t('sidebar.all')}</div><div className="s" id="allsub">{t('sidebar.summary', { sessions: active.length, agents: activeAgents.length })}</div></div>
           <span className="badge hot" id="allhot">{activeAgents.filter(isLive).length}</span>
         </div>
+      </div>
+      <div className="sec">
+        {onNew && <button type="button" className="side-btn newbtn" disabled={!connected} onClick={onNew}>+ {t('sidebar.new')}</button>}
+        {controlled.length > 0 && onPickChat && (
+          <div className="ctl-list" id="controlled">
+            <h5>{t('sidebar.controlled')}</h5>
+            {controlled.map(session => <ControlledItem key={session.id} session={session} selected={selectedChat === session.id} onPick={onPickChat} />)}
+          </div>
+        )}
       </div>
       <div className="sec" id="active">
         {Array.from(groupSessions(active), ([key, { workspace, entries }]) => (

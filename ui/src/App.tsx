@@ -8,6 +8,8 @@ import {
   contextColor, countStatuses, formatContext, formatStart, projectName, providerName, SessionGrid, workspaceKey,
 } from './components/SessionGrid';
 import type { SessionEntry } from './components/SessionGrid';
+import { ChatView } from './components/ChatView';
+import { NewSession } from './components/NewSession';
 import { Settings } from './components/Settings';
 import { Sidebar } from './components/Sidebar';
 import { Terminal, type TerminalTab, type TerminalTarget } from './components/Terminal';
@@ -137,7 +139,7 @@ function SessionHeader({ selected, active, onOpen }: {
   );
 }
 
-type Dialog = { type: 'settings' | 'usage' } | { type: 'agent' | 'session'; id: string; tab: TerminalTab };
+type Dialog = { type: 'settings' | 'usage' | 'new' } | { type: 'agent' | 'session'; id: string; tab: TerminalTab };
 
 function terminalTarget(dialog: Dialog | null, agents: Agent[], sessions: Session[], now: number, t: T): TerminalTarget | null {
   if (dialog?.type === 'agent') {
@@ -158,8 +160,9 @@ function AppBody() {
   const t = useT();
   const tRef = useRef(t);
   tRef.current = t;
-  const { agents, sessions, limits, daily, settings, connected } = useCore();
+  const { agents, sessions, limits, daily, settings, connected, controlled } = useCore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [chatId, setChatId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [sound, setSound] = useState(loadSoundSettings);
@@ -179,6 +182,11 @@ function AppBody() {
     agents.some(agent => agent.provider === 'codex' && isLive(agent));
   const target = terminalTarget(dialog, agents, sessions, now, t);
   const threshold = settings?.limitPct ?? DEFAULT_SETTINGS.limitPct;
+  const controlledLinks = useMemo(
+    () => new Map(controlled.filter(item => item.provider === 'claude').map(item => [`claude:${item.nativeId}`, item.id] as const)),
+    [controlled],
+  );
+  const pickReader = (id: string | null) => { setChatId(null); setSelectedId(id); };
   const closeDialog = () => setDialog(null);
   const openSettings = () => setDialog({ type: 'settings' });
 
@@ -237,20 +245,25 @@ function AppBody() {
 
   return (
     <div className="app">
-      <Sidebar active={active} selected={selected?.session.id ?? null} connected={connected}
-        onPick={setSelectedId} onSettings={openSettings} />
+      <Sidebar active={active} selected={chatId ? null : selected?.session.id ?? null} connected={connected}
+        onPick={pickReader} onSettings={openSettings} controlled={controlled} selectedChat={chatId}
+        onPickChat={setChatId} onNew={() => setDialog({ type: 'new' })} />
       <main>
         <LimitCards limits={limits} now={now} threshold={threshold}
           agyIntervalMin={settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin}
           connected={connected} claudeActive={claudeActive} codexActive={codexActive} />
-        <SessionHeader selected={selected} active={active} onOpen={id => setDialog({ type: 'session', id, tab: 'conv' })} />
-        {selected ? <AgentGrid key={selected.session.id} entry={selected} now={now} today={today}
-          onOpen={(id, tab) => setDialog({ type: 'agent', id, tab })} /> :
-          <SessionGrid entries={active} onPick={setSelectedId} />}
+        {chatId ? <ChatView key={chatId} sessionId={chatId} onSettings={openSettings} /> : <>
+          <SessionHeader selected={selected} active={active} onOpen={id => setDialog({ type: 'session', id, tab: 'conv' })} />
+          {selected ? <AgentGrid key={selected.session.id} entry={selected} now={now} today={today}
+            onOpen={(id, tab) => setDialog({ type: 'agent', id, tab })} /> :
+            <SessionGrid entries={active} onPick={setSelectedId} controlled={controlledLinks} onPickChat={setChatId} />}
+        </>}
       </main>
       {target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab} onClose={closeDialog} />}
       {dialog?.type === 'settings' && <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
         onClose={closeDialog} onUsage={() => setDialog({ type: 'usage' })} />}
+      {dialog?.type === 'new' && <NewSession connected={connected} onClose={closeDialog} onSettings={openSettings}
+        onCreated={id => { setChatId(id); closeDialog(); }} />}
       {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>

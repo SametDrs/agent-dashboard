@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
-import type { Agent, ClientMsg, ConvLine, ServerMsg, Session } from '@shared/types';
+import type { Agent, ChatItem, ClientMsg, ControlledSession, ConvLine, ServerMsg, Session } from '@shared/types';
 import { createCoreStore, dashReducer, initialDashState } from './coreStore';
 import type { Transport } from './coreStore';
 
@@ -15,7 +15,7 @@ const session = {
 } satisfies Session;
 const snapshot: Extract<ServerMsg, { type: 'snapshot' }> = {
   type: 'snapshot', agents: [agent], sessions: [], limits: initialDashState.limits,
-  daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' },
+  daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' }, controlled: [],
 };
 const line = (seq: number): ConvLine => ({ seq, kind: 'out', text: `l${seq}` } as ConvLine);
 
@@ -202,4 +202,104 @@ test('an older reply without a requestId is dropped', () => {
   t.receive(snapshot);
   t.receive({ type: 'conv', targetId: 'a', lines: [line(1)], older: true, reset: false, hasMore: true });
   expect(seen).not.toHaveBeenCalled();
+});
+
+const ctl: ControlledSession = {
+  id: 'c1', provider: 'claude', nativeId: 'n1', cwd: '/w', title: 'T', model: null, resolvedModel: null, effort: null,
+  permissionMode: 'ask', status: 'idle', live: true, models: [], efforts: [], pending: [], costUsd: null, createdAt: 1, endedAt: null,
+};
+const item = (seq: number, text = `m${seq}`): ChatItem => ({ seq, ts: seq, kind: 'assistant', text });
+const chatMsg = (items: ChatItem[], extra: Partial<Extract<ServerMsg, { type: 'chat' }>> = {}): ServerMsg =>
+  ({ type: 'chat', sessionId: 'c1', items, reset: false, older: false, hasMore: false, ...extra });
+
+function connected() {
+  const t = fakeTransport();
+  const store = createCoreStore(t.transport);
+  store.subscribe(() => {});
+  t.receive({ ...snapshot, controlled: [ctl] });
+  return { t, store };
+}
+
+test('ctl upserts controlled sessions; the snapshot carries them', () => {
+  const { t, store } = connected();
+  expect(store.getSnapshot().controlled).toEqual([ctl]);
+  t.receive({ type: 'ctl', session: { ...ctl, status: 'running' } });
+  t.receive({ type: 'ctl', session: { ...ctl, id: 'c2' } });
+  expect(store.getSnapshot().controlled.map(s => [s.id, s.status])).toEqual([['c1', 'running'], ['c2', 'idle']]);
+});
+
+test('chat reset/append/older only for subscribed sessions', () => {
+  const { t, store } = connected();
+  t.receive(chatMsg([item(1)], { reset: true }));
+  expect(store.getSnapshot().chat).toEqual({});
+  store.send({ type: 'chatSubscribe', sessionId: 'c1' });
+  expect(t.sent.at(-1)).toEqual({ type: 'chatSubscribe', sessionId: 'c1' });
+  t.receive(chatMsg([item(5), item(6)], { reset: true, hasMore: true }));
+  expect(store.getSnapshot().chat['c1']).toEqual({ items: [item(5), item(6)], hasMore: true, delta: '' });
+  t.receive(chatMsg([item(7)], { hasMore: true }));
+  t.receive(chatMsg([item(7)]));
+  expect(store.getSnapshot().chat['c1'].items.map(i => i.seq)).toEqual([5, 6, 7]);
+  // an older page needs a matching pending request
+  t.receive(chatMsg([item(3), item(4)], { older: true, hasMore: false, requestId: 9 }));
+  expect(store.getSnapshot().chat['c1'].items).toHaveLength(3);
+  store.send({ type: 'chatOlder', sessionId: 'c1', beforeSeq: 5, requestId: 9 });
+  t.receive(chatMsg([item(3), item(4), item(5)], { older: true, hasMore: false, requestId: 9 }));
+  expect(store.getSnapshot().chat['c1']).toMatchObject({ hasMore: false });
+  expect(store.getSnapshot().chat['c1'].items.map(i => i.seq)).toEqual([3, 4, 5, 6, 7]);
+  store.send({ type: 'chatUnsubscribe', sessionId: 'c1' });
+  expect(store.getSnapshot().chat).toEqual({});
+});
+
+test('an older chat page arriving after a reset is dropped', () => {
+  const { t, store } = connected();
+  store.send({ type: 'chatSubscribe', sessionId: 'c1' });
+  t.receive(chatMsg([item(5)], { reset: true, hasMore: true }));
+  store.send({ type: 'chatOlder', sessionId: 'c1', beforeSeq: 5, requestId: 3 });
+  t.receive(chatMsg([item(8)], { reset: true, hasMore: true }));
+  t.receive(chatMsg([item(4)], { older: true, requestId: 3 }));
+  expect(store.getSnapshot().chat['c1'].items.map(i => i.seq)).toEqual([8]);
+});
+
+test('chatOlder without a requestId gets one', () => {
+  const { t, store } = connected();
+  store.send({ type: 'chatOlder', sessionId: 'c1', beforeSeq: 5 });
+  expect((t.sent.at(-1) as { requestId?: number }).requestId).toEqual(expect.any(Number));
+});
+
+test('chatDelta replaces the delta', () => {
+  const { t, store } = connected();
+  store.send({ type: 'chatSubscribe', sessionId: 'c1' });
+  t.receive(chatMsg([], { reset: true }));
+  t.receive({ type: 'chatDelta', sessionId: 'c1', text: 'He' });
+  t.receive({ type: 'chatDelta', sessionId: 'c1', text: 'Hello' });
+  expect(store.getSnapshot().chat['c1'].delta).toBe('Hello');
+  t.receive({ type: 'chatDelta', sessionId: 'c1', text: '' });
+  expect(store.getSnapshot().chat['c1'].delta).toBe('');
+  t.receive({ type: 'chatDelta', sessionId: 'other', text: 'x' });
+  expect(store.getSnapshot().chat['other']).toBeUndefined();
+});
+
+test('request resolves on ctlReply, rejects on timeout and on disconnect', async () => {
+  vi.useFakeTimers();
+  try {
+    const { t, store } = connected();
+    const ok = store.request({ type: 'ctlSend', sessionId: 'c1', text: 'hi' });
+    const sent = t.sent.at(-1) as { requestId: number; type: string };
+    expect(sent).toMatchObject({ type: 'ctlSend', text: 'hi', requestId: expect.any(Number) });
+    t.receive({ type: 'ctlReply', requestId: sent.requestId, ok: false, error: 'busy' });
+    await expect(ok).resolves.toMatchObject({ ok: false, error: 'busy' });
+
+    const slow = store.request({ type: 'ctlEnd', sessionId: 'c1' });
+    const slowExpect = expect(slow).rejects.toThrow('timeout');
+    await vi.advanceTimersByTimeAsync(15_000);
+    await slowExpect;
+
+    const dropped = store.request({ type: 'ctlInterrupt', sessionId: 'c1' });
+    const droppedExpect = expect(dropped).rejects.toThrow('disconnected');
+    t.connection(false);
+    await droppedExpect;
+    await expect(store.request({ type: 'ctlEnd', sessionId: 'c1' })).rejects.toThrow('disconnected');
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -5,6 +5,7 @@
 - Phase 1 done: Tasks 1-10, phase-end review and its fixes are committed; `v2` is fast-forwarded to `main`.
 - Phase 2 plan written: `docs/superpowers/plans/2026-11-30-v2-phase2-claude-control.md`.
 - Phase 2 Tasks 1-4 done (probe + fixtures; zod protocol schemas + NDJSON reader; `ProviderAdapter` + Claude adapter + binary resolver + fake CLI). Task 3 passed a Neon high diff review (all findings fixed). Task 4: controlled-session store in `app.db`. Task 5: `SessionManager` + hub protocol + `claudePath` setting (written by coder-critical; Neon high diff review, all findings fixed). Next: phase 2 Task 6 (renderer: new session dialog, chat view, composer).
+- Phase 2 Task 6 done (renderer: new session dialog, chat view, composer, folder picker, `claudePath` setting). Next: Task 7 (approval cards in the `chat-approvals` slot of `ChatView`, pending badge, approval sound).
 - Blockers: none.
 
 ## Phase 1 tasks
@@ -27,14 +28,13 @@
 - [x] 3 `ProviderAdapter` + Claude adapter + binary resolver + fake CLI
 - [x] 4 Controlled-session store in `app.db` (migration 1)
 - [x] 5 `SessionManager` + hub protocol + `claudePath` setting
-- [ ] 6 Renderer: new session dialog, chat view, composer, folder picker
+- [x] 6 Renderer: new session dialog, chat view, composer, folder picker
 - [ ] 7 Approval cards + pending badge + approval sound
 - [ ] 8 E2E with fake claude (stream, approve, reload, stop, resume, no orphan)
 
 ## Deferred from phase 2
 
 - Claude adapter: a `control_cancel_request` from the CLI (not seen in the probe) is only logged; a pending approval it cancels stays pending until the turn/process ends. `AdapterEvent` has no cancel event yet.
-- Task 6 must make the renderer handle `controlled` in the snapshot; `controlled` is optional in the `snapshot` type only so `ui/` stays untouched in Task 5 (core always sends it). Make it required in Task 6.
 - Session manager: after `turn.end` with a message still queued in the CLI, the status is `idle` until the CLI's next output flips it to `running` (an effort change in that gap would close the process).
 - Claude adapter: `close()`/kill terminates only the `claude` process; its own children rely on the core Job Object.
 - `core/scripts/redact-fixture.ts` misses paths split across streaming deltas (`text_delta`/`input_json_delta`). New raw logs need a manual reassembled-delta scan before commit.

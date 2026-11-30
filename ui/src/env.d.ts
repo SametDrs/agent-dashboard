@@ -5,6 +5,8 @@ declare global {
     send(msg: ClientMsg): void;
     onMessage(cb: (msg: ServerMsg) => void): () => void;
     onConnection(cb: (connected: boolean) => void): () => void;
+    /** Native folder picker; null when cancelled. */
+    pickFolder(): Promise<string | null>;
   }
   interface Window { core?: CoreBridge }
 }

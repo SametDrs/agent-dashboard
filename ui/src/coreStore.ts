@@ -1,8 +1,18 @@
 import { useSyncExternalStore } from 'react';
-import type { Agent, ClientMsg, DailyTokens, EventKind, Limits, ServerMsg, ServerSettings, Session } from '@shared/types';
+import type {
+  Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, Limits, ServerMsg, ServerSettings, Session,
+} from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
 type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
+/** Timeline of one subscribed controlled session. */
+export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string }
+export type CtlReply = Extract<ServerMsg, { type: 'ctlReply' }>;
+type RequestType = 'ctlCreate' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet';
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+/** A session command; the store assigns the requestId. */
+export type CtlRequest = DistributiveOmit<Extract<ClientMsg, { type: RequestType }>, 'requestId'>;
+const requestTimeoutMs = 15_000;
 
 export interface DashState {
   sessions: Session[];
@@ -10,6 +20,9 @@ export interface DashState {
   limits: Limits;
   daily: DailyTokens[];
   settings: ServerSettings | null;
+  controlled: ControlledSession[];
+  /** Filled only for sessions the UI subscribed to (chatSubscribe). */
+  chat: Record<string, ChatState>;
   connected: boolean;
   event: DashEvent | null;
 }
@@ -24,6 +37,8 @@ export const initialDashState: DashState = {
   },
   daily: [],
   settings: null,
+  controlled: [],
+  chat: {},
   connected: false,
   event: null,
 };
@@ -39,8 +54,9 @@ function upsert<T extends { id: string }>(items: T[], item: T) {
 export function dashReducer(state: DashState, message: ServerMsg): DashState {
   switch (message.type) {
     case 'snapshot': {
-      const { sessions, agents, limits, daily, settings } = message;
-      return { ...initialDashState, sessions, agents, limits, daily, settings, connected: true };
+      const { sessions, agents, limits, daily, settings, controlled } = message;
+      // chat is dropped: the new port has no chat subscriptions, the views subscribe again.
+      return { ...initialDashState, sessions, agents, limits, daily, settings, controlled, connected: true };
     }
     case 'session':
       return { ...state, sessions: upsert(state.sessions, message.session) };
@@ -60,6 +76,31 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
       return { ...state, daily: message.daily };
     case 'settings':
       return { ...state, settings: message.settings };
+    case 'ctl':
+      return { ...state, controlled: upsert(state.controlled, message.session) };
+    case 'chat': {
+      const current = state.chat[message.sessionId];
+      if (!current) return state;
+      let items: ChatItem[];
+      if (message.reset) items = message.items;
+      else if (message.older) {
+        const first = current.items[0]?.seq ?? Infinity;
+        items = [...message.items.filter(item => item.seq < first), ...current.items];
+      } else {
+        const last = current.items.at(-1)?.seq ?? -Infinity;
+        const fresh = message.items.filter(item => item.seq > last);
+        if (!fresh.length) return state;
+        items = [...current.items, ...fresh];
+      }
+      // hasMore only describes the older end: appends keep what is known.
+      const hasMore = message.reset || message.older ? message.hasMore : current.hasMore;
+      return { ...state, chat: { ...state.chat, [message.sessionId]: { items, hasMore, delta: message.reset ? '' : current.delta } } };
+    }
+    case 'chatDelta': {
+      const current = state.chat[message.sessionId];
+      if (!current || current.delta === message.text) return state;
+      return { ...state, chat: { ...state.chat, [message.sessionId]: { ...current, delta: message.text } } };
+    }
     default:
       return state;
   }
@@ -80,6 +121,9 @@ export function createCoreStore(transport: Transport) {
   // Outstanding `older` requests: requestId -> targetId. A reset for the target forgets them,
   // so a late `older` reply (which carries no reset generation) is dropped.
   const pendingOlder = new Map<number, string>();
+  const pendingChatOlder = new Map<number, string>();
+  const pendingRequests = new Map<number, { resolve: (reply: CtlReply) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  let lastRequestId = 0;
   let state = initialDashState;
   let detach: (() => void) | undefined;
 
@@ -93,8 +137,35 @@ export function createCoreStore(transport: Transport) {
     for (const [requestId, target] of pendingOlder) if (targetId === undefined || target === targetId) pendingOlder.delete(requestId);
   }
 
+  function forgetChatOlder(sessionId?: string) {
+    for (const [requestId, target] of pendingChatOlder) if (sessionId === undefined || target === sessionId) pendingChatOlder.delete(requestId);
+  }
+
+  function failRequests(reason: string) {
+    for (const [id, entry] of [...pendingRequests]) {
+      pendingRequests.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+    }
+  }
+
   function handleMessage(message: ServerMsg) {
     if (!message || (!state.connected && message.type !== 'snapshot')) return;
+    if (message.type === 'ctlReply') {
+      const entry = pendingRequests.get(message.requestId);
+      if (!entry) return;
+      pendingRequests.delete(message.requestId);
+      clearTimeout(entry.timer);
+      entry.resolve(message);
+      return;
+    }
+    if (message.type === 'chat') {
+      if (message.reset) forgetChatOlder(message.sessionId);
+      else if (message.older) {
+        if (message.requestId === undefined || pendingChatOlder.get(message.requestId) !== message.sessionId) return;
+        pendingChatOlder.delete(message.requestId);
+      }
+    }
     if (message.type === 'conv' || message.type === 'diff') {
       if (message.type === 'conv') {
         if (message.reset) forgetOlder(message.targetId);
@@ -114,6 +185,8 @@ export function createCoreStore(transport: Transport) {
   function handleConnection(connected: boolean) {
     // A new port: nothing from the old one can still be answered.
     forgetOlder();
+    forgetChatOlder();
+    failRequests('disconnected');
     if (connected) return; // Wait for the snapshot; it marks the state connected.
     if (state.connected) publish({ ...state, connected: false });
   }
@@ -139,7 +212,36 @@ export function createCoreStore(transport: Transport) {
     send(message: ClientMsg) {
       if (message.type === 'older' && message.requestId !== undefined) pendingOlder.set(message.requestId, message.targetId);
       else if (message.type === 'unsubscribe' || message.type === 'subscribe') forgetOlder(message.targetId);
+      else if (message.type === 'chatOlder') {
+        // A page request always carries an id, so its reply can be matched (and dropped after a reset).
+        const requestId = message.requestId ?? ++lastRequestId;
+        message = { ...message, requestId };
+        pendingChatOlder.set(requestId, message.sessionId);
+      } else if (message.type === 'chatSubscribe') {
+        forgetChatOlder(message.sessionId);
+        if (!state.chat[message.sessionId]) publish({ ...state, chat: { ...state.chat, [message.sessionId]: { items: [], hasMore: false, delta: '' } } });
+      } else if (message.type === 'chatUnsubscribe') {
+        forgetChatOlder(message.sessionId);
+        if (state.chat[message.sessionId]) {
+          const rest = { ...state.chat };
+          delete rest[message.sessionId];
+          publish({ ...state, chat: rest });
+        }
+      }
       transport.send(message);
+    },
+    /** Sends a session command and resolves with its ctlReply (ok or not). Rejects with timeout or disconnected. */
+    request(message: CtlRequest): Promise<CtlReply> {
+      if (!state.connected) return Promise.reject(new Error('disconnected'));
+      const requestId = ++lastRequestId;
+      return new Promise<CtlReply>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingRequests.delete(requestId);
+          reject(new Error('timeout'));
+        }, requestTimeoutMs);
+        pendingRequests.set(requestId, { resolve, reject, timer });
+        transport.send({ ...message, requestId } as ClientMsg);
+      });
     },
     onEvent(notify: (event: DashEvent, state: DashState) => void) {
       events.add(notify);
@@ -161,6 +263,7 @@ function appStore() {
 }
 
 export const send = (message: ClientMsg) => appStore().send(message);
+export const request = (message: CtlRequest) => appStore().request(message);
 export const onEvent: CoreStore['onEvent'] = notify => appStore().onEvent(notify);
 export const onTerminal: CoreStore['onTerminal'] = notify => appStore().onTerminal(notify);
 

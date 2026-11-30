@@ -1,0 +1,31 @@
+import type { CtlError } from '@shared/types';
+import type { CtlReply } from '../coreStore';
+import type { T } from '../i18n';
+
+const known: Record<CtlError, true> = {
+  'claude-not-found': true, 'invalid-cwd': true, 'invalid-input': true, 'unknown-session': true,
+  ended: true, 'spawn-failed': true, busy: true,
+};
+
+/** Text for a failed ctlReply. Core's `detail` is appended as plain text when present. */
+export function replyErrorText(reply: CtlReply, t: T) {
+  const label = reply.error && known[reply.error] ? t(`ctl.error.${reply.error}`) : t('ctl.error.unknown');
+  return reply.detail ? `${label} (${reply.detail})` : label;
+}
+
+/** Text for a rejected request(): the store rejects with `timeout` or `disconnected`. */
+export function requestErrorText(error: unknown, t: T) {
+  return error instanceof Error && error.message === 'disconnected' ? t('ctl.error.disconnected') : t('ctl.error.timeout');
+}
+
+export interface Failure { text: string; settings: boolean }
+
+/** Runs a session command and returns what to show when it failed, or null when it succeeded. */
+export async function runCommand(run: () => Promise<CtlReply>, t: T): Promise<Failure | null> {
+  try {
+    const reply = await run();
+    return reply.ok ? null : { text: replyErrorText(reply, t), settings: reply.error === 'claude-not-found' };
+  } catch (error) {
+    return { text: requestErrorText(error, t), settings: false };
+  }
+}

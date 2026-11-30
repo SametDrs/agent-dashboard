@@ -170,6 +170,11 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
             <Switch id="bridge" label={t('settings.bridge')} value={fields.statuslineBridge} disabled={serverDisabled}
               onChange={enabled => { if (enabled) setConfirmBridge(true); else update({ statuslineBridge: false }); }} />
           </div>
+          <div className="opt">
+            <label htmlFor="claudepath">{t('settings.claudePath')}<small>{t('settings.claudePathHint')}</small></label>
+            <SettingInput id="claudepath" label={t('settings.claudePath')} value={fields.claudePath} disabled={serverDisabled} allowEmpty
+              onCommit={input => update({ claudePath: input.value.trim() })} />
+          </div>
           <h5>{t('settings.data')}</h5>
           <button type="button" className="opt opt-link" onClick={onUsage}>
             <span>{t('settings.usage')}<small>{t('settings.usageHint')}</small></span><span className="r">›</span>

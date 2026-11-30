@@ -1,0 +1,73 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, test, vi } from 'vitest';
+import type { ChatItem } from '@shared/types';
+import { send } from '../coreStore';
+import { ChatView } from './ChatView';
+import { controlledSession } from './testSession';
+
+const state = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
+vi.mock('../coreStore', () => ({
+  send: vi.fn(),
+  request: vi.fn(async () => ({ type: 'ctlReply', requestId: 1, ok: true })),
+  useCore: () => state.value,
+}));
+
+const at = { ts: 1 };
+function setChat(items: ChatItem[], extra: { hasMore?: boolean; delta?: string } = {}, connected = true) {
+  state.value = {
+    connected, controlled: [controlledSession()],
+    chat: { c1: { items, hasMore: false, delta: '', ...extra } },
+  };
+}
+
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+test('renders items as text, not HTML', () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  setChat([{ seq: 1, ...at, kind: 'user', text: evil }, { seq: 2, ...at, kind: 'assistant', text: evil }]);
+  const { container } = render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  expect(screen.getAllByText(evil)).toHaveLength(2);
+  expect(container.querySelector('img')).toBeNull();
+});
+
+test('tool result nests under its call', () => {
+  setChat([
+    { seq: 1, ...at, kind: 'tool', toolUseId: 't1', name: 'Bash', summary: 'ls -la' },
+    { seq: 2, ...at, kind: 'toolResult', toolUseId: 't1', ok: true, text: 'file-a file-b' },
+  ]);
+  render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  const details = screen.getByText('ls -la').closest('details');
+  expect(details).not.toBeNull();
+  expect(details!.textContent).toContain('file-a file-b');
+  expect(document.querySelectorAll('.chatscroll details')).toHaveLength(1);
+});
+
+test('shows delta below the last item', () => {
+  setChat([{ seq: 1, ...at, kind: 'user', text: 'hi' }], { delta: 'partial answer' });
+  render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  expect(screen.getByText('partial answer')).toBeTruthy();
+});
+
+test('exit notice shows code and stderr as text', () => {
+  setChat([{ seq: 1, ...at, kind: 'notice', code: 'exited', detail: JSON.stringify({ code: 2, stderr: '<b>boom</b>' }) }]);
+  const { container } = render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  expect(screen.getByText('<b>boom</b>')).toBeTruthy();
+  expect(container.querySelector('.chatscroll b')).toBeNull();
+  expect(container.textContent).toContain('2');
+});
+
+test('subscribes on mount, unsubscribes on unmount, loads older', () => {
+  setChat([{ seq: 7, ...at, kind: 'user', text: 'x' }], { hasMore: true });
+  const { unmount } = render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  expect(send).toHaveBeenCalledWith({ type: 'chatSubscribe', sessionId: 'c1' });
+  fireEvent.click(screen.getByRole('button', { name: 'Load older' }));
+  expect(send).toHaveBeenCalledWith({ type: 'chatOlder', sessionId: 'c1', beforeSeq: 7 });
+  unmount();
+  expect(send).toHaveBeenCalledWith({ type: 'chatUnsubscribe', sessionId: 'c1' });
+});
+
+test('does not subscribe while disconnected', () => {
+  setChat([], {}, false);
+  render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  expect(send).not.toHaveBeenCalled();
+});

@@ -46,8 +46,7 @@ export type EventText =
 export const AGY_INCOMPLETE = 'agy:incomplete';
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings;
-      /** Always sent by core; optional only until the renderer handles controlled sessions (phase 2 Task 6). */
-      controlled?: ControlledSession[] }
+      controlled: ControlledSession[] }
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
   | { type: 'event'; kind: EventKind; msg: string /* JSON of EventText */; agentId: string | null }

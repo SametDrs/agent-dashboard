@@ -242,3 +242,63 @@
     .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
     .diffwrap{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.files{border-right:0;border-bottom:1px solid #222836;max-height:120px}
   }
+
+  /* ---------- controlled sessions: sidebar, new session, chat ---------- */
+  .newbtn{border:1px dashed var(--line);justify-content:center;margin-bottom:6px}
+  .newbtn:disabled{opacity:.5;cursor:default}
+  .ctl-list h5{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin:8px 6px 4px}
+  .sess.ctl{grid-template-columns:32px 1fr auto}
+  .cdot{width:9px;height:9px;border-radius:50%;background:var(--dim);display:inline-block}
+  .cdot.running,.cstatus.running i{background:var(--run);animation:p 1.4s infinite}
+  .cdot.idle,.cstatus.idle i{background:var(--done)}
+  .cdot.waiting,.cstatus.waiting i{background:var(--warn);animation:p 1.4s infinite}
+  .cdot.error,.cstatus.error i{background:var(--err)}
+  .ctlbadge{margin-left:4px}
+  .btn.primary{border-color:#22c55e66;color:var(--run)}
+  .btn:disabled{opacity:.5;cursor:default}
+  .btn-danger{background:#f04c5c22;border-color:var(--err);color:var(--err)}
+  .settings.danger{border-color:var(--err)}
+  .settings.danger h3{color:var(--err)}
+  .newform{display:grid;gap:6px}
+  .newform label{font-size:12px;color:var(--muted);margin-top:8px}
+  .newform label small{display:block;color:var(--dim);font-size:11px}
+  .newform .r{display:flex;gap:8px;align-items:center}
+  .newform .opt{border-bottom:0;justify-content:flex-end;margin-top:8px}
+  .num.wide{width:100%;flex:1}
+  select{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:5px 8px;font:12px var(--mono)}
+  .cerr{color:var(--err);font-size:12px;overflow-wrap:anywhere;margin-top:6px}
+  .cerr .linkbtn{margin-left:8px}
+
+  .chatview{display:flex;flex-direction:column;gap:10px;height:calc(100vh - 230px);min-height:420px;min-width:0}
+  .chathead{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 16px}
+  .chathead h2{font-size:16px;overflow-wrap:anywhere}
+  .chathead .meta{display:flex;gap:16px;flex-wrap:wrap;font:12px var(--mono);color:var(--dim);margin-top:2px}
+  .chathead .meta b{color:var(--text);font-weight:500}
+  .cstatus{display:inline-flex;align-items:center;gap:6px}
+  .cstatus i{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+  .chatscroll{flex:1;min-height:0;overflow:auto;background:#07090c;border:1px solid var(--line);border-radius:12px;padding:14px 18px;display:flex;flex-direction:column;gap:8px;overflow-anchor:none}
+  .chatscroll::-webkit-scrollbar{width:6px}
+  .chatscroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:99px}
+  .loadolder{align-self:center}
+  .msg{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;font-size:13px}
+  .msg.user{align-self:flex-end;max-width:85%;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+  .msg.assistant{color:#c9cfdc}
+  .msg.delta{opacity:.8}
+  .tool{font:12px var(--mono);color:var(--warn);border-left:2px solid #222836;padding-left:10px}
+  .tool summary{cursor:pointer;overflow-wrap:anywhere}
+  .tool .tname{font-weight:600}
+  .tool .tsum{color:var(--muted)}
+  .tool .tstate{color:var(--dim)}
+  .tool .tstate.bad{color:var(--err)}
+  .tool pre,.cline pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#7d8597;margin:6px 0;max-height:260px;overflow:auto}
+  .cline{font:11px var(--mono);color:var(--dim);overflow-wrap:anywhere}
+  .cline summary{cursor:pointer}
+  .cdetail-title{margin-top:4px;color:var(--muted)}
+  .chat-approvals:empty{display:none}
+  .composer{display:grid;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .composer textarea{width:100%;resize:vertical;min-height:52px;max-height:200px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;color:var(--text);font:13px Inter,system-ui,sans-serif;padding:8px 10px}
+  .cbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .cspace{flex:1}
+  .cmenu{position:relative}
+  .cmenu summary{list-style:none;cursor:pointer;padding:4px 10px;color:var(--muted);border:1px solid var(--line);border-radius:8px}
+  .cmenu[open] .btn{position:absolute;right:0;bottom:34px;white-space:nowrap}

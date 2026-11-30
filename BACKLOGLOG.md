@@ -2,6 +2,16 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 2 Task 6: Renderer — new session, chat view, composer
+
+- Commit: not committed yet (writer: coder, manager commits). Reviewer: manager DONE WHEN.
+- Added `ui/src/components/{NewSession,ChatView,ChatItems,Composer,BypassConfirm}.tsx`, `ctlError.ts` (reply/rejection text), tests `ChatView.test.tsx`, `Composer.test.tsx`, `testSession.ts` fixture; `app/main/pickFolder.ts` (+ test). Changed `coreStore.ts` (+ test), `App.tsx`, `Sidebar.tsx`, `SessionGrid.tsx`, `Settings.tsx` (`claudePath`), `env.d.ts`, `app/preload/index.ts`, `app/main/index.ts`, `styles.css`, i18n en/tr, `shared/types.ts` (`snapshot.controlled` now required).
+- Store: `controlled`, `chat` (filled only after `chatSubscribe`, dropped by `chatUnsubscribe` and by every snapshot), `request()` (assigns the requestId, resolves on `ctlReply` ok or not, rejects `timeout` after 15 s and `disconnected` on a connection change or when offline). `chatOlder` always gets a requestId; an older page without a matching pending id (after a reset, resubscribe or reconnect) is dropped; older pages are deduped by seq.
+- Behavior: `ChatView` subscribes while connected and re-subscribes after a reconnect; scroll stays pinned unless the user scrolled up, and an older page keeps the view position. `ChatView` has an empty `chat-approvals` slot above the composer for Task 7. Exit/spawn-failed notices parse `{code, stderr}` and show stderr as plain text in a collapsible. `bypass` (Composer and NewSession) opens a red confirmation first. A reader session with a controlled twin (`claude:<nativeId>`) gets a "controlled" badge in the grid and opens the chat.
+- Folder picker: `ipcMain.handle('pick-folder')` returns null unless `event.senderFrame` is the top frame of the live main window (processId/routingId match, `parent === null`); preload exposes only `pickFolder()`.
+- Tests: full `npx vitest run` 389 passed, 2 skipped, twice in a row; `tsc --noEmit` clean; `npm run build` ok; `npm run e2e` 7 passed.
+- Not covered: no e2e for the new UI (Task 8); the native folder dialog is untested outside the unit test of the frame check.
+
 ## 2026-11-30 — Phase 2 Task 5: SessionManager and hub protocol
 
 - Commit: see git log (feat(core): session manager and controlled session protocol). Writer: coder-critical. Reviewer: Neon high diff review, all 12 findings fixed (plus a manager correction: send while running is allowed).
