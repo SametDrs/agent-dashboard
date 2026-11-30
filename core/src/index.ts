@@ -18,7 +18,7 @@ import { Store } from './store';
 import { DashboardWatcher, localDay } from './watcher';
 
 interface Options { home: string; port: number; dataDir: string; installBridge: boolean; distDir?: string; devOrigins?: boolean }
-const defaultDist = fileURLToPath(new URL('../../web/dist/', import.meta.url));
+const defaultDist = fileURLToPath(new URL('../../ui/dist/', import.meta.url));
 const portInUse = 'Port 4317 kullanımda';
 // SIGHUP = console window closed, SIGBREAK = Ctrl+Break on Windows. Windows kills
 // the process a few seconds after a console close, so shutdown is bounded.

@@ -12,18 +12,19 @@ Desktop app (Electron + TypeScript) to run Claude Code, Codex and Antigravity (`
 
 ## Project map
 
-Current layout is still v1. Phase 1 Task 1 moves it to `core/`, `ui/`, `app/`, `shared/`; that task updates this map.
+Layout after phase 1 Task 1 (`app/` is created in Task 5).
 
-- `server/src/` — headless core (becomes `core/src/`)
-  - `index.ts` — v1 HTTP/WS server, replaced by `CoreHub` in phase 1
+- `core/src/` — headless core
+  - `index.ts` — v1 HTTP/WS server, replaced by `CoreHub` in phase 1 Task 2
   - `watcher.ts`, `store.ts`, `linking.ts`, `daily.ts`, `settings.ts`, `paths.ts`, `agyUsage.ts`
   - `readers/` — `claude`, `codex`, `agy`, `model`, `statusline`
   - `bridge/statusline.ts` — opt-in Claude statusline bridge (install, uninstall, byte-identical restore)
   - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`
-- `server/test/` — vitest suites and synthetic fixtures (becomes `core/test/`)
-- `web/src/` — React 18 renderer (becomes `ui/src/`): `App.tsx`, `ws.ts` (state store), `components/`, `sound.ts`, `mascots`, `styles.css`
-- `shared/types.ts` — protocol types (`ServerMsg`, `ClientMsg`, settings)
-- `scripts/unbridge.ts` — restores the statusline from backup
+- `core/test/` — vitest suites and synthetic fixtures; `boundary.test.ts` guards that core never imports electron, `app/` or `ui/`
+- `core/scripts/unbridge.ts` — restores the statusline from backup
+- `ui/src/` — React 18 renderer: `App.tsx`, `ws.ts` (state store), `components/`, `sound.ts`, `mascots`, `styles.css`
+- `app/` — Electron main + preload (not created yet)
+- `shared/` — `types.ts` (protocol types: `ServerMsg`, `ClientMsg`, settings), `appInfo.ts` (`APP_NAME`)
 - `referans/mockup.html` — visual reference: colors, fonts, mascot style
 - `docs/superpowers/` — specs, plans, research (may be Turkish); product docs and the README are English
 

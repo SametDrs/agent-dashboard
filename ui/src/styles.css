@@ -219,12 +219,6 @@
   input[type=range]{accent-color:var(--run);width:140px}
   .sb.disabled .ev{opacity:.4;pointer-events:none}
 
-  /* ---------- mini mod (gerçekte Document PiP penceresi) ---------- */
-  .mini{position:fixed;right:20px;bottom:20px;width:280px;background:#0e1016;border:1px solid #2a3040;border-radius:12px;box-shadow:0 20px 50px #000c;font-family:var(--mono);font-size:12px;z-index:20;display:none}
-  .mini.in-page{display:block;max-width:calc(100vw - 40px)}
-  .mini.pip{display:block;position:static;width:calc(100% - 24px);margin:12px auto;box-shadow:none}
-  .mini .mt{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border-bottom:1px solid var(--line);color:var(--muted)}
-  .mini .mb{padding:8px 10px;display:grid;gap:8px}
   .mrow{display:grid;grid-template-columns:20px 54px 1fr 34px;gap:8px;align-items:center}
   .mrow svg{width:18px;height:18px}
   .mrow .mascot{background:none;border:0}

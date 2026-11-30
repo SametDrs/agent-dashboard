@@ -34,9 +34,7 @@ test('dashboard shortcuts ignore modifiers and open modal dialogs', () => {
   vi.mocked(useDash).mockReturnValue({ ...initialDashState, settings });
   render(<App />);
   for (const modifier of ['shiftKey', 'ctrlKey', 'altKey', 'metaKey']) {
-    fireEvent.keyDown(document, { key: 'm', [modifier]: true });
     fireEvent.keyDown(document, { key: ',', [modifier]: true });
-    expect(screen.queryByLabelText('Mini mod')).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
   }
 
@@ -44,14 +42,10 @@ test('dashboard shortcuts ignore modifiers and open modal dialogs', () => {
   fireEvent.click(screen.getByRole('button', { name: /Token kullanımı/ }));
   const usage = screen.getByRole('dialog');
   fireEvent.keyDown(document, { key: ',' });
-  fireEvent.keyDown(document, { key: 'm' });
   expect(screen.getByRole('dialog')).toBe(usage);
-  expect(screen.queryByLabelText('Mini mod')).toBeNull();
 
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.queryByRole('dialog')).toBeNull();
-  fireEvent.keyDown(document, { key: 'm' });
-  expect(screen.getByLabelText('Mini mod')).toBeTruthy();
 });
 
 test.each([

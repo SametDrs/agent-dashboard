@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 1 Task 1: restructure into core/ui/shared
+
+- Commit: see git log: refactor: move v1 into core/ui/shared layout and drop mini mode. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.
+- Tests: 202 passed, 1 skipped (23 files); `tsc --noEmit` clean; `npm run build` ok (vite root `ui`, output `ui/dist`).
+- `server/src`, `server/test` -> `core/src`, `core/test`; `web` -> `ui`; `scripts/unbridge.ts` -> `core/scripts/unbridge.ts`. Added `shared/appInfo.ts` and `core/test/boundary.test.ts`.
+- Mini mode removed (`Mini.tsx`, `onMini`, `M` shortcut, `.mini` CSS, related App test lines). v1 `index.ts` static path now `ui/dist`; Vite `/ws` dev proxy removed.
+- Empty leftover dirs `server/` and `scripts/` may remain on disk (git ignores them).
+
 ## 2026-11-30 — Repo cleanup and project files
 
 - Removed the v1 handoff (`docs/superpowers/HANDOFF.md`) and the finished v1 plan. Their open items moved to `BACKLOG.md`, and their gotchas to `CONST.md`.

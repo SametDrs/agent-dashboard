@@ -14,5 +14,5 @@
     "baseUrl": ".",
     "paths": { "@shared/*": ["shared/*"] }
   },
-  "include": ["shared", "server", "web", "scripts", "*.ts"]
+  "include": ["shared", "core", "ui", "app", "*.ts"]
 }

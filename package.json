@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "dev:server": "tsx server/src/index.ts --dev-origins",
+    "dev:server": "tsx core/src/index.ts --dev-origins",
     "build": "vite build",
-    "start": "tsx server/src/index.ts",
-    "unbridge": "tsx scripts/unbridge.ts"
+    "start": "tsx core/src/index.ts",
+    "unbridge": "tsx core/scripts/unbridge.ts"
   },
   "dependencies": {
     "chokidar": "^4.0.3",

@@ -4,7 +4,6 @@ import type { Agent, Session } from '@shared/types';
 import { AgentGrid } from './components/AgentGrid';
 import { formatDuration, isLive } from './components/AgentCard';
 import { LimitCards } from './components/LimitCards';
-import { Mini, useMiniPanel } from './components/Mini';
 import {
   contextColor, countStatuses, formatContext, formatStart, projectName, providerName, SessionGrid, workspaceKey,
 } from './components/SessionGrid';
@@ -158,7 +157,6 @@ export function App() {
   const [sound, setSound] = useState(loadSoundSettings);
   const soundRef = useRef(sound);
   const [toast, setToast] = useState('');
-  const { panel, close: closeMini, toggle: toggleMini } = useMiniPanel();
   const projectsRoot = settings?.projectsRoot ?? null;
   const active = useMemo(
     () => sessionEntries(sessions, agents, projectsRoot).filter(entry => entry.session.active),
@@ -214,17 +212,14 @@ export function App() {
       const target = event.target;
       if (target instanceof HTMLElement &&
           (target.isContentEditable || target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'))) return;
-      if (event.key.toLowerCase() === 'm') {
-        event.preventDefault();
-        void toggleMini();
-      } else if (event.key === ',') {
+      if (event.key === ',') {
         event.preventDefault();
         setDialog({ type: 'settings' });
       }
     }
     document.addEventListener('keydown', shortcut);
     return () => document.removeEventListener('keydown', shortcut);
-  }, [dialog, toggleMini]);
+  }, [dialog]);
 
   function updateSound(next: SoundSettings) {
     soundRef.current = next;
@@ -235,7 +230,7 @@ export function App() {
   return (
     <div className="app">
       <Sidebar active={active} selected={selected?.session.id ?? null} connected={connected}
-        latencyMs={latencyMs} onPick={setSelectedId} onMini={toggleMini} onSettings={openSettings} />
+        latencyMs={latencyMs} onPick={setSelectedId} onSettings={openSettings} />
       <main>
         <LimitCards limits={limits} now={now} threshold={threshold}
           agyIntervalMin={settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin}
@@ -249,8 +244,6 @@ export function App() {
       {dialog?.type === 'settings' && <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
         onClose={closeDialog} onUsage={() => setDialog({ type: 'usage' })} />}
       {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
-      {panel && <Mini panel={panel} limits={limits} threshold={threshold} onClose={closeMini}
-        counts={countStatuses(active.flatMap(entry => entry.agents))} />}
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
   );
