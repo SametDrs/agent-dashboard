@@ -26,3 +26,14 @@ test('a child frame, an unknown frame or a missing window is refused without a d
   await expect(handlePickFolder({ senderFrame: main } as never, undefined, open)).resolves.toBeNull();
   expect(open).not.toHaveBeenCalled();
 });
+
+test('a second pick while a dialog is open returns null without opening another', async () => {
+  let release: (v: { canceled: boolean; filePaths: string[] }) => void = () => {};
+  const open = vi.fn(() => new Promise<{ canceled: boolean; filePaths: string[] }>(r => { release = r; }));
+  const first = handlePickFolder({ senderFrame: main } as never, win, open);
+  await expect(handlePickFolder({ senderFrame: main } as never, win, open)).resolves.toBeNull();
+  expect(open).toHaveBeenCalledTimes(1);
+  release({ canceled: false, filePaths: ['C:/a'] });
+  await expect(first).resolves.toBe('C:/a');
+  await expect(handlePickFolder({ senderFrame: main } as never, win, dialog(['C:/b']))).resolves.toBe('C:/b');
+});

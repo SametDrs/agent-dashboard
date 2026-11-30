@@ -41,6 +41,9 @@ export interface CreateRequest {
 }
 export interface SetRequest { model?: string; effort?: string; permissionMode?: PermissionMode }
 export type CreateResult = { ok: true; sessionId: string } | { ok: false; error: CtlError; detail?: string };
+/** A failed control request: a CtlError code, or only a detail (e.g. the CLI rejected a change). */
+export type CtlFailure = { error?: CtlError; detail?: string };
+type Confirmable = 'model' | 'permissionMode';
 
 interface Runtime {
   rec: SessionRecord;
@@ -53,8 +56,16 @@ interface Runtime {
   /** Bumped on every attach and detach: events of an older process are ignored. */
   gen: number;
   initSeen: boolean;
-  /** Messages sent while a deferred start waits; written once the process exists. */
+  /** Messages sent while a deferred start waits; written (and recorded) once the process exists. */
   outbox: string[];
+  /** Prompts written to the CLI whose `result` has not arrived yet (queued ones included). */
+  turns: number;
+  /** A user message reached the CLI at least once (so `--resume` has a conversation). null = not known yet. */
+  conversation: boolean | null;
+  /** Model/mode the attached process is known to use (start values, confirmed changes, CLI reports). */
+  confirmed: { model: string | null; permissionMode: PermissionMode };
+  /** Live model/mode changes not yet answered by the CLI; CLI mode reports wait while one is in flight. */
+  inFlight: Record<Confirmable, number>;
   /** close() of the previous process; a resume starts only after it resolved. */
   closing: Promise<void> | null;
   pending: PendingApproval[];
@@ -136,7 +147,7 @@ function hunk(oldS: string, newS: string): string {
 
 export function approvalSummary(tool: string, input: unknown): string {
   const i = obj(input);
-  const pick = tool === 'Bash' ? str(i.command)
+  const pick = tool === 'Bash' || tool === 'PowerShell' ? str(i.command)
     : tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' ? str(i.file_path) : null;
   return clip(pick || tool);
 }
@@ -254,21 +265,50 @@ export class SessionManager {
         return error;
       }
     }
-    if (!rt.titled) {
-      const title = clip(text.trim().replace(/\s+/g, ' '), TITLE_LEN);
-      if (title) {
-        rt.titled = true;
-        rt.rec.title = title;
-        this.opts.repo.update(rt.rec.id, { title });
+    try {
+      if (!rt.titled) {
+        const title = clip(text.trim().replace(/\s+/g, ' '), TITLE_LEN);
+        if (title) {
+          rt.titled = true;
+          rt.rec.title = title;
+          this.safe('title', () => this.opts.repo.update(rt.rec.id, { title }));
+        }
       }
+      let delivered = rt.proc ? this.write(rt, rt.proc, text) : false;
+      if (rt.proc && !delivered) {
+        // The process exited but its exit event is still pending: replace it, the prompt waits in the outbox.
+        this.detach(rt);
+        const error = this.resume(rt);
+        if (error) {
+          rt.status = 'error';
+          this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text) }));
+          return error;
+        }
+        if (rt.proc) delivered = this.write(rt, rt.proc, text);
+      }
+      if (rt.status !== 'waiting') rt.status = 'running';
+      // Without a process the prompt is written and recorded (after the 'resumed' notice) once it exists.
+      if (!rt.proc) rt.outbox.push(text);
+      else if (!delivered) this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text) }));
+      this.safe('touch', () => this.touch(rt));
+    } finally {
+      this.publish(rt);
     }
-    this.append(rt, { kind: 'user', ...capped(text) });
-    if (rt.status !== 'waiting') rt.status = 'running';
-    if (rt.proc) rt.proc.send(text);
-    else rt.outbox.push(text);
-    this.touch(rt);
-    this.publish(rt);
     return null;
+  }
+
+  /** Writes a prompt to the CLI; on success counts the turn and records the user item. */
+  private write(rt: Runtime, proc: ProviderSession, text: string): boolean {
+    if (!proc.send(text)) return false;
+    rt.turns++;
+    rt.conversation = true;
+    this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text) }));
+    return true;
+  }
+
+  /** Runs a database write whose failure must not break the state machine (it is logged). */
+  private safe(what: string, fn: () => void) {
+    try { fn(); } catch (error) { this.log(`${what} failed: ${message(error)}`); }
   }
 
   /** Answers a pending approval. An unknown or already answered id is ignored (null). */
@@ -279,103 +319,176 @@ export class SessionManager {
     const p = rt.pending.find(x => x.id === approvalId);
     if (!p) return null;
     if (answer.decision === 'answer' && p.kind !== 'question') return 'invalid-input';
-    const ok = rt.proc ? rt.proc.respond(p.id, answer) : false;
+    // A question is answered or denied; a bare allow would send no answers.
+    if ((answer.decision === 'allow' || answer.decision === 'allowSession') && p.kind === 'question') return 'invalid-input';
+    // Without session suggestions the adapter answers allowSession as a plain allow: record what was sent.
+    const effective: ApprovalAnswer = answer.decision === 'allowSession' && !p.canAllowSession ? { ...answer, decision: 'allow' } : answer;
+    const ok = rt.proc ? rt.proc.respond(p.id, effective) : false;
     rt.pending = rt.pending.filter(x => x !== p);
-    // false: the CLI no longer waits for it (answered elsewhere or dropped); it cannot be answered any more.
-    this.append(rt, { kind: 'approval', approvalId: p.id, tool: p.tool, summary: p.summary, decision: ok ? answer.decision : 'cancelled' });
     if (rt.pending.length === 0 && rt.status === 'waiting') rt.status = 'running';
-    this.publish(rt);
+    try {
+      // false: the CLI no longer waits for it (answered elsewhere or dropped); it cannot be answered any more.
+      this.safe('approval item', () => this.append(rt, {
+        kind: 'approval', approvalId: p.id, tool: p.tool, summary: p.summary, decision: ok ? effective.decision : 'cancelled',
+      }));
+    } finally {
+      this.publish(rt);
+    }
     return null;
   }
 
   /**
    * Forwarded only while a turn runs; otherwise a no-op (an interrupt mark would leak into the next turn).
    * During a deferred start (no process yet) the start is cancelled and the queued messages are dropped.
+   * A rejected interrupt is only logged; `interruptConfirmed` reports it.
    */
   interrupt(sessionId: string): CtlError | null {
-    const rt = this.sessions.get(sessionId);
-    if (!rt) return 'unknown-session';
-    if (rt.status === 'ended' || this.closed) return 'ended';
-    if (rt.status !== 'running' && rt.status !== 'waiting') return null;
-    if (rt.proc) {
-      rt.proc.interrupt().catch(error => this.log(`interrupt failed: ${message(error)}`));
-    } else if (rt.live) {
-      this.detach(rt);
-      rt.status = 'idle';
-      this.publish(rt);
-    }
+    const r = this.startInterrupt(sessionId);
+    if ('error' in r) return r.error;
+    void r.wait.then(f => { if (f) this.log(`interrupt failed: ${f.detail ?? ''}`); });
     return null;
   }
 
-  set(sessionId: string, req: SetRequest): CtlError | null {
+  /** Like `interrupt`, resolving once the CLI answered: null = done (or nothing to do), else the failure. */
+  async interruptConfirmed(sessionId: string): Promise<CtlFailure | null> {
+    const r = this.startInterrupt(sessionId);
+    return 'error' in r ? { error: r.error } : r.wait;
+  }
+
+  private startInterrupt(sessionId: string): { error: CtlError } | { wait: Promise<CtlFailure | null> } {
     const rt = this.sessions.get(sessionId);
-    if (!rt) return 'unknown-session';
-    if (rt.status === 'ended' || this.closed) return 'ended';
+    if (!rt) return { error: 'unknown-session' };
+    if (rt.status === 'ended' || this.closed) return { error: 'ended' };
+    if (rt.status !== 'running' && rt.status !== 'waiting') return { wait: Promise.resolve(null) };
+    if (rt.proc) {
+      const gen = rt.gen;
+      // The CLI drops its queued prompts on an interrupt: the next `result` ends the run.
+      rt.turns = 0;
+      let p: Promise<void>;
+      try { p = rt.proc.interrupt(); } catch (error) { p = Promise.reject(error); }
+      return {
+        wait: p.then(() => null, (error: unknown) => {
+          // The process is gone (or replaced): its turn ended with it, nothing is left to interrupt.
+          if (rt.gen !== gen || this.closed || rt.status === 'ended') return null;
+          return { detail: message(error) };
+        }),
+      };
+    }
+    if (rt.live) {
+      try {
+        this.detach(rt);
+        rt.status = 'idle';
+      } finally {
+        this.publish(rt);
+      }
+    }
+    return { wait: Promise.resolve(null) };
+  }
+
+  /**
+   * Persists the change first (a database error throws and changes nothing), then applies it: an effort change
+   * closes the process (the next send resumes with the new --effort); model/mode go to the live process.
+   * A change the CLI rejects reverts to the last confirmed value; only `setConfirmed` reports it.
+   */
+  set(sessionId: string, req: SetRequest): CtlError | null {
+    const r = this.applySet(sessionId, req);
+    if ('error' in r) return r.error;
+    void r.wait.then(f => { if (f) this.log(`set failed: ${f.detail ?? ''}`); });
+    return null;
+  }
+
+  /** Like `set`, resolving once the CLI answered the live changes: null = applied, else the failure. */
+  async setConfirmed(sessionId: string, req: SetRequest): Promise<CtlFailure | null> {
+    const r = this.applySet(sessionId, req);
+    return 'error' in r ? { error: r.error } : r.wait;
+  }
+
+  private applySet(sessionId: string, req: SetRequest): { error: CtlError } | { wait: Promise<CtlFailure | null> } {
+    const rt = this.sessions.get(sessionId);
+    if (!rt) return { error: 'unknown-session' };
+    if (rt.status === 'ended' || this.closed) return { error: 'ended' };
     const effortChange = req.effort !== undefined && req.effort !== rt.rec.effort;
     if (effortChange) {
-      if (!rt.efforts.includes(req.effort!)) return 'invalid-input';
-      if (rt.status === 'running' || rt.status === 'waiting') return 'busy';
+      if (!rt.efforts.includes(req.effort!)) return { error: 'invalid-input' };
+      if (rt.status === 'running' || rt.status === 'waiting') return { error: 'busy' };
     }
     const patch: SessionPatch = {};
-    if (effortChange) {
-      // No effort control request exists: close now, the next send resumes with the new --effort.
-      if (rt.live) {
+    if (effortChange) patch.effort = req.effort;
+    if (req.model !== undefined && req.model !== rt.rec.model) patch.model = req.model;
+    if (req.permissionMode !== undefined && req.permissionMode !== rt.rec.permissionMode) patch.permissionMode = req.permissionMode;
+    if (Object.keys(patch).length === 0) {
+      this.publish(rt);
+      return { wait: Promise.resolve(null) };
+    }
+    patch.updatedAt = this.now();
+    this.opts.repo.update(rt.rec.id, patch); // throws: nothing changed
+    const waits: Promise<CtlFailure | null>[] = [];
+    try {
+      Object.assign(rt.rec, patch);
+      if (patch.model !== undefined) rt.resolvedModel = null; // unknown until the next init
+      if (effortChange && rt.live) {
+        // No effort control request exists: close now, the next send resumes with the new --effort.
         this.detach(rt);
         if (rt.status === 'starting') rt.status = 'idle';
       }
-      patch.effort = req.effort;
+      const live = rt.live && rt.proc ? rt.proc : null;
+      if (live && patch.model !== undefined) waits.push(this.confirm(rt, 'model', patch.model, () => live.setModel(patch.model!)));
+      if (live && patch.permissionMode !== undefined) {
+        waits.push(this.confirm(rt, 'permissionMode', patch.permissionMode, () => live.setPermissionMode(patch.permissionMode!)));
+      }
+    } finally {
+      this.publish(rt);
     }
-    const live = rt.live && rt.proc ? rt.proc : null;
-    const gen = rt.gen;
-    if (req.model !== undefined && req.model !== rt.rec.model) {
-      const prev = rt.rec.model;
-      const wanted = req.model;
-      patch.model = wanted;
-      rt.resolvedModel = null; // unknown until the next init
-      live?.setModel(wanted).catch(error => this.revert(rt, gen, 'model', wanted, prev, error));
-    }
-    if (req.permissionMode !== undefined && req.permissionMode !== rt.rec.permissionMode) {
-      const prev = rt.rec.permissionMode;
-      const wanted = req.permissionMode;
-      patch.permissionMode = wanted;
-      live?.setPermissionMode(wanted).catch(error => this.revert(rt, gen, 'permissionMode', wanted, prev, error));
-    }
-    if (Object.keys(patch).length > 0) {
-      patch.updatedAt = this.now();
-      this.opts.repo.update(rt.rec.id, patch);
-      Object.assign(rt.rec, patch);
-    }
-    this.publish(rt);
-    return null;
+    return { wait: Promise.all(waits).then(rs => rs.find(r => r !== null) ?? null) };
   }
 
-  /** A live model/mode change the CLI rejected: the record goes back to what the process still uses. */
-  private revert<K extends 'model' | 'permissionMode'>(
-    rt: Runtime, gen: number, key: K, wanted: SessionRecord[K], prev: SessionRecord[K], error: unknown,
-  ) {
-    this.log(`set ${key} failed: ${message(error)}`);
-    // A newer process or a newer value supersedes this change; nothing to undo.
-    if (this.closed || rt.gen !== gen || rt.status === 'ended' || rt.rec[key] !== wanted) return;
-    try {
-      this.opts.repo.update(rt.rec.id, { [key]: prev });
-      rt.rec[key] = prev;
-      this.publish(rt);
-    } catch (e) {
-      this.log(`revert ${key} failed: ${message(e)}`);
-    }
+  /** Sends one live change; a rejection reverts the record to the last confirmed value and is returned. */
+  private confirm<K extends Confirmable>(
+    rt: Runtime, key: K, wanted: SessionRecord[K], call: () => Promise<void>,
+  ): Promise<CtlFailure | null> {
+    const gen = rt.gen;
+    rt.inFlight[key]++;
+    const settle = () => { if (rt.gen === gen && rt.inFlight[key] > 0) rt.inFlight[key]--; };
+    let p: Promise<void>;
+    try { p = call(); } catch (error) { p = Promise.reject(error); }
+    return p.then(
+      () => {
+        settle();
+        if (rt.gen === gen) (rt.confirmed as Record<K, SessionRecord[K]>)[key] = wanted;
+        return null;
+      },
+      (error: unknown) => {
+        settle();
+        this.log(`set ${key} failed: ${message(error)}`);
+        // A newer process or a newer value supersedes this change; nothing to undo.
+        if (this.closed || rt.gen !== gen || rt.status === 'ended' || rt.rec[key] !== wanted) return null;
+        const prev = rt.confirmed[key] as SessionRecord[K];
+        try {
+          this.opts.repo.update(rt.rec.id, { [key]: prev });
+          rt.rec[key] = prev;
+        } catch (e) {
+          this.log(`revert ${key} failed: ${message(e)}`);
+        }
+        this.publish(rt);
+        return { detail: message(error) };
+      },
+    );
   }
 
   end(sessionId: string): CtlError | null {
     const rt = this.sessions.get(sessionId);
     if (!rt) return 'unknown-session';
     if (rt.status === 'ended' || this.closed) return 'ended';
-    if (rt.live) this.detach(rt);
-    rt.status = 'ended';
     const now = this.now();
+    this.opts.repo.update(rt.rec.id, { endedAt: now, updatedAt: now }); // throws: nothing changed
+    rt.status = 'ended';
     rt.rec.endedAt = now;
     rt.rec.updatedAt = now;
-    this.opts.repo.update(rt.rec.id, { endedAt: now, updatedAt: now });
-    this.publish(rt);
+    try {
+      if (rt.live) this.detach(rt);
+    } finally {
+      this.publish(rt);
+    }
     return null;
   }
 
@@ -421,6 +534,8 @@ export class SessionManager {
   private runtime(rec: SessionRecord, status: CtlStatus): Runtime {
     return {
       rec, status, live: false, proc: null, resolvedModel: null, gen: 0, initSeen: false, outbox: [], closing: null, pending: [],
+      turns: 0, conversation: null, confirmed: { model: rec.model, permissionMode: rec.permissionMode },
+      inFlight: { model: 0, permissionMode: 0 },
       models: [], efforts: [...KNOWN_EFFORTS[rec.provider]], costUsd: null, lastSeq: -1,
       titled: rec.title !== defaultTitle(rec.cwd), deltaText: '', deltaTimer: null,
     };
@@ -491,9 +606,11 @@ export class SessionManager {
     const proc = rt.proc;
     rt.proc = null;
     rt.live = false;
-    rt.outbox = [];
+    rt.turns = 0;
+    rt.inFlight = { model: 0, permissionMode: 0 };
     // Close first: a failing database write below must never leak the child process.
     if (proc) this.trackClose(rt, proc);
+    this.dropOutbox(rt);
     try { this.cancelPending(rt); } catch (error) { this.log(`cancel approvals failed: ${message(error)}`); }
     if (rt.deltaText !== '' || rt.deltaTimer !== null) this.resetDelta(rt, 'always');
   }
@@ -502,6 +619,8 @@ export class SessionManager {
   private adopt(rt: Runtime, gen: number, proc: ProviderSession): boolean {
     if (rt.gen === gen && !this.closed) {
       rt.proc = proc;
+      rt.confirmed = { model: rt.rec.model, permissionMode: rt.rec.permissionMode };
+      rt.inFlight = { model: 0, permissionMode: 0 };
       return true;
     }
     this.trackClose(rt, proc);
@@ -524,7 +643,35 @@ export class SessionManager {
     this.closings.add(tracked);
   }
 
-  /** Starts the adapter with `resume: true` (after the previous process exited). */
+  /** Prompts that never reached a process are still recorded, so the user sees what was not delivered. */
+  private dropOutbox(rt: Runtime) {
+    const dropped = rt.outbox;
+    rt.outbox = [];
+    for (const text of dropped) this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text) }));
+  }
+
+  /** Whether the CLI has a conversation to `--resume` (it saves one only after a user message). */
+  private conversationStarted(rt: Runtime): boolean {
+    if (rt.conversation !== null) return rt.conversation;
+    if (rt.rec.nativeId !== rt.rec.id) return (rt.conversation = true);
+    try {
+      let before: number | null = null;
+      for (;;) {
+        const { items, hasMore } = this.opts.repo.page(rt.rec.id, before, CHAT_PAGE);
+        if (items.some(i => i.kind === 'user')) return (rt.conversation = true);
+        if (!hasMore || items.length === 0) return (rt.conversation = false);
+        before = Math.min(...items.map(i => i.seq));
+      }
+    } catch (error) {
+      this.log(`history lookup failed: ${message(error)}`);
+      return true; // a resume of a missing session fails visibly; a fresh start would lose the conversation
+    }
+  }
+
+  /**
+   * Starts the adapter after the previous process exited: `--resume` once the CLI has a conversation,
+   * otherwise a fresh `--session-id` start with the same id.
+   */
   private resume(rt: Runtime): CtlError | null {
     if (this.closed) return 'spawn-failed';
     if (!isDirectory(rt.rec.cwd)) return 'invalid-cwd';
@@ -535,14 +682,16 @@ export class SessionManager {
     rt.status = 'starting';
     rt.initSeen = false;
     rt.outbox = [];
+    rt.turns = 0;
     const gen = ++rt.gen;
     const begin = (): CtlError | null => {
       if (rt.gen !== gen || this.closed) return null;
       const r = rt.rec;
+      const resume = this.conversationStarted(rt);
       let proc: ProviderSession;
       try {
         proc = adapter.start(
-          { cwd: r.cwd, model: r.model, effort: r.effort, permissionMode: r.permissionMode, sessionId: r.nativeId, resume: true },
+          { cwd: r.cwd, model: r.model, effort: r.effort, permissionMode: r.permissionMode, sessionId: r.nativeId, resume },
           e => this.onEvent(rt, gen, e),
         );
       } catch (error) {
@@ -551,10 +700,16 @@ export class SessionManager {
       }
       // Exited inside start(): the exit handler already recorded it.
       if (!this.adopt(rt, gen, proc)) return 'spawn-failed';
-      this.append(rt, { kind: 'notice', code: 'resumed' });
+      if (resume) this.safe('resumed notice', () => this.append(rt, { kind: 'notice', code: 'resumed' }));
       const queued = rt.outbox;
       rt.outbox = [];
-      for (const text of queued) proc.send(text);
+      for (const [k, text] of queued.entries()) {
+        if (rt.gen === gen && rt.proc === proc && this.write(rt, proc, text)) continue;
+        // The new process is already gone: the rest is recorded, not delivered.
+        rt.outbox = queued.slice(k);
+        this.dropOutbox(rt);
+        break;
+      }
       return null;
     };
     if (!rt.closing) return begin();
@@ -571,11 +726,12 @@ export class SessionManager {
     rt.gen++;
     rt.proc = null;
     rt.live = false;
-    rt.outbox = [];
+    rt.turns = 0;
     rt.status = 'error';
-    this.cancelPending(rt);
+    this.safe('drop outbox', () => this.dropOutbox(rt));
+    this.safe('cancel approvals', () => this.cancelPending(rt));
     this.resetDelta(rt, 'ifAny');
-    this.append(rt, { kind: 'notice', code: 'spawnFailed', detail: noticeDetail(null, detail) });
+    this.safe('notice', () => this.append(rt, { kind: 'notice', code: 'spawnFailed', detail: noticeDetail(null, detail) }));
   }
 
   private onEvent(rt: Runtime, gen: number, e: AdapterEvent) {
@@ -593,14 +749,18 @@ export class SessionManager {
         rt.initSeen = true;
         if (e.model !== null) rt.resolvedModel = e.model;
         if (e.models.length > 0) rt.models = e.models.map(m => ({ ...m }));
-        if (e.nativeId !== rt.rec.nativeId) {
-          // --resume copied a session that was running elsewhere: follow the new id.
-          rt.rec.nativeId = e.nativeId;
-          this.opts.repo.update(rt.rec.id, { nativeId: e.nativeId });
-          this.append(rt, { kind: 'notice', code: 'forked' });
-        }
         if (rt.status === 'starting') rt.status = 'idle';
-        this.publish(rt);
+        try {
+          if (e.nativeId !== rt.rec.nativeId) {
+            // --resume copied a session that was running elsewhere: follow the new id.
+            rt.rec.nativeId = e.nativeId;
+            rt.conversation = true;
+            this.opts.repo.update(rt.rec.id, { nativeId: e.nativeId });
+            this.append(rt, { kind: 'notice', code: 'forked' });
+          }
+        } finally {
+          this.publish(rt);
+        }
         return;
       }
       case 'delta': {
@@ -640,14 +800,19 @@ export class SessionManager {
         return;
       }
       case 'turn.end': {
-        // The adapter dropped its pending approvals on `result`; they can no longer be answered.
-        this.cancelPending(rt);
-        this.resetDelta(rt, 'ifAny');
-        this.append(rt, { kind: 'turn', ok: e.ok, interrupted: e.interrupted, durationMs: e.durationMs, costUsd: e.costUsd });
+        // One `result` per prompt: queued prompts keep the session running.
+        rt.turns = Math.max(0, rt.turns - 1);
+        rt.status = rt.turns > 0 ? 'running' : 'idle';
         if (e.costUsd !== null) rt.costUsd = e.costUsd;
-        rt.status = 'idle';
-        this.touch(rt);
-        this.publish(rt);
+        try {
+          // The adapter dropped its pending approvals on `result`; they can no longer be answered.
+          this.safe('cancel approvals', () => this.cancelPending(rt));
+          this.resetDelta(rt, 'ifAny');
+          this.append(rt, { kind: 'turn', ok: e.ok, interrupted: e.interrupted, durationMs: e.durationMs, costUsd: e.costUsd });
+          this.touch(rt);
+        } finally {
+          this.publish(rt);
+        }
         return;
       }
       case 'exit': {
@@ -656,16 +821,33 @@ export class SessionManager {
         rt.gen++;
         rt.proc = null;
         rt.live = false;
-        rt.outbox = [];
-        this.cancelPending(rt);
-        this.resetDelta(rt, 'ifAny');
-        this.append(rt, {
-          kind: 'notice', code: spawnFailed ? 'spawnFailed' : 'exited',
-          detail: noticeDetail(e.code, e.stderrTail),
-        });
+        rt.turns = 0;
+        rt.inFlight = { model: 0, permissionMode: 0 };
         rt.status = inTurn || e.code !== 0 ? 'error' : 'idle';
-        this.touch(rt);
-        this.publish(rt);
+        try {
+          this.safe('drop outbox', () => this.dropOutbox(rt));
+          this.safe('cancel approvals', () => this.cancelPending(rt));
+          this.resetDelta(rt, 'ifAny');
+          this.safe('notice', () => this.append(rt, {
+            kind: 'notice', code: spawnFailed ? 'spawnFailed' : 'exited',
+            detail: noticeDetail(e.code, e.stderrTail),
+          }));
+          this.touch(rt);
+        } finally {
+          this.publish(rt);
+        }
+        return;
+      }
+      case 'mode': {
+        rt.confirmed.permissionMode = e.permissionMode;
+        // A change of ours is in flight: its answer decides (a failure reverts to this reported mode).
+        if (rt.inFlight.permissionMode > 0 || e.permissionMode === rt.rec.permissionMode) return;
+        rt.rec.permissionMode = e.permissionMode;
+        try {
+          this.opts.repo.update(rt.rec.id, { permissionMode: e.permissionMode });
+        } finally {
+          this.publish(rt);
+        }
         return;
       }
     }
@@ -675,6 +857,7 @@ export class SessionManager {
   private activity(rt: Runtime) {
     if (rt.status !== 'idle') return;
     rt.status = 'running';
+    rt.turns = Math.max(rt.turns, 1);
     this.publish(rt);
   }
 

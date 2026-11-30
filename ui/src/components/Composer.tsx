@@ -25,6 +25,9 @@ function withCurrent(options: { value: string; label: string }[], current: strin
   return current && !options.some(option => option.value === current) ? [...options, { value: current, label: current }] : options;
 }
 
+/** Core limit for one message (clientMsg.ts MAX_SEND). */
+export const maxSend = 200_000;
+
 export function Composer({ session, onSettings }: { session: ControlledSession; onSettings: () => void }) {
   const t = useT();
   const [text, setText] = useState('');
@@ -34,23 +37,25 @@ export function Composer({ session, onSettings }: { session: ControlledSession; 
   const { id, status } = session;
   const ended = status === 'ended';
   const busy = status === 'running' || status === 'waiting';
+  const tooLong = text.trim().length > maxSend;
   const model = currentModel(session);
   const efforts = session.effort === null ? session.efforts : [...new Set([...session.efforts, session.effort])];
 
   async function command(message: CtlRequest) {
     const failure = await runCommand(() => request(message), t);
     setError(failure);
-    return failure === null;
+    return failure;
   }
 
   async function submit() {
     const body = text.trim();
-    if (!body || sending || ended) return;
+    if (!body || sending || ended || body.length > maxSend) return;
     setSending(true);
     setText('');
     try {
-      const sent = await command({ type: 'ctlSend', sessionId: id, text: body });
-      if (!sent) setText(current => current || body);
+      const failure = await command({ type: 'ctlSend', sessionId: id, text: body });
+      // Restore only on an explicit refusal; after a timeout the message may have gone through (no double send).
+      if (failure && !failure.rejected) setText(current => current || body);
     } finally {
       setSending(false);
     }
@@ -75,6 +80,7 @@ export function Composer({ session, onSettings }: { session: ControlledSession; 
           {error.settings && <button type="button" className="linkbtn" onClick={onSettings}>{t('ctl.openSettings')}</button>}
         </div>
       )}
+      {tooLong && <div className="cerr" role="alert">{t('composer.tooLong', { max: maxSend })}</div>}
       <textarea aria-label={t('composer.message')} placeholder={t('composer.placeholder')} rows={2} value={text} disabled={ended}
         onChange={event => setText(event.currentTarget.value)} onKeyDown={onKeyDown} />
       <div className="cbar">
@@ -95,7 +101,7 @@ export function Composer({ session, onSettings }: { session: ControlledSession; 
         <span className="cspace" />
         {busy && <button type="button" className="btn" onClick={() => void command({ type: 'ctlInterrupt', sessionId: id })}>{t('composer.stop')}</button>}
         {status === 'error' && <button type="button" className="btn" onClick={() => void command({ type: 'ctlRestart', sessionId: id })}>{t('composer.restart')}</button>}
-        <button type="button" className="btn primary" disabled={ended || sending || !text.trim()} onClick={() => void submit()}>{t('composer.send')}</button>
+        <button type="button" className="btn primary" disabled={ended || sending || !text.trim() || tooLong} onClick={() => void submit()}>{t('composer.send')}</button>
         {!ended && (
           <details className="cmenu">
             <summary aria-label={t('composer.menu')}>⋯</summary>

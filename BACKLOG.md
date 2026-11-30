@@ -35,8 +35,7 @@
 ## Deferred from phase 2
 
 - Claude adapter: a `control_cancel_request` from the CLI (not seen in the probe) is only logged; a pending approval it cancels stays pending until the turn/process ends. `AdapterEvent` has no cancel event yet.
-- Session manager: after `turn.end` with a message still queued in the CLI, the status is `idle` until the CLI's next output flips it to `running` (an effort change in that gap would close the process).
-- Claude adapter: `close()`/kill terminates only the `claude` process; its own children rely on the core Job Object.
+- Claude adapter: `close()`/kill terminates only the `claude` process; its own children rely on the core Job Object. A grandchild (e.g. a Bash tool process) therefore survives End/Restart of its session until the app quits (review A14; fix = one Job Object per session or a process-tree kill).
 - `core/scripts/redact-fixture.ts` misses paths split across streaming deltas (`text_delta`/`input_json_delta`). New raw logs need a manual reassembled-delta scan before commit.
 
 ## Deferred from the phase 1 review

@@ -8,10 +8,12 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import { createLineReader } from '../ndjson'
 import type { AdapterEvent, ApprovalAnswer, ApprovalAsk, PermissionMode, ProviderAdapter, ProviderSession, StartOptions } from '../types'
-import { encodeControlRequest, encodeControlResponse, encodeUserMessage, isUnknown, parseClaudeOut, type ClaudeKnown } from './protocol'
+import { encodeControlRequest, encodeControlResponse, encodeUserMessage, parseClaudeLine, type ClaudeKnown, type ClaudeLine } from './protocol'
 
 export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export const CLOSE_KILL_MS = 3000
+/** After a delivered kill, force `exit` if the process still has not reported one. */
+export const KILL_FALLBACK_MS = 2000
 export const CONTROL_TIMEOUT_MS = 10_000
 /** `initialize` waits on CLI startup (SessionStart hooks run first), so it gets a longer budget. */
 export const INITIALIZE_TIMEOUT_MS = 30_000
@@ -28,6 +30,15 @@ export const PERMISSION_MODE_WIRE: Record<PermissionMode, string> = {
   bypass: 'bypassPermissions',
 }
 
+/** Wire mode reported by the CLI (`system/status.permissionMode`) -> our mode. Unknown values map to nothing. */
+const WIRE_PERMISSION_MODE: Record<string, PermissionMode> = {
+  default: 'ask',
+  manual: 'ask',
+  acceptEdits: 'acceptEdits',
+  plan: 'plan',
+  bypassPermissions: 'bypass',
+}
+
 /** Env keys removed from the child env: the first two make `claude` refuse to start inside a Claude Code session. */
 const DROPPED_ENV = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'ELECTRON_RUN_AS_NODE']
 
@@ -40,6 +51,8 @@ export interface ClaudeAdapterOptions {
   killDelayMs?: number
   /** Control request timeout. Default CONTROL_TIMEOUT_MS. */
   controlTimeoutMs?: number
+  /** After the kill in `close()`, force `exit` after this long if none came. Default KILL_FALLBACK_MS. */
+  killFallbackMs?: number
 }
 
 export function buildClaudeArgs(opts: StartOptions): string[] {
@@ -144,13 +157,14 @@ export function createClaudeAdapter(
   const log = adapterOpts.log ?? ((m: string) => console.warn(`[claude] ${m}`))
   const killDelayMs = adapterOpts.killDelayMs ?? CLOSE_KILL_MS
   const controlTimeoutMs = adapterOpts.controlTimeoutMs ?? CONTROL_TIMEOUT_MS
+  const killFallbackMs = adapterOpts.killFallbackMs ?? KILL_FALLBACK_MS
 
   return {
     provider: 'claude',
     efforts: CLAUDE_EFFORTS,
     start(opts, onEvent) {
       validate(opts)
-      return startSession(cmd, opts, onEvent, log, killDelayMs, controlTimeoutMs)
+      return startSession(cmd, opts, onEvent, log, killDelayMs, controlTimeoutMs, killFallbackMs)
     },
   }
 }
@@ -162,18 +176,24 @@ function startSession(
   log: (msg: string) => void,
   killDelayMs: number,
   controlTimeoutMs: number,
+  killFallbackMs: number,
 ): ProviderSession {
   let exited = false
   let exitEmitted = false
   let closing: Promise<void> | null = null
   let killTimer: NodeJS.Timeout | null = null
+  let fallbackTimer: NodeJS.Timeout | null = null
   let graceTimer: NodeJS.Timeout | null = null
   let exitCode: number | null = null
   let controlCounter = 0
-  let interruptRequested = false
+  // Interrupt requests not yet settled by a `result`. A failed request only undoes its own count, and only if
+  // no result arrived meanwhile (resultEpoch), so one failure cannot erase another request's mark.
+  let interruptCount = 0
+  let resultEpoch = 0
   let killRequested = false
   let nonJsonLogs = 0
   const unknownSeen = new Set<string>()
+  const unknownModes = new Set<string>()
   const controls = new Map<string, PendingControl>()
   const approvals = new Map<string, PendingApproval>()
   const exitWaiters: (() => void)[] = []
@@ -249,7 +269,8 @@ function startSession(
     exited = true
     if (killTimer) clearTimeout(killTimer)
     if (graceTimer) clearTimeout(graceTimer)
-    killTimer = graceTimer = null
+    if (fallbackTimer) clearTimeout(fallbackTimer)
+    killTimer = graceTimer = fallbackTimer = null
     // Flush what already arrived (a final unterminated line, a split UTF-8 tail), then cut the pipes so a
     // grandchild that inherited them can neither keep the event loop alive nor reach us after `exit`.
     endReader()
@@ -358,9 +379,9 @@ function startSession(
 
   function handleLine(line: string): void {
     if (exitEmitted) return
-    let msg
+    let r: ClaudeLine
     try {
-      msg = parseClaudeOut(line)
+      r = parseClaudeLine(line)
     } catch {
       if (nonJsonLogs < MAX_NON_JSON_LOGS) {
         nonJsonLogs++
@@ -368,11 +389,8 @@ function startSession(
       }
       return
     }
-    if (isUnknown(msg)) {
-      handleUnknown(msg.raw)
-      return
-    }
-    handleKnown(msg)
+    if (r.known) handleKnown(r.msg)
+    else handleUnknown(r.raw)
   }
 
   function handleUnknown(raw: unknown): void {
@@ -390,12 +408,26 @@ function startSession(
     switch (msg.type) {
       case 'system':
         if (msg.subtype === 'init') {
-          const id = msg.session_id
+          let id = msg.session_id
           const model = msg.model
+          if (id !== curId && !UUID.test(id)) {
+            // A forked id is later passed to `--resume`; never adopt one that is not a UUID.
+            log('ignored forked session id: not a UUID')
+            id = curId
+          }
           if (!initEmitted || id !== curId || model !== curModel) {
             curId = id
             curModel = model
             emitInit()
+          }
+        } else if (msg.subtype === 'status') {
+          const wire = (msg as { permissionMode?: unknown }).permissionMode
+          if (typeof wire !== 'string') return
+          const mode = Object.prototype.hasOwnProperty.call(WIRE_PERMISSION_MODE, wire) ? WIRE_PERMISSION_MODE[wire] : undefined
+          if (mode) emit({ type: 'mode', permissionMode: mode })
+          else if (!unknownModes.has(wire) && unknownModes.size < MAX_NON_JSON_LOGS) {
+            unknownModes.add(wire)
+            log(`ignored unknown permission mode (${wire.length} chars)`)
           }
         }
         return
@@ -427,8 +459,9 @@ function startSession(
         const terminal = (msg as { terminal_reason?: unknown }).terminal_reason
         // Any `aborted_*` terminal reason is a user abort (probe: `aborted_streaming`); an error result after an
         // interrupt request counts too. The mark lives until this result, so a follow-up send cannot erase it.
-        const interrupted = (typeof terminal === 'string' && terminal.startsWith('aborted')) || (interruptRequested && msg.is_error)
-        interruptRequested = false
+        const interrupted = (typeof terminal === 'string' && terminal.startsWith('aborted')) || (interruptCount > 0 && msg.is_error)
+        interruptCount = 0
+        resultEpoch++
         // Approvals still pending when the turn ends can no longer be answered. They are dropped without an
         // event; the session manager cancels its open approval items on turn.end.
         approvals.clear()
@@ -524,8 +557,8 @@ function startSession(
 
   return {
     send(text) {
-      if (exited) return
-      write(encodeUserMessage(text))
+      if (exited) return false
+      return write(encodeUserMessage(text))
     },
     respond(approvalId, answer) {
       if (exited) return false
@@ -537,11 +570,12 @@ function startSession(
       return write(encodeControlResponse(approvalId, body))
     },
     async interrupt() {
-      interruptRequested = true
+      const epoch = resultEpoch
+      interruptCount++
       try {
         await control({ subtype: 'interrupt' })
       } catch (err) {
-        interruptRequested = false
+        if (epoch === resultEpoch && interruptCount > 0) interruptCount--
         throw err
       }
     },
@@ -571,7 +605,15 @@ function startSession(
             killRequested = true
             try {
               // SIGKILL: a child that ignores SIGTERM must not hang close() (Windows: TerminateProcess either way)
-              c.kill('SIGKILL')
+              const delivered = c.kill('SIGKILL')
+              if (!delivered) log('kill failed: signal not delivered')
+              // No exit may follow (signal not delivered, or a stuck process): do not let close() hang. The wait
+              // lets an exit that is already on its way (process died just before the kill) keep its real code.
+              fallbackTimer = setTimeout(() => {
+                fallbackTimer = null
+                if (delivered) log('no exit after kill; forcing exit')
+                finish(exitCode, delivered ? undefined : 'kill failed')
+              }, killFallbackMs)
             } catch (err) {
               const code = (err as NodeJS.ErrnoException).code
               log(`kill failed: ${code ?? (err instanceof Error ? err.message : String(err))}`)

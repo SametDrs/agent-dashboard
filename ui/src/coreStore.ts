@@ -24,6 +24,8 @@ export interface DashState {
   /** Filled only for sessions the UI subscribed to (chatSubscribe). */
   chat: Record<string, ChatState>;
   connected: boolean;
+  /** Counts snapshots: a new one drops all chat subscriptions, so views resubscribe when it changes. */
+  snapshotEpoch: number;
   event: DashEvent | null;
 }
 
@@ -40,6 +42,7 @@ export const initialDashState: DashState = {
   controlled: [],
   chat: {},
   connected: false,
+  snapshotEpoch: 0,
   event: null,
 };
 
@@ -56,7 +59,7 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
     case 'snapshot': {
       const { sessions, agents, limits, daily, settings, controlled } = message;
       // chat is dropped: the new port has no chat subscriptions, the views subscribe again.
-      return { ...initialDashState, sessions, agents, limits, daily, settings, controlled, connected: true };
+      return { ...initialDashState, sessions, agents, limits, daily, settings, controlled, connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
     }
     case 'session':
       return { ...state, sessions: upsert(state.sessions, message.session) };

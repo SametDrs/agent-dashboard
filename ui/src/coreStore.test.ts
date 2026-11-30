@@ -303,3 +303,16 @@ test('request resolves on ctlReply, rejects on timeout and on disconnect', async
     vi.useRealTimers();
   }
 });
+
+test('every snapshot bumps snapshotEpoch and drops chat subscriptions', () => {
+  const t = fakeTransport();
+  const store = createCoreStore(t.transport);
+  store.subscribe(() => {});
+  t.receive(snapshot);
+  const first = store.getSnapshot().snapshotEpoch;
+  store.send({ type: 'chatSubscribe', sessionId: 'c1' });
+  expect(store.getSnapshot().chat.c1).toBeDefined();
+  t.receive(snapshot);
+  expect(store.getSnapshot().snapshotEpoch).toBe(first + 1);
+  expect(store.getSnapshot().chat).toEqual({});
+});

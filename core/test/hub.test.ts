@@ -616,10 +616,10 @@ test('invalid ctl messages are ignored and the client keeps working', async () =
   const client = await connect();
   await client.next('snapshot');
   for (const msg of [
-    { type: 'ctlCreate' }, { type: 'ctlCreate', requestId: 1, provider: 'codex', cwd: home, model: null, effort: null, permissionMode: 'ask' },
+    // without a safe-integer requestId nobody waits for an answer
+    { type: 'ctlCreate' },
     { type: 'ctlCreate', requestId: 1.5, provider: 'claude', cwd: home, model: null, effort: null, permissionMode: 'ask' },
-    { type: 'ctlCreate', requestId: 1, provider: 'claude', cwd: home, model: '--evil', effort: null, permissionMode: 'ask' },
-    { type: 'ctlCreate', requestId: 1, provider: 'claude', cwd: home, model: null, effort: null, permissionMode: 'yolo' },
+    { type: 'ctlCreate', requestId: 2 ** 60, provider: 'codex', cwd: home, model: null, effort: null, permissionMode: 'ask' },
     { type: 'ctlSend', sessionId: id, text: 5 }, { type: 'ctlSend', sessionId: id, text: '' }, { type: 'ctlSend', text: 'x' },
     { type: 'ctlApprove', sessionId: id, approvalId: 'a', answer: { decision: 'maybe' } },
     { type: 'ctlApprove', sessionId: id, approvalId: 'a', answer: { decision: 'answer', answers: { q: 1 } } },
@@ -665,4 +665,60 @@ test('stop() closes live sessions before the db', async () => {
   try {
     expect(createSessionRepo(reopened).open().map(r => r.id)).toEqual([id]);
   } finally { reopened.close(); }
+});
+
+// ---- review fixes, batch A ----
+
+test('A6: an invalid ctl message with a safe-integer requestId gets invalid-input', async () => {
+  const id = await seedSession(1);
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  const bad: object[] = [
+    { type: 'ctlCreate', requestId: 1, provider: 'codex', cwd: home, model: null, effort: null, permissionMode: 'ask' },
+    { type: 'ctlCreate', requestId: 2, provider: 'claude', cwd: home, model: '--evil', effort: null, permissionMode: 'ask' },
+    { type: 'ctlSend', sessionId: id, text: 'x'.repeat(200_001), requestId: 3 },
+    { type: 'ctlApprove', sessionId: id, approvalId: 'a', answer: { decision: 'deny', message: 'y'.repeat(4001) }, requestId: 4 },
+    { type: 'ctlSet', sessionId: id, permissionMode: 'root', requestId: 5 },
+  ];
+  for (const msg of bad) client.push(msg);
+  for (const requestId of [1, 2, 3, 4, 5]) {
+    expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId, ok: false, error: 'invalid-input' });
+  }
+  // chat messages answer with chat pages, never with a ctlReply
+  client.push({ type: 'chatOlder', sessionId: id, beforeSeq: 'x', requestId: 6 });
+  await delay(30);
+  expect(client.inbox.filter(m => m.type === 'ctlReply')).toEqual([]);
+});
+
+test('A6: a manager call that throws replies ok:false with the error detail and the hub keeps serving', async () => {
+  const id = await seedSession(1);
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  const end = vi.spyOn(SessionManager.prototype, 'end').mockImplementationOnce(() => { throw new Error('disk I/O error'); });
+  client.send({ type: 'ctlEnd', sessionId: id, requestId: 7 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 7, ok: false, detail: 'disk I/O error' });
+  end.mockRestore();
+  client.send({ type: 'ctlEnd', sessionId: id, requestId: 8 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 8, ok: true, sessionId: id });
+});
+
+test('A9/A10: ctlSet and ctlInterrupt reply after the CLI answered', async () => {
+  const id = await seedSession(1);
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  const set = vi.spyOn(SessionManager.prototype, 'setConfirmed').mockResolvedValueOnce({ detail: 'set_model timed out' });
+  client.send({ type: 'ctlSet', sessionId: id, model: 'opus', requestId: 1 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: false, detail: 'set_model timed out' });
+  expect(set).toHaveBeenCalledWith(id, { model: 'opus', effort: undefined, permissionMode: undefined });
+  const interrupt = vi.spyOn(SessionManager.prototype, 'interruptConfirmed').mockResolvedValueOnce({ detail: 'interrupt timed out' });
+  client.send({ type: 'ctlInterrupt', sessionId: id, requestId: 2 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: false, detail: 'interrupt timed out' });
+  expect(interrupt).toHaveBeenCalledWith(id);
+  client.send({ type: 'ctlInterrupt', sessionId: id, requestId: 3 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 3, ok: true, sessionId: id });
+  client.send({ type: 'ctlSet', sessionId: 'nope', model: 'opus', requestId: 4 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: false, error: 'unknown-session' });
 });

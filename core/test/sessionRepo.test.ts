@@ -97,3 +97,32 @@ test('non-ASCII text round-trips', () => {
   expect(repo.page('u', null, 10).items[0]).toMatchObject({ kind: 'user', text });
   expect(repo.open()[0]).toMatchObject({ cwd: 'C:/Çalışma klasörü/ğüşiöç', title: 'Başlık 🚀' });
 });
+
+test('page skips a corrupt row instead of throwing', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  repo.insert(rec('a'));
+  repo.appendItem('a', user(0));
+  db.raw().prepare('INSERT INTO chat_items (session_id, seq, ts, json) VALUES (?, ?, ?, ?)').run('a', 1, 1, '{not json');
+  repo.appendItem('a', user(2));
+  expect(repo.page('a', null, 10).items.map(i => i.seq)).toEqual([0, 2]);
+});
+
+test('remove rolls back both deletes when one fails', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  repo.insert(rec('a'));
+  repo.appendItem('a', user(0));
+  db.raw().exec('CREATE TRIGGER no_del BEFORE DELETE ON controlled_sessions BEGIN SELECT RAISE(ABORT, \'no\'); END');
+  expect(() => repo.remove('a')).toThrow();
+  expect(repo.page('a', null, 10).items).toHaveLength(1);
+  expect(repo.open()).toHaveLength(1);
+});
+
+test('update ignores inherited property names', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  repo.insert(rec('a'));
+  expect(() => repo.update('a', { toString: 'x', title: 'T' } as never)).not.toThrow();
+  expect(repo.open()[0].title).toBe('T');
+});

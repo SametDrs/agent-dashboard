@@ -1,7 +1,8 @@
+import { ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createClaudeAdapter, CLOSE_KILL_MS } from '../src/providers/claude/adapter'
 import type { AdapterEvent, ProviderSession, StartOptions } from '../src/providers/types'
 
@@ -51,7 +52,7 @@ function run(
   fixture: string,
   opts: Partial<StartOptions> = {},
   fakeArgs: string[] = [],
-  adapterOpts: { killDelayMs?: number; controlTimeoutMs?: number } = {},
+  adapterOpts: { killDelayMs?: number; controlTimeoutMs?: number; killFallbackMs?: number } = {},
 ): Run {
   const dir = tmp()
   const reportPath = join(dir, 'report.ndjson')
@@ -577,5 +578,135 @@ describe('claude adapter: option validation', () => {
     const r = run('set-model.ndjson')
     await r.next('init')
     for (const model of [' --x', 'a\0b', '-x']) await expect(r.session.setModel(model)).rejects.toThrow()
+  })
+})
+
+// ---- review fixes, batch A ----
+
+describe('claude adapter: review fixes A', () => {
+  it('CLI-initiated permission mode changes are emitted as mode events (allowSession -> acceptEdits)', { timeout: T }, async () => {
+    const r = run('allow-session.ndjson')
+    await r.next('init')
+    r.session.send(userText('allow-session.ndjson'))
+    const { ask } = await r.next('approval.request')
+    r.session.respond(ask.id, { decision: 'allowSession' })
+    expect(await r.next('mode')).toEqual({ type: 'mode', permissionMode: 'acceptEdits' })
+    await r.next('turn.end')
+  })
+
+  it('leaving plan mode after ExitPlanMode maps the wire default to ask', { timeout: T }, async () => {
+    const r = run('plan-exit.ndjson', { permissionMode: 'plan' })
+    await r.next('init')
+    r.session.send(userText('plan-exit.ndjson'))
+    const first = await r.next('approval.request')
+    r.session.respond(first.ask.id, { decision: 'allow' })
+    expect(await r.next('mode')).toEqual({ type: 'mode', permissionMode: 'ask' })
+    const second = await r.next('approval.request', (e) => e.ask.id !== first.ask.id)
+    r.session.respond(second.ask.id, { decision: 'allow' })
+    await r.next('turn.end')
+  })
+
+  it('unknown wire permission modes are not emitted', { timeout: T }, async () => {
+    const status = (mode: string) => ({ dir: 'out', msg: { type: 'system', subtype: 'status', status: null, permissionMode: mode, session_id: SYN_SID } })
+    const f = synthetic([INIT_REQ, INIT_RESP, USER, status('someFutureMode'), status('bypassPermissions'), status('manual'), result(false, 'completed')])
+    const r = run(f)
+    await r.next('init')
+    r.session.send('x')
+    await r.next('turn.end')
+    expect(r.events.filter((e) => e.type === 'mode')).toEqual([
+      { type: 'mode', permissionMode: 'bypass' },
+      { type: 'mode', permissionMode: 'ask' },
+    ])
+  })
+
+  it('send reports false once the child exited', { timeout: T }, async () => {
+    // (on Windows the grandchild does not reliably keep the pipes open, so the gap before `exit` is not asserted)
+    const r = run('new-session.ndjson', {}, ['--exit-after', '1', '--grandchild'])
+    await vi.waitFor(() => expect(r.session.send('late')).toBe(false), { timeout: 5000, interval: 5 })
+    expect((await r.exited).code).toBe(3)
+    expect(r.session.send('later')).toBe(false)
+  })
+
+  it('send returns true while the process is alive', { timeout: T }, async () => {
+    const r = run('new-session.ndjson')
+    await r.next('init')
+    expect(r.session.send(userText('new-session.ndjson'))).toBe(true)
+    await r.next('turn.end')
+  })
+
+  it('close() does not hang when kill() reports failure without an exit', { timeout: T }, async () => {
+    const pids: number[] = []
+    const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockImplementation(function (this: ChildProcess) {
+      if (this.pid !== undefined) pids.push(this.pid)
+      return false
+    })
+    try {
+      const r = run('new-session.ndjson', {}, ['--ignore-eof'], { killDelayMs: 50 })
+      await r.next('init')
+      await r.session.close()
+      expect((await r.exited).code).toBeNull()
+    } finally {
+      kill.mockRestore()
+      for (const pid of pids) try { process.kill(pid) } catch { /* gone */ }
+    }
+  })
+
+  it('close() falls back to finishing when a delivered kill never produces an exit', { timeout: T }, async () => {
+    const pids: number[] = []
+    const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockImplementation(function (this: ChildProcess) {
+      if (this.pid !== undefined) pids.push(this.pid)
+      return true
+    })
+    try {
+      const r = run('new-session.ndjson', {}, ['--ignore-eof'], { killDelayMs: 50, killFallbackMs: 200 })
+      await r.next('init')
+      const t0 = Date.now()
+      await r.session.close()
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(200)
+      expect((await r.exited).code).toBeNull()
+    } finally {
+      kill.mockRestore()
+      for (const pid of pids) try { process.kill(pid) } catch { /* gone */ }
+    }
+  })
+
+  it('a known control request carrying a kind field is still handled', { timeout: T }, async () => {
+    const req = canUse('req-1', undefined) as { dir: string; msg: Record<string, unknown> }
+    const f = synthetic([INIT_REQ, INIT_RESP, USER, { ...req, msg: { ...req.msg, kind: 'unknown' } }, answered('req-1'), result(false, 'completed')])
+    const r = run(f)
+    await r.next('init')
+    r.session.send('x')
+    const { ask } = await r.next('approval.request')
+    expect(ask.id).toBe('req-1')
+    expect(r.session.respond(ask.id, { decision: 'allow' })).toBe(true)
+    await r.next('turn.end')
+  })
+
+  it('a failed second interrupt keeps the mark of the first one', { timeout: T }, async () => {
+    const intReq = { dir: 'in', msg: { type: 'control_request', request_id: 'int-1', request: { subtype: 'interrupt' } } }
+    const intResp = { dir: 'out', msg: { type: 'control_response', response: { subtype: 'success', request_id: 'int-1', response: {} } } }
+    const user2 = { dir: 'in', msg: { type: 'user', message: { role: 'user', content: 'y' } } }
+    const f = synthetic([INIT_REQ, INIT_RESP, USER, intReq, intResp, user2, result(true, 'other_error')])
+    const r = run(f, {}, [], { controlTimeoutMs: 300 })
+    await r.next('init')
+    r.session.send('x')
+    await r.session.interrupt()
+    // the fixture answers one interrupt only: the second one times out
+    await expect(r.session.interrupt()).rejects.toThrow()
+    r.session.send('y')
+    expect(await r.next('turn.end')).toMatchObject({ ok: false, interrupted: true })
+  })
+
+  it('a forked session id that is not a UUID is not adopted', { timeout: T }, async () => {
+    const init = { dir: 'out', msg: { type: 'system', subtype: 'init', session_id: 'not-a-uuid', model: 'claude-x', permissionMode: 'default', cwd: 'C:/w', tools: [] } }
+    const f = synthetic([INIT_REQ, INIT_RESP, USER, init, result(false, 'completed')])
+    const r = run(f, {}, ['--keep-session-id'])
+    await r.next('init')
+    r.session.send('x')
+    await r.next('turn.end')
+    const inits = r.events.filter((e) => e.type === 'init') as Extract<AdapterEvent, { type: 'init' }>[]
+    expect(inits.map((e) => e.nativeId)).toEqual([SID, SID])
+    expect(inits[1].model).toBe('claude-x')
+    expect(r.logs.some((l) => l.includes('not a UUID'))).toBe(true)
   })
 })

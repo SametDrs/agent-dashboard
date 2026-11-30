@@ -69,11 +69,18 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
       ins.run(r.id, r.provider, r.nativeId, r.cwd, r.model, r.effort, r.permissionMode, r.parentId, r.title, r.createdAt, r.updatedAt, r.endedAt);
     },
     remove: id => {
-      delItems.run(id);
-      delSession.run(id);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        delItems.run(id);
+        delSession.run(id);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
     update: (id, patch) => {
-      const keys = (Object.keys(patch) as (keyof SessionPatch)[]).filter(k => k in COLUMNS && patch[k] !== undefined);
+      const keys = (Object.keys(patch) as (keyof SessionPatch)[]).filter(k => Object.hasOwn(COLUMNS, k) && patch[k] !== undefined);
       if (keys.length === 0) return;
       // Column names come from the fixed COLUMNS map, never from input.
       const sql = `UPDATE controlled_sessions SET ${keys.map(k => `${COLUMNS[k]} = ?`).join(', ')} WHERE id = ?`;
@@ -85,7 +92,14 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
     page: (sessionId, beforeSeq, limit) => {
       const rows = (beforeSeq === null ? pageAll.all(sessionId, limit + 1) : pageBefore.all(sessionId, beforeSeq, limit + 1)) as unknown as { json: string }[];
       const hasMore = rows.length > limit;
-      const items = rows.slice(0, limit).reverse().map(r => JSON.parse(r.json) as ChatItem);
+      const items: ChatItem[] = [];
+      for (const r of rows.slice(0, limit).reverse()) {
+        // A corrupt row is skipped: one bad item must not make the whole history unreadable.
+        try {
+          const item: unknown = JSON.parse(r.json);
+          if (item && typeof item === 'object') items.push(item as ChatItem);
+        } catch { /* skip */ }
+      }
       return { items, hasMore };
     },
   };

@@ -12,11 +12,19 @@ export function isMainTopFrame(event: Pick<IpcMainInvokeEvent, 'senderFrame'>, w
   return !!frame && frame.parent === null && frame.processId === main.processId && frame.routingId === main.routingId;
 }
 
+let picking = false;
+
 /** Handler for ipcMain.handle('pick-folder'): the first chosen directory, or null when cancelled or refused. */
 export async function handlePickFolder(
   event: Pick<IpcMainInvokeEvent, 'senderFrame'>, win: BrowserWindow | undefined, showOpenDialog: OpenDialog,
 ): Promise<string | null> {
   if (!win || !isMainTopFrame(event, win)) return null;
-  const result = await showOpenDialog(win, { properties: ['openDirectory'] });
-  return result.canceled ? null : result.filePaths[0] ?? null;
+  if (picking) return null; // one dialog at a time
+  picking = true;
+  try {
+    const result = await showOpenDialog(win, { properties: ['openDirectory'] });
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  } finally {
+    picking = false;
+  }
 }

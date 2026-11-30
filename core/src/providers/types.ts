@@ -39,6 +39,12 @@ export type AdapterEvent =
   | { type: 'tool.result'; toolUseId: string; ok: boolean; text: string }
   | { type: 'approval.request'; ask: ApprovalAsk }
   | { type: 'turn.end'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null }
+  /**
+   * The CLI changed its permission mode on its own (an `allowSession` answer whose suggestion is
+   * `setMode`, or leaving plan mode after an approved ExitPlanMode). Emitted for every reported mode;
+   * consumers compare with what they hold.
+   */
+  | { type: 'mode'; permissionMode: PermissionMode }
   /** Emitted exactly once. After it every control promise is rejected and every pending approval is gone. */
   | { type: 'exit'; code: number | null; stderrTail: string }
 
@@ -50,14 +56,17 @@ export type AdapterEvent =
  * session manager changes effort by closing the session and lazily resuming it with a new `--effort`.
  */
 export interface ProviderSession {
-  /** Sends a user message. A no-op after the process exited (the `exit` event already reported it). */
-  send(text: string): void
+  /**
+   * Sends a user message. false = not written: the process exited (its `exit` event may still be pending,
+   * e.g. while a grandchild holds the pipes) or stdin is closed.
+   */
+  send(text: string): boolean
   /** false = unknown id, already answered, invalid answer, or the process is gone. Writes at most one response per id. */
   respond(approvalId: string, answer: ApprovalAnswer): boolean
   interrupt(): Promise<void>
   setModel(model: string): Promise<void>
   setPermissionMode(mode: PermissionMode): Promise<void>
-  /** Ends stdin, kills after 3 s; resolves after `exit`. Idempotent. */
+  /** Ends stdin, kills after 3 s; resolves after `exit` (forced if the kill fails or never yields an exit). Idempotent. */
   close(): Promise<void>
 }
 

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { ChatItem, ControlledSession } from '../../shared/types';
 import { openAppDb, type AppDb } from '../src/db';
 import type { AdapterEvent, ApprovalAnswer, PermissionMode, ProviderAdapter, ProviderSession, StartOptions } from '../src/providers/types';
-import { SessionManager, TEXT_CAP, type CreateRequest } from '../src/sessions/manager';
+import { approvalSummary, SessionManager, TEXT_CAP, type CreateRequest } from '../src/sessions/manager';
 import { createSessionRepo, type SessionRepo } from '../src/sessions/repo';
 
 class FakeSession implements ProviderSession {
@@ -16,6 +16,8 @@ class FakeSession implements ProviderSession {
   modes: PermissionMode[] = [];
   closed = 0;
   exited = false;
+  /** The child exited but its exit event is not delivered yet: writes fail. */
+  dead = false;
   private open = new Set<string>();
   constructor(private readonly onEvent: (e: AdapterEvent) => void) {}
   emit(e: AdapterEvent) {
@@ -31,7 +33,11 @@ class FakeSession implements ProviderSession {
     const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'tool';
     this.emit({ type: 'approval.request', ask: { id, tool, toolUseId: null, kind, input, canAllowSession } });
   }
-  send(text: string) { this.sent.push(text); }
+  send(text: string) {
+    if (this.dead || this.exited) return false;
+    this.sent.push(text);
+    return true;
+  }
   respond(id: string, answer: ApprovalAnswer) {
     if (this.exited || !this.open.has(id)) return false;
     this.open.delete(id);
@@ -176,6 +182,9 @@ test('send appends a user item and goes running', async () => {
   expect(strip(items(id)).at(-1)).toEqual({ kind: 'user', text: 'again' });
   expect(lastState(id).status).toBe('running');
   expect(m.send('nope', 'x')).toBe('unknown-session');
+  f.last().emit({ type: 'turn.end', ok: true, interrupted: false, durationMs: 5, costUsd: 0.1 });
+  // 'again' is still queued in the CLI
+  expect(lastState(id)).toMatchObject({ status: 'running', costUsd: 0.1 });
   f.last().emit({ type: 'turn.end', ok: true, interrupted: false, durationMs: 5, costUsd: 0.25 });
   expect(lastState(id)).toMatchObject({ status: 'idle', costUsd: 0.25 });
   expect(m.send(id, 'second')).toBeNull();
@@ -419,7 +428,8 @@ test('a resume while the closing process is still alive waits for its exit', asy
   expect(lastState(id)).toMatchObject({ status: 'running', live: true });
   release();
   await vi.waitFor(() => expect(f.starts).toHaveLength(2));
-  expect(f.starts[1].opts).toMatchObject({ resume: true, effort: 'high' });
+  // no message reached the first process: no transcript exists yet, so it starts fresh (--session-id)
+  expect(f.starts[1].opts).toMatchObject({ resume: false, sessionId: id, effort: 'high' });
   expect(f.last().sent).toEqual(['hello']);
 });
 
@@ -491,7 +501,7 @@ test('effort change while idle closes the process and resumes lazily with the ne
   expect(items(id).filter(i => i.kind === 'notice' && i.code === 'exited')).toEqual([]);
   m.send(id, 'go');
   await vi.waitFor(() => expect(f.starts).toHaveLength(2));
-  expect(f.starts[1].opts).toMatchObject({ resume: true, effort: 'max' });
+  expect(f.starts[1].opts).toMatchObject({ resume: false, sessionId: id, effort: 'max' });
 });
 
 test('model and permission mode go to the live process, or only to the record when not live', async () => {
@@ -559,6 +569,9 @@ test('send while waiting keeps waiting; activity after turn.end means the CLI ru
   expect(m.send(id, 'two')).toBeNull();
   expect(f.last().sent).toEqual(['one', 'two']);
   expect(lastState(id)).toMatchObject({ status: 'waiting', pending: [expect.objectContaining({ id: 'req-1' })] });
+  f.last().emit({ type: 'turn.end', ok: true, interrupted: false, durationMs: 1, costUsd: null });
+  // 'two' is still queued: the session stays running
+  expect(lastState(id).status).toBe('running');
   f.last().emit({ type: 'turn.end', ok: true, interrupted: false, durationMs: 1, costUsd: null });
   expect(lastState(id).status).toBe('idle');
   f.last().emit({ type: 'tool.call', toolUseId: 't1', name: 'Bash', input: { command: 'pwd' } });
@@ -752,4 +765,273 @@ test('resume checks the cwd and records resumed only after a successful start', 
   expect(m.restart(id)).toBe('invalid-cwd');
   expect(items(id)).toHaveLength(n);
   expect(lastState(id)).toMatchObject({ status: 'error', live: false });
+});
+
+// ---- review fixes, batch A ----
+
+const turnEnd = (s: FakeSession, interrupted = false) =>
+  s.emit({ type: 'turn.end', ok: !interrupted, interrupted, durationMs: 1, costUsd: null });
+
+test('A1: before any user message a restart starts fresh with --session-id and no resumed notice', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  expect(m.restart(id)).toBeNull();
+  await vi.waitFor(() => expect(f.starts).toHaveLength(2));
+  expect(f.starts[1].opts).toMatchObject({ resume: false, sessionId: id });
+  expect(items(id).filter(i => i.kind === 'notice' && i.code === 'resumed')).toEqual([]);
+  f.last().init(id);
+  m.send(id, 'hello');
+  turnEnd(f.last());
+  f.last().emit({ type: 'exit', code: 0, stderrTail: '' });
+  expect(m.send(id, 'again')).toBeNull();
+  expect(f.starts[2].opts).toMatchObject({ resume: true, sessionId: id });
+});
+
+test('A1: a loaded session starts fresh until its history has a user message', async () => {
+  const f = fakeAdapter();
+  const first = makeManager(f.adapter);
+  const a = await created(first);
+  const b = await created(first);
+  f.starts[1].session.init(b);
+  first.send(b, 'hi');
+  await first.closeAll();
+  const f2 = fakeAdapter();
+  const m = makeManager(f2.adapter);
+  m.load();
+  expect(m.send(a, 'one')).toBeNull();
+  expect(m.send(b, 'two')).toBeNull();
+  expect(f2.starts.map(s => [s.opts.sessionId, s.opts.resume])).toEqual([[a, false], [b, true]]);
+});
+
+test('A2: a CLI-initiated mode change updates the record, the database and the published state', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m, { permissionMode: 'plan' });
+  f.last().init(id);
+  m.send(id, 'plan it');
+  f.last().emit({ type: 'mode', permissionMode: 'ask' });
+  expect(lastState(id).permissionMode).toBe('ask');
+  expect(repo.open()[0].permissionMode).toBe('ask');
+  // switching back to plan is a real change again
+  expect(m.set(id, { permissionMode: 'plan' })).toBeNull();
+  expect(f.last().modes).toEqual(['plan']);
+  // the same mode reported again changes nothing
+  const count = published.length;
+  f.last().emit({ type: 'mode', permissionMode: 'plan' });
+  expect(published).toHaveLength(count);
+});
+
+test('A2: a mode event during a live mode change does not override it; a failure reverts to the CLI mode', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  let fail!: (error: Error) => void;
+  f.last().setPermissionMode = () => new Promise<void>((_resolve, reject) => { fail = reject; });
+  const done = m.setConfirmed(id, { permissionMode: 'acceptEdits' });
+  f.last().emit({ type: 'mode', permissionMode: 'plan' });
+  expect(lastState(id).permissionMode).toBe('acceptEdits');
+  fail(new Error('rejected'));
+  expect(await done).toEqual({ detail: 'rejected' });
+  expect(lastState(id).permissionMode).toBe('plan');
+  expect(repo.open()[0].permissionMode).toBe('plan');
+});
+
+test('A3: a send to a process that exited unreported restarts it and delivers the prompt', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s0 = f.last();
+  s0.init(id);
+  m.send(id, 'one');
+  turnEnd(s0);
+  s0.dead = true;
+  expect(m.send(id, 'two')).toBeNull();
+  expect(s0.closed).toBe(1);
+  expect(lastState(id)).toMatchObject({ status: 'running', live: true });
+  await vi.waitFor(() => expect(f.starts).toHaveLength(2));
+  expect(f.starts[1].opts).toMatchObject({ resume: true, sessionId: id });
+  expect(f.last().sent).toEqual(['two']);
+  expect(strip(items(id)).slice(-2)).toEqual([{ kind: 'notice', code: 'resumed' }, { kind: 'user', text: 'two' }]);
+  expect(items(id).filter(i => i.kind === 'user')).toHaveLength(2);
+});
+
+test('A4: a queued prompt keeps the session running: interrupt is forwarded and effort changes are busy', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s = f.last();
+  s.init(id);
+  m.send(id, 'one');
+  m.send(id, 'two');
+  turnEnd(s);
+  expect(lastState(id).status).toBe('running');
+  expect(m.set(id, { effort: 'high' })).toBe('busy');
+  expect(s.closed).toBe(0);
+  expect(m.interrupt(id)).toBeNull();
+  expect(s.interrupts).toBe(1);
+  // the interrupt drops the queue count: the interrupted turn's end makes the session idle
+  turnEnd(s, true);
+  expect(lastState(id).status).toBe('idle');
+});
+
+test('A4: an exit resets the queue count', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'one');
+  m.send(id, 'two');
+  f.last().emit({ type: 'exit', code: 1, stderrTail: '' });
+  expect(m.send(id, 'three')).toBeNull();
+  turnEnd(f.last());
+  expect(lastState(id).status).toBe('idle');
+});
+
+test('A7: a failing database write in the exit handler still leaves error and not live', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  f.last().ask('r', 'Bash', { command: 'ls' });
+  repo.appendItem = () => { throw new Error('disk I/O error'); };
+  f.last().emit({ type: 'exit', code: 1, stderrTail: '' });
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false, pending: [] });
+});
+
+test('A7: a failing database write on turn.end still goes idle', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  repo.appendItem = () => { throw new Error('disk I/O error'); };
+  turnEnd(f.last());
+  expect(lastState(id).status).toBe('idle');
+});
+
+test('A7: a failing database write in approve still answers and leaves waiting', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  f.last().ask('r', 'Bash', { command: 'ls' });
+  repo.appendItem = () => { throw new Error('disk I/O error'); };
+  expect(m.approve(id, 'r', { decision: 'allow' })).toBeNull();
+  expect(f.last().responses).toEqual([{ id: 'r', answer: { decision: 'allow' } }]);
+  expect(lastState(id)).toMatchObject({ status: 'running', pending: [] });
+});
+
+test('A7: a deferred resume records resumed before the queued user item and still sends on a failing write', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s0 = f.last();
+  s0.init(id);
+  m.send(id, 'one');
+  turnEnd(s0);
+  let release!: () => void;
+  s0.close = () => { s0.closed++; return new Promise<void>(r => { release = () => { s0.emit({ type: 'exit', code: 0, stderrTail: '' }); r(); }; }); };
+  m.set(id, { effort: 'high' });
+  expect(m.send(id, 'hello')).toBeNull();
+  release();
+  await vi.waitFor(() => expect(f.starts).toHaveLength(2));
+  expect(f.starts[1].opts).toMatchObject({ resume: true, effort: 'high' });
+  expect(strip(items(id)).slice(-2)).toEqual([{ kind: 'notice', code: 'resumed' }, { kind: 'user', text: 'hello' }]);
+  // the same with a failing database: the prompt still reaches the CLI
+  const s1 = f.last();
+  s1.close = () => { s1.closed++; return new Promise<void>(r => { release = () => { s1.emit({ type: 'exit', code: 0, stderrTail: '' }); r(); }; }); };
+  turnEnd(s1);
+  m.set(id, { effort: 'low' });
+  m.send(id, 'again');
+  repo.appendItem = () => { throw new Error('disk I/O error'); };
+  release();
+  await vi.waitFor(() => expect(f.starts).toHaveLength(3));
+  expect(f.last().sent).toEqual(['again']);
+  expect(lastState(id)).toMatchObject({ status: 'running', live: true });
+});
+
+test('A8: allowSession without session suggestions is answered and recorded as allow; allow on a question is invalid', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  f.last().ask('w', 'Write', { file_path: 'a.txt', content: 'x' }, false);
+  expect(m.approve(id, 'w', { decision: 'allowSession' })).toBeNull();
+  expect(f.last().responses).toEqual([{ id: 'w', answer: { decision: 'allow' } }]);
+  expect(strip(items(id)).at(-1)).toMatchObject({ kind: 'approval', approvalId: 'w', decision: 'allow' });
+  f.last().ask('s', 'Write', { file_path: 'b.txt', content: 'x' }, true);
+  expect(m.approve(id, 's', { decision: 'allowSession' })).toBeNull();
+  expect(strip(items(id)).at(-1)).toMatchObject({ kind: 'approval', approvalId: 's', decision: 'allowSession' });
+  f.last().ask('q', 'AskUserQuestion', { questions: [] });
+  expect(m.approve(id, 'q', { decision: 'allow' })).toBe('invalid-input');
+  expect(m.approve(id, 'q', { decision: 'allowSession' })).toBe('invalid-input');
+  expect(lastState(id).pending.map(p => p.id)).toEqual(['q']);
+  expect(m.approve(id, 'q', { decision: 'deny' })).toBeNull();
+  expect(lastState(id).pending).toEqual([]);
+});
+
+test('A9: set persists before touching the process; a failed write changes nothing live', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  repo.update = () => { throw new Error('disk I/O error'); };
+  expect(() => m.set(id, { model: 'opus', permissionMode: 'plan' })).toThrow('disk I/O error');
+  expect(() => m.set(id, { effort: 'high' })).toThrow('disk I/O error');
+  expect(f.last().models).toEqual([]);
+  expect(f.last().modes).toEqual([]);
+  expect(f.last().closed).toBe(0);
+  expect(m.list()[0]).toMatchObject({ model: null, permissionMode: 'ask', effort: null, live: true });
+});
+
+test('A9: a rejected live change reverts to the last confirmed value and is reported', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  const calls: { resolve: () => void; reject: (e: Error) => void }[] = [];
+  f.last().setModel = () => new Promise<void>((resolve, reject) => { calls.push({ resolve, reject }); });
+  const p1 = m.setConfirmed(id, { model: 'haiku' });
+  const p2 = m.setConfirmed(id, { model: 'opus' });
+  const p3 = m.setConfirmed(id, { model: 'sonnet' });
+  calls[0].resolve();
+  expect(await p1).toBeNull();
+  calls[1].reject(new Error('bad opus'));
+  expect(await p2).toBeNull(); // superseded by sonnet: nothing to undo
+  calls[2].reject(new Error('bad sonnet'));
+  expect(await p3).toEqual({ detail: 'bad sonnet' });
+  expect(lastState(id).model).toBe('haiku');
+  expect(repo.open()[0].model).toBe('haiku');
+  expect(await m.setConfirmed('nope', { model: 'x' })).toEqual({ error: 'unknown-session' });
+});
+
+test('A10: interruptConfirmed reports a rejected interrupt', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  f.last().interrupt = async () => { throw new Error('claude control request interrupt timed out'); };
+  expect(await m.interruptConfirmed(id)).toEqual({ detail: 'claude control request interrupt timed out' });
+  f.last().interrupt = async () => {};
+  expect(await m.interruptConfirmed(id)).toBeNull();
+  expect(await m.interruptConfirmed('nope')).toEqual({ error: 'unknown-session' });
+  // a rejection after the process is gone is not an error: the turn died with it
+  let fail!: (e: Error) => void;
+  f.last().interrupt = () => new Promise<void>((_r, reject) => { fail = reject; });
+  const pending = m.interruptConfirmed(id);
+  f.last().emit({ type: 'exit', code: 1, stderrTail: '' });
+  fail(new Error('claude process exited'));
+  expect(await pending).toBeNull();
+});
+
+test('A13: PowerShell approvals are summarized by their command', () => {
+  expect(approvalSummary('PowerShell', { command: 'Get-ChildItem -Force' })).toBe('Get-ChildItem -Force');
+  expect(approvalSummary('PowerShell', {})).toBe('PowerShell');
 });

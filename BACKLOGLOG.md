@@ -2,6 +2,15 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 2 branch review fixes
+
+- Reviews: reviewer-critical (6 findings) + Neon high (20 findings), blind and in parallel over `7673aef..7fd2608`. Writers: coder-critical (batch A, core state machine), coder (batch B, UI/repo/ndjson/fixtures). Reviewer: manager DONE WHEN.
+- Batch A: first send before any user message uses `--session-id` instead of `--resume`; CLI-initiated `system/status.permissionMode` changes sync to record/repo (`mode` adapter event); `ProviderSession.send` returns boolean and a dropped write lazily resumes; `turns` counter keeps queued prompts `running`; `close()` kill fallback timer; invalid ctl payloads and manager throws get a `ctlReply`; state before DB writes (`safe()`/finally); effective approval decision recorded; `set`/`interrupt` replies wait for the CLI and revert to the last confirmed value; tagged `parseClaudeLine`; interrupt count + epoch; forked non-UUID ids ignored; PowerShell approval summary.
+- Batch B: fixture redactor joins split `input_json_delta`/`text_delta` runs before redacting (`core/scripts/redactStream.ts`); four fixtures re-redacted (a real session UUID and temp-dir suffix had leaked through split deltas); `snapshotEpoch` re-subscribes ChatView; Composer restores text only on `ok:false`; client-side input limits; ndjson 32M-char line cap; repo `remove()` transactional, corrupt rows skipped, `Object.hasOwn`; pick-folder in-flight guard; question form fixes; NewSession unmount guard; sidebar active state; tool "running" only while live.
+- Deferred: grandchild processes survive End/Restart until app quit (BACKLOG).
+- Residual (not probed against the real CLI): one `result` per queued prompt; interrupt drops queued prompts.
+- Tests: full `npx vitest run` 451 passed, 2 skipped; `tsc --noEmit` clean; `npm run e2e` 13 passed.
+
 ## 2026-11-30 — Phase 2 Task 8: E2E control flow with a fake Claude
 
 - Commit: not committed yet (manager commits). Writer: coder. Reviewer: manager DONE WHEN.

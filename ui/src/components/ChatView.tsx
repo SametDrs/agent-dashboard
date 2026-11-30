@@ -10,7 +10,7 @@ const pinnedSlack = 40;
 
 export function ChatView({ sessionId, onSettings }: { sessionId: string; onSettings: () => void }) {
   const t = useT();
-  const { controlled, chat, connected } = useCore();
+  const { controlled, chat, connected, snapshotEpoch } = useCore();
   const session = controlled.find(item => item.id === sessionId);
   const state = chat[sessionId];
   const items = state?.items ?? [];
@@ -24,7 +24,7 @@ export function ChatView({ sessionId, onSettings }: { sessionId: string; onSetti
     if (!connected) return;
     send({ type: 'chatSubscribe', sessionId });
     return () => send({ type: 'chatUnsubscribe', sessionId });
-  }, [sessionId, connected]);
+  }, [sessionId, connected, snapshotEpoch]);
 
   // Stay at the bottom unless the user scrolled up; an older page keeps the view where it was.
   useLayoutEffect(() => {
@@ -66,7 +66,7 @@ export function ChatView({ sessionId, onSettings }: { sessionId: string; onSetti
             onClick={() => send({ type: 'chatOlder', sessionId, beforeSeq: items[0].seq })}>{t('chat.loadOlder')}</button>
         )}
         {!items.length && !delta && <div className="empty">{t('chat.empty')}</div>}
-        <ChatItems items={items} />
+        <ChatItems items={items} live={session.status === 'running' || session.status === 'waiting'} />
         {delta && <div className="msg assistant delta">{delta}</div>}
       </div>
       {/* Pinned above the composer, outside the scroll area, so a pending approval cannot scroll away. */}

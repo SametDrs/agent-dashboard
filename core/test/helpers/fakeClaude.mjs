@@ -14,8 +14,8 @@
 //   --exit-after <n>   after n fixture `out` lines: write `boom` to stderr and exit with code 3
 //   --garbage          write a non-JSON line before every `out` line
 //   --ignore-eof       never exit on stdin EOF (tests close() kill path)
-//   --grandchild       on exit, leave a grandchild holding stdout/stderr that writes a garbage line and
-//                      a `result` line ~1.3 s later, then exits at ~1.6 s
+//   --grandchild       on exit (also after --exit-after), leave a grandchild holding stdout/stderr that writes
+//                      a garbage line and a `result` line ~1.3 s later, then exits at ~1.6 s
 //   --keep-session-id  replay the fixture's own session_id values; by default every top-level session_id
 //                      in an `out` message is rewritten to the --session-id / --resume value (no fork)
 //
@@ -116,12 +116,15 @@ async function finish() {
     await new Promise((r) => (wake = r))
     wake = null
   }
-  if (grandchild) {
-    const late = 'late garbage\n' + JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'late' }) + '\n'
-    const code = `setTimeout(() => { try { process.stdout.write(${JSON.stringify(late)}) } catch {} }, 1300); setTimeout(() => process.exit(0), 1600)`
-    spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'inherit', 'inherit'] }).unref()
-  }
+  spawnGrandchild()
   process.exit(exitCode)
+}
+
+function spawnGrandchild() {
+  if (!grandchild) return
+  const late = 'late garbage\n' + JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'late' }) + '\n'
+  const code = `setTimeout(() => { try { process.stdout.write(${JSON.stringify(late)}) } catch {} }, 1300); setTimeout(() => process.exit(0), 1600)`
+  spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'inherit', 'inherit'] }).unref()
 }
 
 async function main() {
@@ -150,6 +153,7 @@ async function main() {
       outCount++
       if (outCount >= exitAfter) {
         await write(process.stderr, 'boom\n')
+        spawnGrandchild()
         process.exit(3)
       }
     } else if (s.dir === 'err') {

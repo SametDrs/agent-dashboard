@@ -71,3 +71,25 @@ test('does not subscribe while disconnected', () => {
   render(<ChatView sessionId="c1" onSettings={() => {}} />);
   expect(send).not.toHaveBeenCalled();
 });
+
+test('resubscribes when a new snapshot arrives while still connected', () => {
+  setChat([{ seq: 1, ...at, kind: 'user', text: 'x' }]);
+  (state.value as { snapshotEpoch: number }).snapshotEpoch = 1;
+  const { rerender } = render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  vi.mocked(send).mockClear();
+  state.value = { ...state.value, snapshotEpoch: 2 };
+  rerender(<ChatView sessionId="c1" onSettings={() => {}} />);
+  expect(send).toHaveBeenCalledWith({ type: 'chatSubscribe', sessionId: 'c1' });
+});
+
+test('a tool call without result shows running only while the session is busy', () => {
+  const call: ChatItem[] = [{ seq: 1, ...at, kind: 'tool', toolUseId: 't1', name: 'Bash', summary: 'ls' }];
+  setChat(call);
+  state.value = { ...state.value, controlled: [controlledSession({ status: 'running' })] };
+  render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  expect(document.querySelector('.tstate')!.textContent).toBe('running');
+  cleanup();
+  state.value = { ...state.value, controlled: [controlledSession({ status: 'idle' })] };
+  render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  expect(document.querySelector('.tstate')!.textContent).toBe('no result');
+});

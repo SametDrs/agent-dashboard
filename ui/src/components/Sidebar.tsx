@@ -90,8 +90,8 @@ export function Sidebar({ active, selected, connected, onPick, onSettings, contr
         </span>
       </div>
       <div className="sec">
-        <div className={`sess all${selected === null ? ' on' : ''}`} data-s="all" role="button" tabIndex={0}
-          aria-current={selected === null ? 'page' : undefined} onClick={pickAll} onKeyDown={event => activateOnKey(event, pickAll)}>
+        <div className={`sess all${selected === null && selectedChat === null ? ' on' : ''}`} data-s="all" role="button" tabIndex={0}
+          aria-current={selected === null && selectedChat === null ? 'page' : undefined} onClick={pickAll} onKeyDown={event => activateOnKey(event, pickAll)}>
           <div className="mascot">∑</div>
           <div><div className="t">{t('sidebar.all')}</div><div className="s" id="allsub">{t('sidebar.summary', { sessions: active.length, agents: activeAgents.length })}</div></div>
           <span className="badge hot" id="allhot">{activeAgents.filter(isLive).length}</span>

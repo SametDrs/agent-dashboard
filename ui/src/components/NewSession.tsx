@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { PermissionMode } from '@shared/types';
 import { request } from '../coreStore';
@@ -10,6 +10,10 @@ import type { Failure } from './ctlError';
 
 const modelAliases = ['opus', 'sonnet', 'haiku'];
 const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+// Core limits (clientMsg.ts): cwd 4096, model 256 without a leading dash or NUL.
+const maxCwd = 4096;
+const maxModel = 256;
+const hasNul = (value: string) => value.includes(String.fromCharCode(0));
 
 interface NewSessionProps {
   connected: boolean;
@@ -28,29 +32,44 @@ export function NewSession({ connected, onClose, onCreated, onSettings }: NewSes
   const [confirmBypass, setConfirmBypass] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [picking, setPicking] = useState(false);
+  const mounted = useRef(true);
   const pickFolder = window.core?.pickFolder;
+  const folder = cwd.trim();
+  const modelName = model.trim();
+  const cwdInvalid = folder.length > maxCwd || hasNul(folder);
+  const modelInvalid = modelName.length > maxModel || modelName.startsWith('-') || hasNul(modelName);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   async function browse() {
+    if (picking) return;
+    setPicking(true);
     try {
-      const folder = await pickFolder?.();
-      if (folder) setCwd(folder);
-    } catch { /* the dialog was refused; the text field still works */ }
+      const chosen = await pickFolder?.();
+      if (chosen && mounted.current) setCwd(chosen);
+    } catch { /* the dialog was refused; the text field still works */ } finally {
+      if (mounted.current) setPicking(false);
+    }
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const folder = cwd.trim();
-    if (!folder || busy) return;
+    if (!folder || busy || cwdInvalid || modelInvalid) return;
     setBusy(true);
     setFailure(null);
     let created: string | undefined;
     const failed = await runCommand(async () => {
       const reply = await request({
-        type: 'ctlCreate', provider: 'claude', cwd: folder, model: model.trim() || null, effort: effort || null, permissionMode,
+        type: 'ctlCreate', provider: 'claude', cwd: folder, model: modelName || null, effort: effort || null, permissionMode,
       });
       created = reply.sessionId;
       return reply;
     }, t);
+    if (!mounted.current) return; // closed while the request was pending: do not touch state or navigate
     setBusy(false);
     if (failed) setFailure(failed);
     else if (created) onCreated(created);
@@ -65,7 +84,7 @@ export function NewSession({ connected, onClose, onCreated, onSettings }: NewSes
           <label htmlFor="new-cwd">{t('new.cwd')}</label>
           <div className="r">
             <input id="new-cwd" className="num wide" type="text" autoFocus value={cwd} onChange={event => setCwd(event.currentTarget.value)} />
-            {pickFolder && <button type="button" className="btn" onClick={() => void browse()}>{t('new.browse')}</button>}
+            {pickFolder && <button type="button" className="btn" disabled={picking} onClick={() => void browse()}>{t('new.browse')}</button>}
           </div>
           <label htmlFor="new-model">{t('new.model')}<small>{t('new.modelHint')}</small></label>
           <input id="new-model" className="num wide" type="text" list="new-models" value={model} onChange={event => setModel(event.currentTarget.value)} />
@@ -80,6 +99,8 @@ export function NewSession({ connected, onClose, onCreated, onSettings }: NewSes
             onChange={event => { if (event.currentTarget.value === 'bypass') setConfirmBypass(true); else setPermissionMode(event.currentTarget.value as PermissionMode); }}>
             {permissionModes.map(mode => <option key={mode.value} value={mode.value}>{t(mode.label)}</option>)}
           </select>
+          {cwdInvalid && <div className="cerr" role="alert">{t('new.cwdInvalid')}</div>}
+          {modelInvalid && <div className="cerr" role="alert">{t('new.modelInvalid')}</div>}
           {failure && (
             <div className="cerr" role="alert">
               {failure.text}
@@ -88,7 +109,7 @@ export function NewSession({ connected, onClose, onCreated, onSettings }: NewSes
           )}
           <div className="opt">
             <button type="button" className="btn" onClick={onClose}>{t('new.cancel')}</button>
-            <button type="submit" className="btn primary" disabled={!connected || busy || !cwd.trim()}>{busy ? t('new.creating') : t('new.create')}</button>
+            <button type="submit" className="btn primary" disabled={!connected || busy || !folder || cwdInvalid || modelInvalid}>{busy ? t('new.creating') : t('new.create')}</button>
           </div>
         </div>
       </form>

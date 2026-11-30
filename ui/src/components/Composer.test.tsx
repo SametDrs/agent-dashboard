@@ -68,3 +68,32 @@ test('Restart on error, End session in the menu, errors are shown', async () => 
   fireEvent.click(screen.getByRole('button', { name: 'End session' }));
   expect(request).toHaveBeenCalledWith({ type: 'ctlEnd', sessionId: 'c1' });
 });
+
+test('after a timeout the text is not restored (it may have been sent)', async () => {
+  vi.mocked(request).mockRejectedValueOnce(new Error('timeout'));
+  render(<Composer session={controlledSession()} onSettings={() => {}} />);
+  const box = screen.getByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.change(box, { target: { value: 'hello' } });
+  fireEvent.keyDown(box, { key: 'Enter' });
+  await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+  expect(box.value).toBe('');
+});
+
+test('a refused send restores the text', async () => {
+  vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: false, error: 'busy' });
+  render(<Composer session={controlledSession()} onSettings={() => {}} />);
+  const box = screen.getByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.change(box, { target: { value: 'hello' } });
+  fireEvent.keyDown(box, { key: 'Enter' });
+  await waitFor(() => expect(box.value).toBe('hello'));
+});
+
+test('a message over the core limit cannot be sent', () => {
+  render(<Composer session={controlledSession()} onSettings={() => {}} />);
+  const box = screen.getByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.change(box, { target: { value: 'x'.repeat(200_001) } });
+  expect(screen.getByRole('alert').textContent).toContain('200000');
+  expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.keyDown(box, { key: 'Enter' });
+  expect(request).not.toHaveBeenCalled();
+});

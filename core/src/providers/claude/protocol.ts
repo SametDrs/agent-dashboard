@@ -94,15 +94,25 @@ export type ClaudeKnown = z.infer<typeof KnownSchema>
 export type ClaudeUnknown = { kind: 'unknown'; raw: unknown }
 export type ClaudeOut = ClaudeKnown | ClaudeUnknown
 
+/** Tagged parse result: a known message keeps every field (even its own `kind`) without being mistaken for unknown. */
+export type ClaudeLine = { known: true; msg: ClaudeKnown } | { known: false; raw: unknown }
+
+/** Every known shape has `type`; the unknown wrapper never does (a known message may carry its own `kind`). */
 export function isUnknown(m: ClaudeOut): m is ClaudeUnknown {
-  return 'kind' in m && m.kind === 'unknown'
+  return !('type' in m)
+}
+
+/** Throws SyntaxError on non-JSON. Anything else that does not match is `{known:false, raw}`. */
+export function parseClaudeLine(line: string): ClaudeLine {
+  const raw: unknown = JSON.parse(line)
+  const r = KnownSchema.safeParse(raw)
+  return r.success ? { known: true, msg: r.data } : { known: false, raw }
 }
 
 /** Throws SyntaxError on non-JSON. Anything else that does not match becomes `{kind:'unknown'}`. */
 export function parseClaudeOut(line: string): ClaudeOut {
-  const raw: unknown = JSON.parse(line)
-  const r = KnownSchema.safeParse(raw)
-  return r.success ? r.data : { kind: 'unknown', raw }
+  const r = parseClaudeLine(line)
+  return r.known ? r.msg : { kind: 'unknown', raw: r.raw }
 }
 
 export function encodeUserMessage(text: string): string {

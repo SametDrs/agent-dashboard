@@ -5,6 +5,8 @@ import {
   encodeControlRequest,
   encodeControlResponse,
   encodeUserMessage,
+  isUnknown,
+  parseClaudeLine,
   parseClaudeOut,
 } from '../src/providers/claude/protocol'
 
@@ -61,6 +63,18 @@ describe('parseClaudeOut on recorded fixtures', () => {
     expect(parseClaudeOut('{"type":"brand_new"}')).toMatchObject({ kind: 'unknown' })
     expect(parseClaudeOut('{"type":"result"}')).toMatchObject({ kind: 'unknown' })
     expect(parseClaudeOut('[1]')).toMatchObject({ kind: 'unknown' })
+  })
+
+  it('a known message with its own kind field stays known (tagged result)', () => {
+    const line = JSON.stringify({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool' }, kind: 'unknown' })
+    const tagged = parseClaudeLine(line)
+    expect(tagged.known).toBe(true)
+    expect(tagged.known && tagged.msg.type).toBe('control_request')
+    expect(isUnknown(parseClaudeOut(line))).toBe(false)
+    const unknown = parseClaudeLine('{"type":"brand_new","kind":"x"}')
+    expect(unknown).toEqual({ known: false, raw: { type: 'brand_new', kind: 'x' } })
+    expect(isUnknown(parseClaudeOut('{"type":"brand_new"}'))).toBe(true)
+    expect(() => parseClaudeLine('not json')).toThrow(SyntaxError)
   })
 
   it('throws SyntaxError on non-JSON', () => {

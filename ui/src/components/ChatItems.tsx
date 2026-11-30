@@ -39,7 +39,7 @@ function turnText(item: Extract<ChatItem, { kind: 'turn' }>, t: T) {
   return parts.join(' · ');
 }
 
-function ChatEntry({ item, result }: { item: ChatItem; result: ToolResult | undefined }) {
+function ChatEntry({ item, result, live }: { item: ChatItem; result: ToolResult | undefined; live: boolean }) {
   const t = useT();
   const truncated = 'truncated' in item && item.truncated ? ` ${t('chat.truncated')}` : '';
   switch (item.kind) {
@@ -53,7 +53,7 @@ function ChatEntry({ item, result }: { item: ChatItem; result: ToolResult | unde
           <summary>
             <span className="tname">{item.name}</span> <span className="tsum">{item.summary}</span>{' '}
             <span className={result && !result.ok ? 'tstate bad' : 'tstate'}>
-              {result ? t(result.ok ? 'chat.toolOk' : 'chat.toolFailed') : t('chat.toolRunning')}
+              {result ? t(result.ok ? 'chat.toolOk' : 'chat.toolFailed') : t(live ? 'chat.toolRunning' : 'chat.toolNoResult')}
             </span>
           </summary>
           {result && <pre>{result.text}{result.truncated ? ` ${t('chat.truncated')}` : ''}</pre>}
@@ -72,7 +72,7 @@ function ChatEntry({ item, result }: { item: ChatItem; result: ToolResult | unde
 }
 
 /** The timeline: tool results nest under their call, everything is plain text. */
-export function ChatItems({ items }: { items: ChatItem[] }) {
+export function ChatItems({ items, live = true }: { items: ChatItem[]; live?: boolean }) {
   const calls = new Set<string>();
   const results = new Map<string, ToolResult>();
   for (const item of items) {
@@ -83,7 +83,7 @@ export function ChatItems({ items }: { items: ChatItem[] }) {
     <>
       {items.map(item => {
         if (item.kind === 'toolResult' && calls.has(item.toolUseId)) return null;
-        return <ChatEntry key={item.seq} item={item} result={item.kind === 'tool' ? results.get(item.toolUseId) : undefined} />;
+        return <ChatEntry key={item.seq} item={item} result={item.kind === 'tool' ? results.get(item.toolUseId) : undefined} live={live} />;
       })}
     </>
   );

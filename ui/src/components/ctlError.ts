@@ -18,7 +18,8 @@ export function requestErrorText(error: unknown, t: T) {
   return error instanceof Error && error.message === 'disconnected' ? t('ctl.error.disconnected') : t('ctl.error.timeout');
 }
 
-export interface Failure { text: string; settings: boolean }
+/** `rejected`: no reply arrived (timeout or disconnect), so the command may still have been applied. */
+export interface Failure { text: string; settings: boolean; rejected?: boolean }
 
 /** Runs a session command and returns what to show when it failed, or null when it succeeded. */
 export async function runCommand(run: () => Promise<CtlReply>, t: T): Promise<Failure | null> {
@@ -26,6 +27,6 @@ export async function runCommand(run: () => Promise<CtlReply>, t: T): Promise<Fa
     const reply = await run();
     return reply.ok ? null : { text: replyErrorText(reply, t), settings: reply.error === 'claude-not-found' };
   } catch (error) {
-    return { text: requestErrorText(error, t), settings: false };
+    return { text: requestErrorText(error, t), settings: false, rejected: true };
   }
 }

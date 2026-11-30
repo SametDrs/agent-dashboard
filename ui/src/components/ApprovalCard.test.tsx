@@ -102,3 +102,24 @@ test('buttons disable after click and come back after a failed reply', async () 
   await waitFor(() => expect(allow.disabled).toBe(true));
   expect(request).toHaveBeenCalledTimes(2);
 });
+
+test('picking a checkbox option clears the typed Other answer and radio names are per card', () => {
+  const multi = [{ question: 'Pick?', header: '', multiSelect: true, options: [{ label: 'A', description: '' }, { label: 'B', description: '' }] }];
+  render(<ApprovalCard approval={approval({ kind: 'question', detail: JSON.stringify(multi) })} />);
+  const other = screen.getByLabelText<HTMLInputElement>('Other');
+  fireEvent.change(other, { target: { value: 'custom' } });
+  fireEvent.click(screen.getByLabelText('A'));
+  expect(other.value).toBe('');
+  fireEvent.click(screen.getByRole('button', { name: 'Send answer' }));
+  expect(request).toHaveBeenLastCalledWith({ type: 'ctlApprove', sessionId: 'c1', approvalId: 'a1', answer: { decision: 'answer', answers: { 'Pick?': 'A' } } });
+  cleanup();
+  render(<ApprovalCard approval={approval({ kind: 'question', detail: JSON.stringify(questions) })} />);
+  expect(screen.getByLabelText('Red').getAttribute('name')).toBe('a1-q0');
+});
+
+test('a reason over the core limit disables deny and shows a message', () => {
+  render(<ApprovalCard approval={approval()} />);
+  fireEvent.change(screen.getByLabelText('Reason (optional)'), { target: { value: 'x'.repeat(4001) } });
+  expect(screen.getByRole('alert').textContent).toContain('4000');
+  expect(screen.getByRole('button', { name: 'Deny' }).hasAttribute('disabled')).toBe(true);
+});

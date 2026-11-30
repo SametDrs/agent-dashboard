@@ -33,3 +33,28 @@ describe('createLineReader', () => {
     expect(lines).toEqual(['a', 'b'])
   })
 })
+
+describe('createLineReader overflow', () => {
+  it('discards an over-long line up to its newline and reports once', () => {
+    const lines: string[] = []
+    let overflows = 0
+    const reader = createLineReader((l) => lines.push(l), () => { overflows++ }, 10)
+    reader.push(Buffer.from('ok\n'))
+    reader.push(Buffer.from('x'.repeat(8)))
+    reader.push(Buffer.from('y'.repeat(8)))
+    reader.push(Buffer.from('z'.repeat(8)))
+    expect(overflows).toBe(1)
+    reader.push(Buffer.from('tail\nnext\n'))
+    expect(lines).toEqual(['ok', 'next'])
+    expect(overflows).toBe(1)
+  })
+
+  it('drops a complete over-long line and keeps the following one', () => {
+    const lines: string[] = []
+    let overflows = 0
+    const reader = createLineReader((l) => lines.push(l), () => { overflows++ }, 10)
+    reader.push(Buffer.from('x'.repeat(11) + '\nfine\n'))
+    expect(lines).toEqual(['fine'])
+    expect(overflows).toBe(1)
+  })
+})

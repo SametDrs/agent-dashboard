@@ -11,7 +11,7 @@ import { createClaudeAdapter } from './providers/claude/adapter';
 import { resolveClaudeBinary } from './providers/resolveBinary';
 import type { ProviderAdapter } from './providers/types';
 import { parseCtlMsg, isCtlType, type CtlClientMsg } from './sessions/clientMsg';
-import { SessionManager } from './sessions/manager';
+import { SessionManager, type CtlFailure } from './sessions/manager';
 import { createSessionRepo } from './sessions/repo';
 import { loadSettings, parseSettings, saveSettings } from './settings';
 import { Store } from './store';
@@ -239,67 +239,94 @@ export class CoreHub {
 
   private receiveCtl(client: CoreClient, msg: CtlClientMsg) {
     const manager = this.manager!;
+    // Only ctl requests get a ctlReply; chat messages answer with chat pages.
+    const requestId = msg.type.startsWith('ctl') && 'requestId' in msg ? msg.requestId : undefined;
     const reply = (requestId: number | undefined, error: CtlError | null, sessionId: string) => {
       if (requestId === undefined) return;
       this.send(client, error === null
         ? { type: 'ctlReply', requestId, ok: true, sessionId }
         : { type: 'ctlReply', requestId, ok: false, error });
     };
-    switch (msg.type) {
-      case 'ctlCreate': {
-        const { requestId } = msg;
-        const answer = (m: Extract<ServerMsg, { type: 'ctlReply' }>) => {
-          if (this.ready && this.subscriptions.has(client)) this.send(client, m);
-        };
-        manager.create(msg).then(
-          r => answer(r.ok
-            ? { type: 'ctlReply', requestId, ok: true, sessionId: r.sessionId }
-            : { type: 'ctlReply', requestId, ok: false, error: r.error, ...(r.detail !== undefined ? { detail: r.detail } : {}) }),
-          error => {
-            console.error('CoreHub: create failed:', error);
-            answer({ type: 'ctlReply', requestId, ok: false, error: 'spawn-failed' });
-          });
-        return;
+    // Async replies: the client may be gone (or the hub stopped) by the time the CLI answered.
+    const answer = (m: Extract<ServerMsg, { type: 'ctlReply' }>) => {
+      if (this.ready && this.subscriptions.has(client)) this.send(client, m);
+    };
+    const confirmed = (requestId: number | undefined, sessionId: string, wait: Promise<CtlFailure | null>) => {
+      wait.then(
+        f => {
+          if (requestId === undefined) return;
+          answer(f === null
+            ? { type: 'ctlReply', requestId, ok: true, sessionId }
+            : { type: 'ctlReply', requestId, ok: false, ...(f.error !== undefined ? { error: f.error } : {}), ...(f.detail !== undefined ? { detail: f.detail } : {}) });
+        },
+        (error: unknown) => {
+          console.error(`CoreHub: ${msg.type} failed:`, error);
+          if (requestId !== undefined) answer({ type: 'ctlReply', requestId, ok: false, detail: error instanceof Error ? error.message : String(error) });
+        });
+    };
+    try {
+      switch (msg.type) {
+        case 'ctlCreate': {
+          const { requestId } = msg;
+          manager.create(msg).then(
+            r => answer(r.ok
+              ? { type: 'ctlReply', requestId, ok: true, sessionId: r.sessionId }
+              : { type: 'ctlReply', requestId, ok: false, error: r.error, ...(r.detail !== undefined ? { detail: r.detail } : {}) }),
+            error => {
+              console.error('CoreHub: create failed:', error);
+              answer({ type: 'ctlReply', requestId, ok: false, error: 'spawn-failed' });
+            });
+          return;
+        }
+        case 'ctlSend': reply(msg.requestId, manager.send(msg.sessionId, msg.text), msg.sessionId); return;
+        case 'ctlApprove': reply(msg.requestId, manager.approve(msg.sessionId, msg.approvalId, msg.answer), msg.sessionId); return;
+        case 'ctlInterrupt': confirmed(msg.requestId, msg.sessionId, manager.interruptConfirmed(msg.sessionId)); return;
+        case 'ctlEnd': reply(msg.requestId, manager.end(msg.sessionId), msg.sessionId); return;
+        case 'ctlRestart': reply(msg.requestId, manager.restart(msg.sessionId), msg.sessionId); return;
+        case 'ctlSet': {
+          const { model, effort, permissionMode } = msg;
+          confirmed(msg.requestId, msg.sessionId, manager.setConfirmed(msg.sessionId, { model, effort, permissionMode }));
+          return;
+        }
+        case 'chatSubscribe': {
+          const chats = this.chatCursors.get(client);
+          const id = msg.sessionId;
+          if (!chats || !manager.has(id)) return;
+          if (!chats.has(id) && chats.size >= maxSubscriptions) return;
+          const { items, hasMore } = manager.page(id, null);
+          chats.set(id, items.at(-1)?.seq ?? -1);
+          this.send(client, { type: 'chat', sessionId: id, items, reset: true, older: false, hasMore });
+          // A reload mid-stream: show the text streamed so far instead of a blank bubble.
+          const delta = manager.currentDelta(id);
+          if (delta !== '') this.send(client, { type: 'chatDelta', sessionId: id, text: delta });
+          return;
+        }
+        case 'chatUnsubscribe': this.chatCursors.get(client)?.delete(msg.sessionId); return;
+        case 'chatOlder': {
+          if (!manager.has(msg.sessionId)) return;
+          const { items, hasMore } = manager.page(msg.sessionId, msg.beforeSeq);
+          this.send(client, { type: 'chat', sessionId: msg.sessionId, items, reset: false, older: true, hasMore, requestId: msg.requestId });
+          return;
+        }
       }
-      case 'ctlSend': reply(msg.requestId, manager.send(msg.sessionId, msg.text), msg.sessionId); return;
-      case 'ctlApprove': reply(msg.requestId, manager.approve(msg.sessionId, msg.approvalId, msg.answer), msg.sessionId); return;
-      case 'ctlInterrupt': reply(msg.requestId, manager.interrupt(msg.sessionId), msg.sessionId); return;
-      case 'ctlEnd': reply(msg.requestId, manager.end(msg.sessionId), msg.sessionId); return;
-      case 'ctlRestart': reply(msg.requestId, manager.restart(msg.sessionId), msg.sessionId); return;
-      case 'ctlSet': {
-        const { model, effort, permissionMode } = msg;
-        reply(msg.requestId, manager.set(msg.sessionId, { model, effort, permissionMode }), msg.sessionId);
-        return;
-      }
-      case 'chatSubscribe': {
-        const chats = this.chatCursors.get(client);
-        const id = msg.sessionId;
-        if (!chats || !manager.has(id)) return;
-        if (!chats.has(id) && chats.size >= maxSubscriptions) return;
-        const { items, hasMore } = manager.page(id, null);
-        chats.set(id, items.at(-1)?.seq ?? -1);
-        this.send(client, { type: 'chat', sessionId: id, items, reset: true, older: false, hasMore });
-        // A reload mid-stream: show the text streamed so far instead of a blank bubble.
-        const delta = manager.currentDelta(id);
-        if (delta !== '') this.send(client, { type: 'chatDelta', sessionId: id, text: delta });
-        return;
-      }
-      case 'chatUnsubscribe': this.chatCursors.get(client)?.delete(msg.sessionId); return;
-      case 'chatOlder': {
-        if (!manager.has(msg.sessionId)) return;
-        const { items, hasMore } = manager.page(msg.sessionId, msg.beforeSeq);
-        this.send(client, { type: 'chat', sessionId: msg.sessionId, items, reset: false, older: true, hasMore, requestId: msg.requestId });
-        return;
-      }
+    } catch (error) {
+      // A throwing manager call (e.g. a database error) must still answer the request.
+      console.error(`CoreHub: ${msg.type} failed:`, error);
+      if (requestId !== undefined) this.send(client, { type: 'ctlReply', requestId, ok: false, detail: error instanceof Error ? error.message : String(error) });
     }
   }
 
   private receive(client: CoreClient, cursors: Map<string, number>, msg: unknown) {
     if (!msg || typeof msg !== 'object' || !('type' in msg)) return;
     if (isCtlType(msg.type)) {
-      // Invalid controlled-session messages are ignored.
       const ctl = parseCtlMsg(msg);
-      if (ctl && this.manager) this.receiveCtl(client, ctl);
+      if (ctl) {
+        if (this.manager) this.receiveCtl(client, ctl);
+      } else if (msg.type.startsWith('ctl') && 'requestId' in msg && Number.isSafeInteger(msg.requestId) && (msg.requestId as number) >= 0) {
+        // An invalid ctl request with a usable id is answered, so the client does not wait for its timeout.
+        this.send(client, { type: 'ctlReply', requestId: msg.requestId as number, ok: false, error: 'invalid-input' });
+      }
+      // Other invalid controlled-session messages are ignored.
       return;
     }
     if (msg.type === 'refreshAgy') {
