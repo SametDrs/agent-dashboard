@@ -1,6 +1,6 @@
 # agent-dashboard v2 — Tasarım
 
-Tarih: 2026-11-30 · Durum: onay bekliyor (builder check yapıldı)
+Tarih: 2026-11-30 · Durum: onaylandı (2026-11-30)
 Önceki sürüm: `2026-11-26-agent-dashboard-design.md` (v1, salt okunur web dashboard)
 Görsel referans: v1 `referans/mockup.html` (renkler, fontlar, maskot dili), düzen taslakları `.superpowers/brainstorm/729-1796001635/content/layout.html`
 
