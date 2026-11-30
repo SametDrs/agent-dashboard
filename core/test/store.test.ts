@@ -181,7 +181,7 @@ test('snapshot includes every session, agent and limit provider', () => {
       { ...agentFields, status: 'run', longToolCall: false },
       { ...agentFields, id: secondAgent.id, sessionId: null, link: 'none', status: 'run', longToolCall: false },
     ],
-    limits: { claude, codex, agy }, daily: [], settings: DEFAULT_SETTINGS, controlled: [],
+    limits: { claude, codex, agy }, daily: [], settings: DEFAULT_SETTINGS, controlled: [], providers: [],
   });
   expect(messages.map(message => message.type)).toEqual(['session', 'session', 'agent', 'agent', 'limits', 'limits']);
 

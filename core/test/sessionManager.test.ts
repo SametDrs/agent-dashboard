@@ -2,9 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import type { ChatItem, ControlledSession } from '../../shared/types';
+import type { ChatItem, ControlledSession, Provider, ProviderCapabilities } from '../../shared/types';
 import { openAppDb, type AppDb } from '../src/db';
-import type { AdapterEvent, ApprovalAnswer, PermissionMode, ProviderAdapter, ProviderSession, StartOptions } from '../src/providers/types';
+import { NeedsRestartError, type AdapterEvent, type ApprovalAnswer, type PermissionMode, type ProviderAdapter, type ProviderSession, type StartOptions } from '../src/providers/types';
 import { approvalSummary, SessionManager, TEXT_CAP, type CreateRequest } from '../src/sessions/manager';
 import { createSessionRepo, type SessionRepo } from '../src/sessions/repo';
 
@@ -14,6 +14,8 @@ class FakeSession implements ProviderSession {
   interrupts = 0;
   models: string[] = [];
   modes: PermissionMode[] = [];
+  efforts: string[] = [];
+  setEffort?: (effort: string) => Promise<void>;
   closed = 0;
   exited = false;
   /** The child exited but its exit event is not delivered yet: writes fail. */
@@ -54,14 +56,28 @@ class FakeSession implements ProviderSession {
   }
 }
 
-function fakeAdapter() {
+const CLAUDE_CAPS: ProviderCapabilities = {
+  permissionModes: ['ask', 'acceptEdits', 'plan', 'bypass'],
+  liveModel: true, liveEffort: false, livePermissionMode: true, allowSession: true, chooseSessionId: true,
+};
+/** A provider that picks its own session id (Codex-like). */
+const PICKS_ID: ProviderCapabilities = {
+  permissionModes: ['ask', 'bypass'],
+  liveModel: true, liveEffort: false, livePermissionMode: true, allowSession: true, chooseSessionId: false,
+};
+
+interface FakeOptions { provider?: Provider; capabilities?: ProviderCapabilities; efforts?: string[] }
+function fakeAdapter(o: FakeOptions = {}) {
   const starts: { opts: StartOptions; session: FakeSession }[] = [];
   const ctl = { deadNext: false };
+  const capabilities = o.capabilities ?? CLAUDE_CAPS;
   const adapter: ProviderAdapter = {
-    provider: 'claude',
-    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    provider: o.provider ?? 'claude',
+    efforts: o.efforts ?? ['low', 'medium', 'high', 'xhigh', 'max'],
+    capabilities,
     start(opts, onEvent) {
       const session = new FakeSession(onEvent);
+      if (capabilities.liveEffort) session.setEffort = async (effort: string) => { session.efforts.push(effort); };
       // A process that exited right after the spawn, its exit event not delivered yet.
       if (ctl.deadNext) session.dead = true;
       starts.push({ opts, session });
@@ -81,9 +97,13 @@ let chats: { sessionId: string; items: ChatItem[] }[];
 let deltas: { sessionId: string; text: string }[];
 let managers: SessionManager[];
 
-function makeManager(adapter: ProviderAdapter | null | (() => ProviderAdapter | null)) {
+type Source = ProviderAdapter | null | (() => ProviderAdapter | null);
+function makeManager(adapter: Source) {
+  return makeManagerWith({ claude: adapter });
+}
+function makeManagerWith(adapters: Partial<Record<Provider, Source>>) {
   const m = new SessionManager({
-    repo, adapters: { claude: adapter }, now: () => ++clock,
+    repo, adapters: { claude: null, codex: null, agy: null, ...adapters }, now: () => ++clock,
     publish: s => { published.push(s); },
     chat: (sessionId, items) => { chats.push({ sessionId, items }); },
     delta: (sessionId, text) => { deltas.push({ sessionId, text }); },
@@ -150,8 +170,8 @@ test('invalid cwd', async () => {
 });
 
 test('claude not found', async () => {
-  expect(await makeManager(null).create({ ...base, cwd })).toEqual({ ok: false, error: 'claude-not-found' });
-  expect(await makeManager(() => null).create({ ...base, cwd })).toEqual({ ok: false, error: 'claude-not-found' });
+  expect(await makeManager(null).create({ ...base, cwd })).toEqual({ ok: false, error: 'cli-not-found', detail: 'claude' });
+  expect(await makeManager(() => null).create({ ...base, cwd })).toEqual({ ok: false, error: 'cli-not-found', detail: 'claude' });
   expect(repo.open()).toEqual([]);
 });
 
@@ -162,7 +182,7 @@ test('an effort outside the adapter list is rejected without spawning', async ()
 });
 
 test('a throwing adapter.start is spawn-failed and leaves no record', async () => {
-  const adapter: ProviderAdapter = { provider: 'claude', efforts: [], start: () => { throw new Error('bad model'); } };
+  const adapter: ProviderAdapter = { provider: 'claude', efforts: [], capabilities: CLAUDE_CAPS, start: () => { throw new Error('bad model'); } };
   expect(await makeManager(adapter).create({ ...base, cwd })).toEqual({ ok: false, error: 'spawn-failed', detail: 'bad model' });
   expect(repo.open()).toEqual([]);
 });
@@ -547,7 +567,7 @@ test('closeAll closes every live session without ending it and ignores late even
 test('a listener that throws never breaks the manager', async () => {
   const f = fakeAdapter();
   const m = new SessionManager({
-    repo, adapters: { claude: f.adapter }, now: () => ++clock,
+    repo, adapters: { claude: f.adapter, codex: null, agy: null }, now: () => ++clock,
     publish: () => { throw new Error('publish'); }, chat: () => { throw new Error('chat'); }, delta: () => {},
     log: () => {},
   });
@@ -589,10 +609,10 @@ test('a restart whose resume fails leaves error, not a stuck running state', asy
   f.last().init(id);
   m.send(id, 'go');
   available = false;
-  expect(m.restart(id)).toBe('claude-not-found');
+  expect(m.restart(id)).toBe('cli-not-found');
   expect(lastState(id)).toMatchObject({ status: 'error', live: false });
   expect(m.set(id, { effort: 'high' })).toBeNull();
-  expect(m.send(id, 'x')).toBe('claude-not-found');
+  expect(m.send(id, 'x')).toBe('cli-not-found');
   available = true;
   expect(m.send(id, 'y')).toBeNull();
   await vi.waitFor(() => expect(f.starts).toHaveLength(2));
@@ -720,7 +740,7 @@ test('after closeAll every call is refused without touching the database', async
 test('an exit emitted synchronously inside start is not overwritten by the dead process', async () => {
   const sessions: FakeSession[] = [];
   const adapter: ProviderAdapter = {
-    provider: 'claude', efforts: [],
+    provider: 'claude', efforts: [], capabilities: CLAUDE_CAPS,
     start(_opts, onEvent) {
       const s = new FakeSession(onEvent);
       sessions.push(s);
@@ -739,7 +759,7 @@ test('an exit emitted synchronously inside start is not overwritten by the dead 
 });
 
 test('a throwing start leaves no record and no items', async () => {
-  const adapter: ProviderAdapter = { provider: 'claude', efforts: [], start: () => { throw new Error('bad'); } };
+  const adapter: ProviderAdapter = { provider: 'claude', efforts: [], capabilities: CLAUDE_CAPS, start: () => { throw new Error('bad'); } };
   const m = makeManager(adapter);
   expect(await m.create({ ...base, cwd })).toMatchObject({ ok: false, error: 'spawn-failed' });
   expect(m.list()).toEqual([]);
@@ -753,7 +773,7 @@ test('resume checks the cwd and records resumed only after a successful start', 
   await first.closeAll();
   let fail = true;
   const adapter: ProviderAdapter = {
-    provider: 'claude', efforts: [],
+    provider: 'claude', efforts: [], capabilities: CLAUDE_CAPS,
     start(opts, onEvent) { if (fail) throw new Error('bad'); return f.adapter.start(opts, onEvent); },
   };
   const m = makeManager(adapter);
@@ -1106,7 +1126,7 @@ test('A3r2: a send to a dead process whose replacement cannot start records noth
   s0.dead = true;
   available = false;
   const before = items(id).length;
-  expect(m.send(id, 'two')).toBe('claude-not-found');
+  expect(m.send(id, 'two')).toBe('cli-not-found');
   expect(items(id)).toHaveLength(before);
   expect(lastState(id)).toMatchObject({ status: 'error', live: false });
 });
@@ -1258,4 +1278,238 @@ test('A4r2: a second confirmed interrupt with no result since the first ends a m
   expect(lastState(id).status).toBe('running');
   expect(await m.interruptConfirmed(id)).toBeNull();
   expect(lastState(id).status).toBe('idle');
+});
+
+// ---- phase 3: provider-neutral core ----
+
+test('codex-like create stores native id from first init without forked notice', async () => {
+  const f = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID, efforts: ['low', 'high'] });
+  const m = makeManagerWith({ codex: f.adapter });
+  const id = await created(m, { provider: 'codex' });
+  expect(f.starts[0].opts).toEqual({ cwd, model: null, effort: null, permissionMode: 'ask', sessionId: null, resume: false });
+  expect(repo.open()[0]).toMatchObject({ id, provider: 'codex', nativeId: '' });
+  expect(lastState(id)).toMatchObject({ provider: 'codex', nativeId: '', status: 'starting', capabilities: PICKS_ID, efforts: ['low', 'high'] });
+  f.last().emit({ type: 'init', nativeId: 'thread-1', model: 'gpt', models: [], efforts: ['medium'] });
+  expect(repo.open()[0].nativeId).toBe('thread-1');
+  expect(lastState(id)).toMatchObject({ nativeId: 'thread-1', status: 'idle', efforts: ['medium'] });
+  expect(items(id).filter(i => i.kind === 'notice')).toEqual([]);
+
+  // no message reached the CLI: the next start is a fresh one and its id is adopted silently
+  f.last().emit({ type: 'exit', code: 0, stderrTail: '' });
+  expect(m.send(id, 'hi')).toBeNull();
+  expect(f.starts[1].opts).toMatchObject({ sessionId: null, resume: false });
+  f.last().init('thread-2');
+  expect(repo.open()[0].nativeId).toBe('thread-2');
+  expect(lastState(id).nativeId).toBe('thread-2');
+  // a message reached the CLI: resume the stored thread
+  f.last().emit({ type: 'exit', code: 0, stderrTail: '' });
+  expect(m.send(id, 'again')).toBeNull();
+  expect(f.starts[2].opts).toMatchObject({ sessionId: 'thread-2', resume: true });
+  f.last().init('thread-2');
+  // a known id that changes is a fork
+  f.last().init('thread-3');
+  expect(repo.open()[0].nativeId).toBe('thread-3');
+  expect(items(id).flatMap(i => (i.kind === 'notice' ? [i.code] : []))).toEqual(['exited', 'exited', 'resumed', 'forked']);
+});
+
+test('load ends records without native id', async () => {
+  const rec = (id: string, nativeId: string) => ({
+    id, provider: 'codex' as const, nativeId, cwd, model: null, effort: null, permissionMode: 'ask' as const,
+    parentId: null, title: 't', createdAt: 50, updatedAt: 50, endedAt: null,
+  });
+  const broken = '00000000-0000-4000-8000-000000000001';
+  const fine = '00000000-0000-4000-8000-000000000002';
+  repo.insert(rec(broken, ''));
+  repo.insert(rec(fine, 'thread-9'));
+  const m = makeManagerWith({ codex: fakeAdapter({ provider: 'codex', capabilities: PICKS_ID }).adapter });
+  m.load();
+  expect(m.list().map(s => s.id)).toEqual([fine]);
+  expect(m.has(broken)).toBe(false);
+  expect(repo.open().map(r => r.id)).toEqual([fine]);
+  expect(strip(items(broken))).toEqual([{ kind: 'notice', code: 'spawnFailed' }]);
+  // a second load does not touch it again
+  m.load();
+  expect(items(broken)).toHaveLength(1);
+});
+
+test('unsupported permission mode is rejected', async () => {
+  const f = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const m = makeManagerWith({ codex: f.adapter });
+  expect(await m.create({ ...base, provider: 'codex', cwd, permissionMode: 'acceptEdits' })).toEqual({ ok: false, error: 'unsupported' });
+  expect(f.starts).toHaveLength(0);
+  expect(repo.open()).toEqual([]);
+  const id = await created(m, { provider: 'codex' });
+  f.last().init('thread-1');
+  expect(m.set(id, { permissionMode: 'plan' })).toBe('unsupported');
+  expect(await m.setConfirmed(id, { permissionMode: 'acceptEdits', model: 'x' })).toEqual({ error: 'unsupported' });
+  expect(f.last().modes).toEqual([]);
+  expect(f.last().models).toEqual([]);
+  expect(repo.open()[0]).toMatchObject({ permissionMode: 'ask', model: null });
+  expect(await m.setConfirmed(id, { permissionMode: 'bypass' })).toBeNull();
+  expect(f.last().modes).toEqual(['bypass']);
+});
+
+test('liveEffort uses setEffort, otherwise close-and-resume', async () => {
+  const live: ProviderCapabilities = {
+    ...PICKS_ID, permissionModes: ['ask', 'acceptEdits', 'plan', 'bypass'], liveEffort: true, livePermissionMode: false, allowSession: false,
+  };
+  const f = fakeAdapter({ provider: 'agy', capabilities: live, efforts: ['low', 'high'] });
+  const m = makeManagerWith({ agy: f.adapter });
+  const id = await created(m, { provider: 'agy', effort: 'low' });
+  const s = f.last();
+  s.init('conv-1');
+  m.send(id, 'go');
+  // live: applied while a turn runs, the process stays
+  expect(await m.setConfirmed(id, { effort: 'high' })).toBeNull();
+  expect(s.efforts).toEqual(['high']);
+  expect(s.closed).toBe(0);
+  expect(lastState(id)).toMatchObject({ effort: 'high', status: 'running', live: true });
+  expect(repo.open()[0].effort).toBe('high');
+  // a rejected live change reverts
+  s.setEffort = async () => { throw new Error('nope'); };
+  expect(await m.setConfirmed(id, { effort: 'low' })).toEqual({ detail: 'nope' });
+  expect(lastState(id).effort).toBe('high');
+  expect(repo.open()[0].effort).toBe('high');
+  expect(m.set(id, { effort: 'max' })).toBe('invalid-input');
+  // permission mode without livePermissionMode: busy while running, else close and resume lazily
+  expect(m.set(id, { permissionMode: 'plan' })).toBe('busy');
+  expect(repo.open()[0].permissionMode).toBe('ask');
+  turnEnd(s);
+  expect(await m.setConfirmed(id, { permissionMode: 'plan' })).toBeNull();
+  expect(s.modes).toEqual([]);
+  expect(s.closed).toBe(1);
+  expect(lastState(id)).toMatchObject({ permissionMode: 'plan', status: 'idle', live: false });
+  m.send(id, 'next');
+  await vi.waitFor(() => expect(f.starts).toHaveLength(2));
+  expect(f.starts[1].opts).toMatchObject({ permissionMode: 'plan', effort: 'high', sessionId: 'conv-1', resume: true });
+
+  // without liveEffort: close and resume lazily with the new effort (phase 2 path)
+  const c = fakeAdapter();
+  const m2 = makeManager(c.adapter);
+  const id2 = await created(m2);
+  c.last().init(id2);
+  expect(await m2.setConfirmed(id2, { effort: 'max' })).toBeNull();
+  expect(c.last().efforts).toEqual([]);
+  expect(c.last().closed).toBe(1);
+  expect(lastState(id2)).toMatchObject({ effort: 'max', live: false });
+});
+
+test('approval.cancelled records cancelled and ignores a late approve', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s = f.last();
+  s.init(id);
+  m.send(id, 'go');
+  s.ask('r1', 'Write', { file_path: 'a.txt', content: 'x' });
+  s.ask('r2', 'Write', { file_path: 'b.txt', content: 'y' });
+  s.emit({ type: 'approval.cancelled', id: 'r1' });
+  expect(lastState(id)).toMatchObject({ status: 'waiting', pending: [expect.objectContaining({ id: 'r2' })] });
+  expect(strip(items(id)).at(-1)).toEqual({ kind: 'approval', approvalId: 'r1', tool: 'Write', summary: 'a.txt', decision: 'cancelled' });
+  s.emit({ type: 'approval.cancelled', id: 'r2' });
+  expect(lastState(id)).toMatchObject({ status: 'running', pending: [] });
+  const count = items(id).length;
+  // unknown and repeated cancels change nothing
+  s.emit({ type: 'approval.cancelled', id: 'r2' });
+  s.emit({ type: 'approval.cancelled', id: 'nope' });
+  expect(m.approve(id, 'r1', { decision: 'allow' })).toBe('invalid-input');
+  expect(m.approve(id, 'r2', { decision: 'deny' })).toBe('invalid-input');
+  expect(s.responses).toEqual([]);
+  expect(items(id)).toHaveLength(count);
+});
+
+test('NeedsRestartError keeps the value and resumes lazily', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m, { model: 'opus' });
+  const s = f.last();
+  s.init(id);
+  s.setPermissionMode = async () => { throw new NeedsRestartError('restart'); };
+  // while a turn runs: busy, the record keeps its value and the process stays
+  m.send(id, 'go');
+  expect(await m.setConfirmed(id, { permissionMode: 'bypass' })).toEqual({ error: 'busy' });
+  expect(lastState(id)).toMatchObject({ permissionMode: 'ask', status: 'running', live: true });
+  expect(repo.open()[0].permissionMode).toBe('ask');
+  expect(s.closed).toBe(0);
+  turnEnd(s);
+  // idle: not a failure, the process is closed and the next send resumes with the new value
+  expect(await m.setConfirmed(id, { permissionMode: 'bypass' })).toBeNull();
+  expect(s.closed).toBe(1);
+  expect(lastState(id)).toMatchObject({ permissionMode: 'bypass', status: 'idle', live: false });
+  expect(repo.open()[0].permissionMode).toBe('bypass');
+  expect(items(id).filter(i => i.kind === 'notice' && i.code === 'exited')).toEqual([]);
+  m.send(id, 'next');
+  await vi.waitFor(() => expect(f.starts).toHaveLength(2));
+  expect(f.starts[1].opts).toMatchObject({ permissionMode: 'bypass', model: 'opus', resume: true, sessionId: id });
+  // the same for a live model change
+  const s2 = f.last();
+  s2.init(id);
+  turnEnd(s2);
+  s2.setModel = async () => { throw new NeedsRestartError('restart'); };
+  expect(await m.setConfirmed(id, { model: 'sonnet' })).toBeNull();
+  expect(s2.closed).toBe(1);
+  expect(lastState(id)).toMatchObject({ model: 'sonnet', live: false });
+});
+
+test('usage updates tokens', async () => {
+  vi.useFakeTimers();
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s = f.last();
+  s.init(id);
+  expect(lastState(id)).toMatchObject({ tokens: null, contextWindow: null });
+  const before = published.length;
+  s.emit({ type: 'usage', totalTokens: 100, contextWindow: 200_000 });
+  s.emit({ type: 'usage', totalTokens: 250, contextWindow: null });
+  expect(published.length).toBe(before);
+  await vi.advanceTimersByTimeAsync(60);
+  expect(published.length).toBe(before + 1);
+  expect(lastState(id)).toMatchObject({ tokens: 250, contextWindow: null });
+  // another publish in between carries the values and cancels the timer
+  s.emit({ type: 'usage', totalTokens: 300, contextWindow: 1000 });
+  m.send(id, 'go');
+  const after = published.length;
+  expect(lastState(id)).toMatchObject({ tokens: 300, contextWindow: 1000 });
+  await vi.advanceTimersByTimeAsync(60);
+  expect(published.length).toBe(after);
+});
+
+test('resumeFailed sets error', async () => {
+  const f = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const first = makeManagerWith({ codex: f.adapter });
+  const id = await created(first, { provider: 'codex' });
+  f.last().init('thread-1');
+  first.send(id, 'one');
+  await first.closeAll();
+
+  const f2 = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const m = makeManagerWith({ codex: f2.adapter });
+  m.load();
+  expect(m.send(id, 'two')).toBeNull();
+  expect(f2.starts[0].opts).toMatchObject({ sessionId: 'thread-1', resume: true });
+  const s = f2.last();
+  s.emit({ type: 'notice', code: 'versionMismatch', detail: '0.173.0' });
+  expect(lastState(id).status).toBe('running');
+  s.emit({ type: 'notice', code: 'resumeFailed', detail: 'no rollout found for thread id thread-1' });
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false });
+  expect(s.closed).toBe(1);
+  expect(strip(items(id)).filter(i => i.kind === 'notice')).toEqual([
+    { kind: 'notice', code: 'resumed' },
+    { kind: 'notice', code: 'versionMismatch', detail: '0.173.0' },
+    { kind: 'notice', code: 'resumeFailed', detail: 'no rollout found for thread id thread-1' },
+  ]);
+  expect(m.end(id)).toBeNull();
+  expect(repo.open()).toEqual([]);
+});
+
+test('cli-not-found names the provider', async () => {
+  const m = makeManagerWith({});
+  expect(await m.create({ ...base, provider: 'codex', cwd })).toEqual({ ok: false, error: 'cli-not-found', detail: 'codex' });
+  expect(await m.create({ ...base, provider: 'agy', cwd })).toEqual({ ok: false, error: 'cli-not-found', detail: 'agy' });
+  // an adapter registered for another provider is never used
+  const wrong = makeManagerWith({ agy: fakeAdapter({ provider: 'codex', capabilities: PICKS_ID }).adapter });
+  expect(await wrong.create({ ...base, provider: 'agy', cwd })).toEqual({ ok: false, error: 'cli-not-found', detail: 'agy' });
+  expect(repo.open()).toEqual([]);
+  expect(m.providerOf('nope')).toBeNull();
 });

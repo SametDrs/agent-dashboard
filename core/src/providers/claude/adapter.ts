@@ -6,11 +6,16 @@
 // approval is dropped (later `respond` returns false), and every write becomes a no-op.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
+import { CLAUDE_EFFORTS, copyCapabilities, PROVIDER_CAPABILITIES } from '../capabilities'
 import { createLineReader } from '../ndjson'
-import type { AdapterEvent, ApprovalAnswer, ApprovalAsk, PermissionMode, ProviderAdapter, ProviderSession, StartOptions } from '../types'
+import type {
+  AdapterEvent, ApprovalAnswer, ApprovalAsk, PermissionMode, ProviderAdapter, ProviderCapabilities, ProviderSession, Question, StartOptions,
+} from '../types'
 import { encodeControlRequest, encodeControlResponse, encodeUserMessage, parseClaudeLine, type ClaudeKnown, type ClaudeLine } from './protocol'
 
-export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+export { CLAUDE_EFFORTS }
+/** All four modes, every change live except effort (no effort control request; see ProviderSession). */
+export const CLAUDE_CAPABILITIES: Readonly<ProviderCapabilities> = PROVIDER_CAPABILITIES.claude
 export const CLOSE_KILL_MS = 3000
 /** After a delivered kill, force `exit` if the process still has not reported one. */
 export const KILL_FALLBACK_MS = 2000
@@ -56,6 +61,8 @@ export interface ClaudeAdapterOptions {
 }
 
 export function buildClaudeArgs(opts: StartOptions): string[] {
+  // Claude always runs with an id the manager picked (capabilities.chooseSessionId).
+  if (opts.sessionId === null) throw new Error('claude adapter: sessionId must be a UUID')
   const args = [
     '-p',
     '--input-format', 'stream-json',
@@ -79,7 +86,7 @@ function isSafeArg(v: unknown): v is string {
 }
 
 function validate(opts: StartOptions): void {
-  if (!UUID.test(opts.sessionId)) throw new Error('claude adapter: sessionId must be a UUID')
+  if (opts.sessionId === null || !UUID.test(opts.sessionId)) throw new Error('claude adapter: sessionId must be a UUID')
   if (!Object.prototype.hasOwnProperty.call(PERMISSION_MODE_WIRE, opts.permissionMode)) {
     throw new Error('claude adapter: invalid permission mode')
   }
@@ -134,6 +141,35 @@ function parseModels(response: unknown): { value: string; label: string }[] {
   return out
 }
 
+/**
+ * AskUserQuestion `input.questions` -> normalized questions. id = the question text, so answers keep their
+ * phase 2 shape (`answers[question text] = label`). Malformed entries are skipped; "Other" text is always allowed.
+ */
+export function claudeQuestions(input: unknown): Question[] {
+  const list = input && typeof input === 'object' && !Array.isArray(input) ? (input as { questions?: unknown }).questions : undefined
+  if (!Array.isArray(list)) return []
+  const out: Question[] = []
+  for (const q of list) {
+    if (!q || typeof q !== 'object') continue
+    const { question, header, options, multiSelect } = q as Record<string, unknown>
+    if (typeof question !== 'string' || question === '') continue
+    const opts: Question['options'] = []
+    if (Array.isArray(options)) {
+      for (const o of options) {
+        if (!o || typeof o !== 'object') continue
+        const { label, description } = o as Record<string, unknown>
+        if (typeof label !== 'string' || label === '') continue
+        opts.push({ label, description: typeof description === 'string' ? description : null })
+      }
+    }
+    out.push({
+      id: question, header: typeof header === 'string' ? header : null, question, options: opts,
+      multiSelect: multiSelect === true, allowOther: true,
+    })
+  }
+  return out
+}
+
 function isStringRecord(v: unknown): v is Record<string, string> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false
   return Object.values(v).every((x) => typeof x === 'string')
@@ -167,6 +203,7 @@ export function createClaudeAdapter(
   return {
     provider: 'claude',
     efforts: CLAUDE_EFFORTS,
+    capabilities: copyCapabilities(CLAUDE_CAPABILITIES),
     start(opts, onEvent) {
       validate(opts)
       return startSession(cmd, opts, onEvent, log, killDelayMs, controlTimeoutMs, killFallbackMs)
@@ -205,7 +242,7 @@ function startSession(
 
   // init state (see AdapterEvent 'init')
   let initEmitted = false
-  let curId = opts.sessionId
+  let curId = opts.sessionId as string // validated: a UUID
   let curModel: string | null = opts.model
   let curModels: { value: string; label: string }[] = []
 
@@ -406,6 +443,13 @@ function startSession(
   }
 
   function handleUnknown(raw: unknown): void {
+    // The CLI withdrew one of its own requests (not seen in the probe): a pending approval can no longer be answered.
+    if (raw && typeof raw === 'object' && (raw as { type?: unknown }).type === 'control_cancel_request') {
+      const id = (raw as { request_id?: unknown }).request_id
+      if (typeof id === 'string' && approvals.delete(id)) emit({ type: 'approval.cancelled', id })
+      else logUnknown(raw)
+      return
+    }
     // A CLI control request we do not understand must still be answered, or the CLI may wait forever.
     if (raw && typeof raw === 'object' && (raw as { type?: unknown }).type === 'control_request') {
       const id = (raw as { request_id?: unknown }).request_id
@@ -504,13 +548,15 @@ function startSession(
               (x) => !!x && typeof x === 'object' && (x as { destination?: unknown }).destination === 'session',
             )
           : []
+        const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'tool'
         const ask: ApprovalAsk = {
           id: msg.request_id,
           tool,
           toolUseId: typeof req.tool_use_id === 'string' ? req.tool_use_id : null,
-          kind: tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'tool',
+          kind,
           input: req.input,
           canAllowSession: suggestions.length > 0,
+          ...(kind === 'question' ? { questions: claudeQuestions(req.input) } : {}),
         }
         approvals.set(ask.id, { ask, suggestions })
         emit({ type: 'approval.request', ask })

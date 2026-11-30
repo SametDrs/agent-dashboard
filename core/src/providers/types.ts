@@ -1,7 +1,7 @@
 // Provider-neutral control interface. Phase 2 implements Claude (`claude/adapter.ts`); Codex and agy follow in phase 3.
-import type { ApprovalAnswer, PermissionMode, Provider } from '../../../shared/types'
+import type { ApprovalAnswer, PermissionMode, Provider, ProviderCapabilities, Question } from '../../../shared/types'
 
-export type { ApprovalAnswer, PermissionMode, Provider }
+export type { ApprovalAnswer, PermissionMode, Provider, ProviderCapabilities, Question }
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'acceptEdits', 'plan', 'bypass']
 
@@ -10,8 +10,11 @@ export interface StartOptions {
   model: string | null
   effort: string | null
   permissionMode: PermissionMode
-  /** Native id to create (`--session-id`) or resume (`--resume`). */
-  sessionId: string
+  /**
+   * Native id to create (`--session-id`, only with `capabilities.chooseSessionId`) or resume (`resume: true`).
+   * null = a new session whose id the provider picks and reports in `init` (Codex, agy); never with `resume`.
+   */
+  sessionId: string | null
   resume: boolean
 }
 
@@ -23,6 +26,8 @@ export interface ApprovalAsk {
   kind: 'tool' | 'plan' | 'question'
   input: unknown
   canAllowSession: boolean
+  /** Normalized questions of a `question` ask; the UI renders only these, not `input`. */
+  questions?: Question[]
 }
 
 export type AdapterEvent =
@@ -32,12 +37,22 @@ export type AdapterEvent =
    * `system/init` (after the first user message) reports a different session id (fork) or a different
    * resolved model. Consumers detect a fork by comparing `nativeId`, not by counting events.
    */
-  | { type: 'init'; nativeId: string; model: string | null; models: { value: string; label: string }[] }
+  | {
+      type: 'init'; nativeId: string; model: string | null; models: { value: string; label: string }[]
+      /** Efforts of the current model when the CLI reports a per-model list (replaces the session's list). */
+      efforts?: string[]
+    }
   | { type: 'delta'; text: string }
   | { type: 'assistant'; text: string }
   | { type: 'tool.call'; toolUseId: string; name: string; input: unknown }
   | { type: 'tool.result'; toolUseId: string; ok: boolean; text: string }
   | { type: 'approval.request'; ask: ApprovalAsk }
+  /** The CLI resolved or withdrew a pending approval itself: it can no longer be answered. Unknown ids are ignored. */
+  | { type: 'approval.cancelled'; id: string }
+  /** Context usage of the session as the CLI reports it. */
+  | { type: 'usage'; totalTokens: number | null; contextWindow: number | null }
+  /** `resumeFailed`: the CLI could not resume the session (detail = its message); the process is closed. */
+  | { type: 'notice'; code: 'versionMismatch' | 'resumeFailed'; detail: string }
   | { type: 'turn.end'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null }
   /**
    * The permission mode the CLI reports, in wire order: every mode it reports on its own (an `allowSession`
@@ -50,11 +65,23 @@ export type AdapterEvent =
   | { type: 'exit'; code: number | null; stderrTail: string }
 
 /**
+ * A live change that only a process restart can apply (e.g. agy bypass is a process flag). Thrown (as a
+ * rejection) by `setModel`/`setPermissionMode`/`setEffort` before anything was sent; the session manager keeps
+ * the new value, closes the process and resumes lazily (`busy` while a turn runs).
+ */
+export class NeedsRestartError extends Error {
+  constructor(message = 'the change needs a process restart') {
+    super(message)
+    this.name = 'NeedsRestartError'
+  }
+}
+
+/**
  * A live provider process.
  *
- * There is deliberately no `setEffort`: Claude has no working effort control request (probe 2026-11-30,
- * `set_effort` is unsupported and `apply_flag_settings {effortLevel}` has an unverified effect). The
- * session manager changes effort by closing the session and lazily resuming it with a new `--effort`.
+ * `setEffort` exists only when `capabilities.liveEffort`. Claude has none (probe 2026-11-30: `set_effort` is
+ * unsupported and `apply_flag_settings {effortLevel}` has an unverified effect): the session manager changes
+ * its effort by closing the session and lazily resuming it with a new `--effort`.
  */
 export interface ProviderSession {
   /**
@@ -68,6 +95,8 @@ export interface ProviderSession {
   setModel(model: string): Promise<void>
   /** On success the applied mode is also emitted as a `mode` event (see AdapterEvent 'mode'). */
   setPermissionMode(mode: PermissionMode): Promise<void>
+  /** Present only when `capabilities.liveEffort`. */
+  setEffort?(effort: string): Promise<void>
   /** Ends stdin, kills after 3 s; resolves after `exit` (forced if the kill fails or never yields an exit). Idempotent. */
   close(): Promise<void>
 }
@@ -76,6 +105,7 @@ export interface ProviderAdapter {
   readonly provider: Provider
   /** Claude: ['low','medium','high','xhigh','max'] */
   readonly efforts: readonly string[]
+  readonly capabilities: ProviderCapabilities
   /** Throws synchronously on invalid options; spawn failures arrive as an `exit` event. */
   start(opts: StartOptions, onEvent: (e: AdapterEvent) => void): ProviderSession
 }

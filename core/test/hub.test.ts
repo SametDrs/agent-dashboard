@@ -554,7 +554,7 @@ test('snapshot includes controlled sessions with pending approvals', async () =>
   expect((await waitCtl(reloaded, s => s.id === id)).nativeId).toBe(id);
 });
 
-test('ctlCreate replies claude-not-found when the binary cannot be resolved and the hub keeps serving', async () => {
+test('ctlCreate replies cli-not-found when the binary cannot be resolved and the hub keeps serving', async () => {
   await startHub();
   const client = await connect();
   const snap = await client.next('snapshot');
@@ -562,7 +562,7 @@ test('ctlCreate replies claude-not-found when the binary cannot be resolved and 
   client.send({ type: 'settings', settings: { ...snap.settings, claudePath: missing } });
   expect((await client.next('settings')).settings.claudePath).toBe(missing);
   client.send({ type: 'ctlCreate', requestId: 4, provider: 'claude', cwd: home, model: null, effort: null, permissionMode: 'ask' });
-  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: false, error: 'claude-not-found' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: false, error: 'cli-not-found', detail: 'claude' });
   client.send({ type: 'ctlCreate', requestId: 5, provider: 'claude', cwd: join(home, 'nope'), model: null, effort: null, permissionMode: 'ask' });
   expect(await client.next('ctlReply')).toMatchObject({ requestId: 5, ok: false, error: 'invalid-cwd' });
   expect((await (await connect()).next('snapshot')).controlled).toEqual([]);
@@ -675,7 +675,7 @@ test('A6: an invalid ctl message with a safe-integer requestId gets invalid-inpu
   const client = await connect();
   await client.next('snapshot');
   const bad: object[] = [
-    { type: 'ctlCreate', requestId: 1, provider: 'codex', cwd: home, model: null, effort: null, permissionMode: 'ask' },
+    { type: 'ctlCreate', requestId: 1, provider: 'gemini', cwd: home, model: null, effort: null, permissionMode: 'ask' },
     { type: 'ctlCreate', requestId: 2, provider: 'claude', cwd: home, model: '--evil', effort: null, permissionMode: 'ask' },
     { type: 'ctlSend', sessionId: id, text: 'x'.repeat(200_001), requestId: 3 },
     { type: 'ctlApprove', sessionId: id, approvalId: 'a', answer: { decision: 'deny', message: 'y'.repeat(4001) }, requestId: 4 },
@@ -721,4 +721,57 @@ test('A9/A10: ctlSet and ctlInterrupt reply after the CLI answered', async () =>
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 3, ok: true, sessionId: id });
   client.send({ type: 'ctlSet', sessionId: 'nope', model: 'opus', requestId: 4 });
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: false, error: 'unknown-session' });
+});
+
+// ---- phase 3: provider-neutral core ----
+
+const claudeInfo = {
+  provider: 'claude', available: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  capabilities: { permissionModes: ['ask', 'acceptEdits', 'plan', 'bypass'], liveModel: true, liveEffort: false, livePermissionMode: true, allowSession: true, chooseSessionId: true },
+};
+
+test('snapshot lists providers with availability', async () => {
+  await startClaudeHub('approval-allow.ndjson');
+  const client = await connect();
+  const snap = await client.next('snapshot');
+  expect(snap.providers.map(p => p.provider)).toEqual(['claude', 'codex', 'agy']);
+  expect(snap.providers[0]).toEqual(claudeInfo);
+  // no codex/agy adapter yet (phase 3 Tasks 5 and 6)
+  expect(snap.providers.slice(1).map(p => p.available)).toEqual([false, false]);
+  for (const p of snap.providers) expect(p.capabilities.chooseSessionId).toBe(p.provider === 'claude');
+  expect(snap.providers.find(p => p.provider === 'agy')!.capabilities.allowSession).toBe(false);
+});
+
+test('providers re-sent after settings change', async () => {
+  await startHub();
+  const client = await connect();
+  const snap = await client.next('snapshot');
+  const missing = process.platform === 'win32' ? join(home, 'missing', 'claude.exe') : join(home, 'missing', 'claude');
+  client.send({ type: 'settings', settings: { ...snap.settings, claudePath: missing, codexPath: join(home, 'codex.exe') } });
+  const settings = await client.next('settings');
+  expect(settings.settings).toMatchObject({ claudePath: missing, codexPath: join(home, 'codex.exe'), agyPath: '' });
+  const providers = await client.next('providers');
+  expect(providers.providers.map(p => [p.provider, p.available])).toEqual([['claude', false], ['codex', false], ['agy', false]]);
+});
+
+test('ctlCreate accepts codex and agy', async () => {
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'ctlCreate', requestId: 1, provider: 'codex', cwd: home, model: null, effort: null, permissionMode: 'ask' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: false, error: 'cli-not-found', detail: 'codex' });
+  client.send({ type: 'ctlCreate', requestId: 2, provider: 'agy', cwd: home, model: null, effort: null, permissionMode: 'ask' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: false, error: 'cli-not-found', detail: 'agy' });
+});
+
+test('a send whose CLI cannot be found names the provider', async () => {
+  const id = await seedSession(1);
+  await startHub();
+  const client = await connect();
+  const snap = await client.next('snapshot');
+  const missing = process.platform === 'win32' ? join(home, 'missing', 'claude.exe') : join(home, 'missing', 'claude');
+  client.send({ type: 'settings', settings: { ...snap.settings, claudePath: missing } });
+  await client.next('settings');
+  client.send({ type: 'ctlSend', sessionId: id, text: 'hi', requestId: 3 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 3, ok: false, error: 'cli-not-found', detail: 'claude' });
 });

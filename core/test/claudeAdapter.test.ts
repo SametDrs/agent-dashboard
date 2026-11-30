@@ -771,3 +771,63 @@ describe('claude adapter: review fixes A round 2', () => {
     }
   })
 })
+
+// ---- phase 3: provider-neutral interface ----
+
+describe('claude adapter: phase 3', () => {
+  it('reports its capabilities', () => {
+    const adapter = createClaudeAdapter({ command: process.execPath, prefixArgs: [] })
+    expect(adapter.capabilities).toEqual({
+      permissionModes: ['ask', 'acceptEdits', 'plan', 'bypass'],
+      liveModel: true, liveEffort: false, livePermissionMode: true, allowSession: true, chooseSessionId: true,
+    })
+    // Claude always gets its session id from the manager
+    expect(() => adapter.start({ cwd: tmp(), model: null, effort: null, permissionMode: 'ask', sessionId: null, resume: false }, () => {})).toThrow(/UUID/)
+  })
+
+  it('control_cancel_request emits approval.cancelled', { timeout: T }, async () => {
+    const cancel = (id: string) => ({ dir: 'out', msg: { type: 'control_cancel_request', request_id: id } })
+    const second = { dir: 'in', msg: { type: 'user', message: { role: 'user', content: 'y' } } }
+    const f = synthetic([INIT_REQ, INIT_RESP, USER, canUse('req-1', undefined), cancel('req-zz'), cancel('req-1'), second, result(false, 'completed')])
+    const r = run(f)
+    await r.next('init')
+    r.session.send('x')
+    const { ask } = await r.next('approval.request')
+    expect(await r.next('approval.cancelled')).toEqual({ type: 'approval.cancelled', id: ask.id })
+    // the CLI no longer waits for it: nothing is written
+    expect(r.session.respond(ask.id, { decision: 'allow' })).toBe(false)
+    r.session.send('y')
+    await r.next('turn.end')
+    await r.session.close()
+    expect(r.events.filter((e) => e.type === 'approval.cancelled')).toHaveLength(1)
+    expect(controlResponses(r.report().stdin).filter((m) => m.response.request_id === 'req-1')).toEqual([])
+  })
+
+  it('AskUserQuestion fills questions', { timeout: T }, async () => {
+    const r = run('ask-question.ndjson')
+    await r.next('init')
+    r.session.send(userText('ask-question.ndjson'))
+    const { ask } = await r.next('approval.request')
+    const recorded = load('ask-question.ndjson').find((l) => l.dir === 'out' && l.msg.type === 'control_request' && l.msg.request.tool_name === 'AskUserQuestion')!
+    const q = recorded.msg.request.input.questions[0]
+    expect(ask.questions).toEqual([{
+      id: q.question, header: q.header, question: q.question,
+      options: q.options.map((o: { label: string; description: string }) => ({ label: o.label, description: o.description })),
+      multiSelect: false, allowOther: true,
+    }])
+    // the answer keeps its phase 2 shape: answers[question id] = label
+    expect(r.session.respond(ask.id, { decision: 'answer', answers: { [ask.questions![0].id]: q.options[0].label } })).toBe(true)
+    await r.next('turn.end')
+  })
+
+  it('a tool approval has no questions', { timeout: T }, async () => {
+    const f = synthetic([INIT_REQ, INIT_RESP, USER, canUse('req-1', undefined), answered('req-1'), result(false, 'completed')])
+    const r = run(f)
+    await r.next('init')
+    r.session.send('x')
+    const { ask } = await r.next('approval.request')
+    expect(ask.questions).toBeUndefined()
+    r.session.respond(ask.id, { decision: 'allow' })
+    await r.next('turn.end')
+  })
+})

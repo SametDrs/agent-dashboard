@@ -3,8 +3,8 @@ import type { CtlReply } from '../coreStore';
 import type { T } from '../i18n';
 
 const known: Record<CtlError, true> = {
-  'claude-not-found': true, 'invalid-cwd': true, 'invalid-input': true, 'unknown-session': true,
-  ended: true, 'spawn-failed': true, busy: true,
+  'cli-not-found': true, 'invalid-cwd': true, 'invalid-input': true, 'unknown-session': true,
+  ended: true, 'spawn-failed': true, busy: true, unsupported: true,
 };
 
 /** Text for a failed ctlReply. Core's `detail` is appended as plain text when present. */
@@ -25,7 +25,7 @@ export interface Failure { text: string; settings: boolean; rejected?: boolean }
 export async function runCommand(run: () => Promise<CtlReply>, t: T): Promise<Failure | null> {
   try {
     const reply = await run();
-    return reply.ok ? null : { text: replyErrorText(reply, t), settings: reply.error === 'claude-not-found' };
+    return reply.ok ? null : { text: replyErrorText(reply, t), settings: reply.error === 'cli-not-found' };
   } catch (error) {
     return { text: requestErrorText(error, t), settings: false, rejected: true };
   }

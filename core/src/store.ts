@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type {
+  ProviderInfo,
   Agent, AgentStatus, ControlledSession, DailyTokens, EventText, LimitKey, Limits, LimitWindow, ServerMsg, ServerSettings, Session,
 } from '../../shared/types';
 import { DEFAULT_SETTINGS, parseSettings } from './settings';
@@ -39,6 +40,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
   constructor(
     private readonly readDaily: () => DailyTokens[] = () => [],
     private readonly readControlled: () => ControlledSession[] = () => [],
+    private readonly readProviders: () => ProviderInfo[] = () => [],
   ) { super(); }
 
   private readonly sessions = new Map<string, SessionRecord>();
@@ -121,6 +123,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
       daily: this.readDaily(),
       settings: this.settings,
       controlled: this.readControlled(),
+      providers: this.readProviders(),
     });
   }
 

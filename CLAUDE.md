@@ -21,7 +21,7 @@ Layout after phase 1 Task 5.
   - `db.ts` — `openAppDb`: SQLite `app.db` (settings table, `user_version` migrations)
   - `process/` — `job.ts` (`ProcessJob`, `createProcessJob`), `jobWin32.ts` (koffi kill-on-close Job Object, lazy-loaded)
   - `watcher.ts`, `store.ts`, `linking.ts`, `daily.ts`, `settings.ts` (persists via `AppDb`), `paths.ts`, `agyUsage.ts`
-  - `providers/` — `types.ts` (`ProviderAdapter`, `ProviderSession`, `AdapterEvent`), `resolveBinary.ts` (`resolveClaudeBinary`), `ndjson.ts` (UTF-8-safe line reader), `claude/protocol.ts` (zod schemas, `parseClaudeOut`, stdin encoders), `claude/adapter.ts` (`createClaudeAdapter`: spawn, approvals, control requests, close/kill)
+  - `providers/` — `types.ts` (`ProviderAdapter`, `ProviderSession`, `AdapterEvent`, `NeedsRestartError`), `capabilities.ts` (`PROVIDER_CAPABILITIES`, `KNOWN_EFFORTS`), `resolveBinary.ts` (`resolveClaudeBinary`), `ndjson.ts` (UTF-8-safe line reader), `claude/protocol.ts` (zod schemas, `parseClaudeOut`, stdin encoders), `claude/adapter.ts` (`createClaudeAdapter`: spawn, approvals, control requests, close/kill)
   - `providers/codex/generated/` — `npm run gen:codex` output (Codex 0.172.0 protocol types); never edit by hand
   - `sessions/` — `repo.ts` (`createSessionRepo`: controlled sessions and chat items in `app.db`)
   - `readers/` — `claude`, `codex`, `agy`, `model`, `statusline`

@@ -4,10 +4,11 @@ import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import type {
-  ApprovalAnswer, ChatItem, ControlledSession, CtlError, CtlStatus, PendingApproval, PermissionMode, Provider,
+  ApprovalAnswer, ChatItem, ControlledSession, CtlError, CtlStatus, PendingApproval, PermissionMode, Provider, ProviderCapabilities,
+  Question,
 } from '../../../shared/types';
-import { CLAUDE_EFFORTS } from '../providers/claude/adapter';
-import type { AdapterEvent, ApprovalAsk, ProviderAdapter, ProviderSession } from '../providers/types';
+import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../providers/capabilities';
+import { NeedsRestartError, type AdapterEvent, type ApprovalAsk, type ProviderAdapter, type ProviderSession } from '../providers/types';
 import { lineDiff } from '../readers/claude';
 import type { SessionPatch, SessionRecord, SessionRepo } from './repo';
 
@@ -19,17 +20,18 @@ const DELTA_MS = 50;
 const TITLE_LEN = 60;
 const WRITE_PREVIEW_LINES = 200;
 const DIFF_CONTEXT = 3;
-
-/** Efforts known without a resolved adapter (a loaded session before its first resume). */
-const KNOWN_EFFORTS: Record<Provider, readonly string[]> = { claude: CLAUDE_EFFORTS, codex: [], agy: [] };
+/** Approval ids the CLI cancelled itself, remembered per session so a late answer is refused. */
+const MAX_CANCELLED = 256;
+/** Provider notice details (a version, an error message) are short; longer ones are cut. */
+const NOTICE_CAP = 2000;
 
 type AdapterSource = ProviderAdapter | null | (() => ProviderAdapter | null);
 type ItemBody = ChatItem extends infer T ? T extends ChatItem ? Omit<T, 'seq' | 'ts'> : never : never;
 
 export interface SessionManagerOptions {
   repo: SessionRepo;
-  /** An adapter, or a function resolving one at create/resume time (null = binary not found). */
-  adapters: { claude: AdapterSource };
+  /** Per provider: an adapter, or a function resolving one at create/resume time (null = binary not found). */
+  adapters: Record<Provider, AdapterSource>;
   now?: () => number;
   publish: (s: ControlledSession) => void;
   chat: (sessionId: string, items: ChatItem[]) => void;
@@ -37,13 +39,13 @@ export interface SessionManagerOptions {
   log?: (msg: string) => void;
 }
 export interface CreateRequest {
-  provider: 'claude'; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode;
+  provider: Provider; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode;
 }
 export interface SetRequest { model?: string; effort?: string; permissionMode?: PermissionMode }
 export type CreateResult = { ok: true; sessionId: string } | { ok: false; error: CtlError; detail?: string };
 /** A failed control request: a CtlError code, or only a detail (e.g. the CLI rejected a change). */
 export type CtlFailure = { error?: CtlError; detail?: string };
-type Confirmable = 'model' | 'permissionMode';
+type Confirmable = 'model' | 'permissionMode' | 'effort';
 /** Runtime counters when an interrupt was requested. */
 interface InterruptSnap { queued: number; sent: number; ended: number; aborted: number }
 
@@ -73,8 +75,8 @@ interface Runtime {
   abortExpected: number | null;
   /** A user message reached the CLI at least once (so `--resume` has a conversation). null = not known yet. */
   conversation: boolean | null;
-  /** Model/mode the attached process is known to use (start values, confirmed changes, CLI reports in wire order). */
-  confirmed: { model: string | null; permissionMode: PermissionMode };
+  /** Model/mode/effort the attached process is known to use (start values, confirmed changes, CLI reports in wire order). */
+  confirmed: { model: string | null; permissionMode: PermissionMode; effort: string | null };
   /** Live model/mode changes not yet answered by the CLI; the record follows `confirmed` once none is left. */
   inFlight: Record<Confirmable, number>;
   /** Monotonic per-field token of the newest live change (never reset). */
@@ -86,8 +88,18 @@ interface Runtime {
   /** close() of the previous process; a resume starts only after it resolved. */
   closing: Promise<void> | null;
   pending: PendingApproval[];
+  /** Ids of approvals the CLI cancelled itself (bounded, insertion order). */
+  cancelled: Set<string>;
   models: { value: string; label: string }[];
   efforts: string[];
+  /** The adapter's capabilities once resolved, else the provider's known ones. */
+  capabilities: ProviderCapabilities;
+  /** The next `init` reports the id of a new native session (started with `sessionId: null`): adopt it silently. */
+  adoptId: boolean;
+  tokens: number | null;
+  contextWindow: number | null;
+  /** Coalesces `usage` publishes (DELTA_MS); any other publish carries the values and clears it. */
+  usageTimer: NodeJS.Timeout | null;
   costUsd: number | null;
   lastSeq: number;
   titled: boolean;
@@ -101,6 +113,17 @@ function isDirectory(cwd: string): boolean {
   const absolute = process.platform === 'win32' ? WIN_ABSOLUTE.test(cwd) : path.isAbsolute(cwd);
   if (!absolute) return false;
   try { return statSync(cwd).isDirectory(); } catch { return false; }
+}
+
+/** A non-negative finite number, else null. */
+function finiteOrNull(n: number | null): number | null {
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
+}
+function copyQuestions(qs: Question[]): Question[] {
+  return qs.map(q => ({ ...q, options: q.options.map(o => ({ ...o })) }));
+}
+function copyPending(p: PendingApproval): PendingApproval {
+  return p.questions ? { ...p, questions: copyQuestions(p.questions) } : { ...p };
 }
 
 /** Cuts to `max` UTF-16 units without leaving a lone high surrogate at the end. */
@@ -210,14 +233,38 @@ export class SessionManager {
     this.log = opts.log ?? (m => console.warn(`[sessions] ${m}`));
   }
 
-  /** Open records → status 'idle', live false; they resume lazily (`--resume`) on send or restart. */
+  /**
+   * Open records → status 'idle', live false; they resume lazily (`--resume`) on send or restart. A record that
+   * never got a native id (the process died before `init`) cannot be resumed: it is ended with a `spawnFailed`
+   * notice and not listed.
+   */
   load(): void {
     for (const rec of this.opts.repo.open()) {
       if (this.sessions.has(rec.id)) continue;
+      if (!Object.hasOwn(PROVIDER_CAPABILITIES, rec.provider)) {
+        this.log(`skipped session with unknown provider (${String(rec.provider).length} chars)`);
+        continue;
+      }
       const rt = this.runtime(rec, 'idle');
       rt.lastSeq = this.opts.repo.lastSeq(rec.id);
+      if (rec.nativeId === '') {
+        const now = this.now();
+        try {
+          this.opts.repo.update(rec.id, { endedAt: now, updatedAt: now });
+        } catch (error) {
+          this.log(`end without native id failed: ${message(error)}`);
+          continue;
+        }
+        this.safe('notice', () => this.append(rt, { kind: 'notice', code: 'spawnFailed' }));
+        continue;
+      }
       this.sessions.set(rec.id, rt);
     }
+  }
+
+  /** The provider of a known session, else null. */
+  providerOf(sessionId: string): Provider | null {
+    return this.sessions.get(sessionId)?.rec.provider ?? null;
   }
 
   list(): ControlledSession[] {
@@ -232,17 +279,23 @@ export class SessionManager {
     if (this.closed) return { ok: false, error: 'spawn-failed' };
     if (!isDirectory(req.cwd)) return { ok: false, error: 'invalid-cwd' };
     const adapter = this.adapter(req.provider);
-    if (!adapter) return { ok: false, error: 'claude-not-found' };
+    if (!adapter) return { ok: false, error: 'cli-not-found', detail: req.provider };
+    const caps = adapter.capabilities;
+    if (!caps.permissionModes.includes(req.permissionMode)) return { ok: false, error: 'unsupported' };
     if (req.effort !== null && !adapter.efforts.includes(req.effort)) return { ok: false, error: 'invalid-input' };
     const id = randomUUID();
     const now = this.now();
+    // Without chooseSessionId the CLI picks the id: '' until the first `init` reports it.
+    const nativeId = caps.chooseSessionId ? id : '';
     const rec: SessionRecord = {
-      id, provider: req.provider, nativeId: id, cwd: req.cwd, model: req.model, effort: req.effort,
+      id, provider: req.provider, nativeId, cwd: req.cwd, model: req.model, effort: req.effort,
       permissionMode: req.permissionMode, parentId: null, title: defaultTitle(req.cwd),
       createdAt: now, updatedAt: now, endedAt: null,
     };
     const rt = this.runtime(rec, 'starting');
     rt.efforts = [...adapter.efforts];
+    rt.capabilities = copyCapabilities(caps);
+    rt.adoptId = !caps.chooseSessionId;
     rt.conversation = false; // nothing reached the CLI yet
     // The record exists before start(): an adapter may emit events (even exit) synchronously.
     try {
@@ -256,7 +309,10 @@ export class SessionManager {
     let proc: ProviderSession;
     try {
       proc = adapter.start(
-        { cwd: rec.cwd, model: rec.model, effort: rec.effort, permissionMode: rec.permissionMode, sessionId: id, resume: false },
+        {
+          cwd: rec.cwd, model: rec.model, effort: rec.effort, permissionMode: rec.permissionMode,
+          sessionId: caps.chooseSessionId ? id : null, resume: false,
+        },
         e => this.onEvent(rt, gen, e),
       );
     } catch (error) {
@@ -339,7 +395,8 @@ export class SessionManager {
     if (!rt) return 'unknown-session';
     if (rt.status === 'ended' || this.closed) return 'ended';
     const p = rt.pending.find(x => x.id === approvalId);
-    if (!p) return null;
+    // The CLI withdrew it: refused, nothing is written. Other unknown or answered ids are ignored.
+    if (!p) return rt.cancelled.has(approvalId) ? 'invalid-input' : null;
     if (answer.decision === 'answer' && p.kind !== 'question') return 'invalid-input';
     // A question is answered or denied; a bare allow would send no answers.
     if ((answer.decision === 'allow' || answer.decision === 'allowSession') && p.kind === 'question') return 'invalid-input';
@@ -450,15 +507,21 @@ export class SessionManager {
     const rt = this.sessions.get(sessionId);
     if (!rt) return { error: 'unknown-session' };
     if (rt.status === 'ended' || this.closed) return { error: 'ended' };
+    const caps = rt.capabilities;
     const effortChange = req.effort !== undefined && req.effort !== rt.rec.effort;
-    if (effortChange) {
-      if (!rt.efforts.includes(req.effort!)) return { error: 'invalid-input' };
-      if (rt.status === 'running' || rt.status === 'waiting') return { error: 'busy' };
-    }
+    const modelChange = req.model !== undefined && req.model !== rt.rec.model;
+    const modeChange = req.permissionMode !== undefined && req.permissionMode !== rt.rec.permissionMode;
+    if (modeChange && !caps.permissionModes.includes(req.permissionMode!)) return { error: 'unsupported' };
+    if (effortChange && !rt.efforts.includes(req.effort!)) return { error: 'invalid-input' };
+    // A change the process cannot take live closes it (the next send resumes with the new value): never mid-turn.
+    const proc = rt.live && rt.proc ? rt.proc : null;
+    const liveEffort = caps.liveEffort && typeof proc?.setEffort === 'function';
+    const restart = (effortChange && !liveEffort) || (modelChange && !caps.liveModel) || (modeChange && !caps.livePermissionMode);
+    if (restart && (rt.status === 'running' || rt.status === 'waiting')) return { error: 'busy' };
     const patch: SessionPatch = {};
     if (effortChange) patch.effort = req.effort;
-    if (req.model !== undefined && req.model !== rt.rec.model) patch.model = req.model;
-    if (req.permissionMode !== undefined && req.permissionMode !== rt.rec.permissionMode) patch.permissionMode = req.permissionMode;
+    if (modelChange) patch.model = req.model;
+    if (modeChange) patch.permissionMode = req.permissionMode;
     if (Object.keys(patch).length === 0) {
       this.publish(rt);
       return { wait: Promise.resolve(null) };
@@ -469,8 +532,8 @@ export class SessionManager {
     try {
       Object.assign(rt.rec, patch);
       if (patch.model !== undefined) rt.resolvedModel = null; // unknown until the next init
-      if (effortChange && rt.live) {
-        // No effort control request exists: close now, the next send resumes with the new --effort.
+      if (restart && rt.live) {
+        // E.g. Claude has no effort control request: close now, the next send resumes with the new values.
         this.detach(rt);
         if (rt.status === 'starting') rt.status = 'idle';
       }
@@ -478,6 +541,10 @@ export class SessionManager {
       if (live && patch.model !== undefined) waits.push(this.confirm(rt, 'model', patch.model, () => live.setModel(patch.model!)));
       if (live && patch.permissionMode !== undefined) {
         waits.push(this.confirm(rt, 'permissionMode', patch.permissionMode, () => live.setPermissionMode(patch.permissionMode!)));
+      }
+      if (live && patch.effort !== undefined && live.setEffort) {
+        const setEffort = live.setEffort.bind(live);
+        waits.push(this.confirm(rt, 'effort', patch.effort, () => setEffort(patch.effort!)));
       }
     } finally {
       this.publish(rt);
@@ -519,6 +586,23 @@ export class SessionManager {
         this.log(`set ${key} failed: ${message(error)}`);
         if (!current()) return null;
         rt.inFlight[key] = Math.max(0, rt.inFlight[key] - 1);
+        if (error instanceof NeedsRestartError && seq === rt.setSeq[key]) {
+          // Only a new process can take it: mid-turn it is refused (reverted); otherwise the value is kept and
+          // the process closed, the next send resumes with it.
+          if (rt.status === 'running' || rt.status === 'waiting') {
+            this.reconcile(rt, key);
+            return { error: 'busy' };
+          }
+          rt.confirmed[key] = wanted;
+          rt.confirmedSeq[key] = seq;
+          try {
+            this.detach(rt);
+            if (rt.status === 'starting') rt.status = 'idle';
+          } finally {
+            this.publish(rt);
+          }
+          return null;
+        }
         this.reconcile(rt, key);
         return seq === rt.setSeq[key] ? { detail: message(error) } : null;
       },
@@ -528,7 +612,8 @@ export class SessionManager {
   /** With no live change of `key` in flight, makes the record (and the database) match `confirmed`. */
   private reconcile(rt: Runtime, key: Confirmable) {
     if (rt.inFlight[key] > 0 || rt.rec[key] === rt.confirmed[key]) return;
-    const patch: SessionPatch = key === 'model' ? { model: rt.confirmed.model } : { permissionMode: rt.confirmed.permissionMode };
+    const patch: SessionPatch = key === 'model' ? { model: rt.confirmed.model }
+      : key === 'effort' ? { effort: rt.confirmed.effort } : { permissionMode: rt.confirmed.permissionMode };
     try {
       this.opts.repo.update(rt.rec.id, patch);
       Object.assign(rt.rec, patch);
@@ -584,6 +669,8 @@ export class SessionManager {
   async closeAll(): Promise<void> {
     this.closed = true;
     for (const rt of this.sessions.values()) {
+      if (rt.usageTimer) clearTimeout(rt.usageTimer);
+      rt.usageTimer = null;
       if (!rt.live) continue;
       try { this.detach(rt); } catch (error) { this.log(`detach failed: ${message(error)}`); }
       // The turn died with the process; after a restart the session resumes lazily.
@@ -598,23 +685,30 @@ export class SessionManager {
     return {
       rec, status, live: false, proc: null, resolvedModel: null, gen: 0, initSeen: false, outbox: [], closing: null, pending: [],
       turns: 0, sentCount: 0, endedCount: 0, abortedCount: 0, abortExpected: null,
-      conversation: null, confirmed: { model: rec.model, permissionMode: rec.permissionMode },
-      inFlight: { model: 0, permissionMode: 0 }, setSeq: { model: 0, permissionMode: 0 },
-      confirmedSeq: { model: 0, permissionMode: 0 }, modeReports: 0,
-      models: [], efforts: [...KNOWN_EFFORTS[rec.provider]], costUsd: null, lastSeq: -1,
+      conversation: null, confirmed: { model: rec.model, permissionMode: rec.permissionMode, effort: rec.effort },
+      inFlight: { model: 0, permissionMode: 0, effort: 0 }, setSeq: { model: 0, permissionMode: 0, effort: 0 },
+      confirmedSeq: { model: 0, permissionMode: 0, effort: 0 }, modeReports: 0, cancelled: new Set(),
+      models: [], efforts: [...KNOWN_EFFORTS[rec.provider]], capabilities: copyCapabilities(PROVIDER_CAPABILITIES[rec.provider]),
+      adoptId: false, tokens: null, contextWindow: null, usageTimer: null, costUsd: null, lastSeq: -1,
       titled: rec.title !== defaultTitle(rec.cwd), deltaText: '', deltaTimer: null,
     };
   }
 
   private adapter(provider: Provider): ProviderAdapter | null {
-    if (provider !== 'claude') return null;
-    const source = this.opts.adapters.claude;
+    if (!Object.hasOwn(this.opts.adapters, provider)) return null;
+    const source = this.opts.adapters[provider];
+    let adapter: ProviderAdapter | null;
     try {
-      return typeof source === 'function' ? source() : source;
+      adapter = typeof source === 'function' ? source() : source;
     } catch (error) {
       this.log(`adapter lookup failed: ${message(error)}`);
       return null;
     }
+    if (adapter && adapter.provider !== provider) {
+      this.log(`adapter for ${provider} reports provider ${String(adapter.provider)}`);
+      return null;
+    }
+    return adapter;
   }
 
   private view(rt: Runtime): ControlledSession {
@@ -623,12 +717,16 @@ export class SessionManager {
       id: r.id, provider: r.provider, nativeId: r.nativeId, cwd: r.cwd, title: r.title, model: r.model,
       resolvedModel: rt.resolvedModel, effort: r.effort,
       permissionMode: r.permissionMode, status: rt.status, live: rt.live,
-      models: rt.models.map(m => ({ ...m })), efforts: [...rt.efforts], pending: rt.pending.map(p => ({ ...p })),
+      models: rt.models.map(m => ({ ...m })), efforts: [...rt.efforts], pending: rt.pending.map(copyPending),
+      capabilities: copyCapabilities(rt.capabilities), tokens: rt.tokens, contextWindow: rt.contextWindow,
       costUsd: rt.costUsd, createdAt: r.createdAt, endedAt: r.endedAt,
     };
   }
 
   private publish(rt: Runtime) {
+    // Carries the latest usage: a scheduled usage publish is no longer needed.
+    if (rt.usageTimer) clearTimeout(rt.usageTimer);
+    rt.usageTimer = null;
     try { this.opts.publish(this.view(rt)); } catch (error) { this.log(`publish listener threw: ${message(error)}`); }
   }
 
@@ -672,7 +770,7 @@ export class SessionManager {
     rt.proc = null;
     rt.live = false;
     rt.turns = 0;
-    rt.inFlight = { model: 0, permissionMode: 0 };
+    rt.inFlight = { model: 0, permissionMode: 0, effort: 0 };
     // Close first: a failing database write below must never leak the child process.
     if (proc) this.trackClose(rt, proc);
     this.dropOutbox(rt);
@@ -684,9 +782,9 @@ export class SessionManager {
   private adopt(rt: Runtime, gen: number, proc: ProviderSession): boolean {
     if (rt.gen === gen && !this.closed) {
       rt.proc = proc;
-      rt.confirmed = { model: rt.rec.model, permissionMode: rt.rec.permissionMode };
+      rt.confirmed = { model: rt.rec.model, permissionMode: rt.rec.permissionMode, effort: rt.rec.effort };
       rt.confirmedSeq = { ...rt.setSeq };
-      rt.inFlight = { model: 0, permissionMode: 0 };
+      rt.inFlight = { model: 0, permissionMode: 0, effort: 0 };
       rt.abortExpected = null;
       return true;
     }
@@ -725,7 +823,8 @@ export class SessionManager {
   /** Whether the CLI has a conversation to `--resume` (it saves one only after a user message). */
   private conversationStarted(rt: Runtime): boolean {
     if (rt.conversation !== null) return rt.conversation;
-    if (rt.rec.nativeId !== rt.rec.id) return (rt.conversation = true);
+    // A Claude id differing from ours came from a fork: a conversation exists.
+    if (rt.capabilities.chooseSessionId && rt.rec.nativeId !== rt.rec.id) return (rt.conversation = true);
     try {
       let before: number | null = null;
       for (;;) {
@@ -742,14 +841,15 @@ export class SessionManager {
 
   /**
    * Starts the adapter after the previous process exited: `--resume` once the CLI has a conversation,
-   * otherwise a fresh `--session-id` start with the same id.
+   * otherwise a fresh start: with the same id (chooseSessionId), else with none (the new id is adopted at init).
    */
   private resume(rt: Runtime): CtlError | null {
     if (this.closed) return 'spawn-failed';
     if (!isDirectory(rt.rec.cwd)) return 'invalid-cwd';
     const adapter = this.adapter(rt.rec.provider);
-    if (!adapter) return 'claude-not-found';
+    if (!adapter) return 'cli-not-found';
     rt.efforts = [...adapter.efforts];
+    rt.capabilities = copyCapabilities(adapter.capabilities);
     rt.live = true;
     rt.status = 'starting';
     rt.initSeen = false;
@@ -759,11 +859,16 @@ export class SessionManager {
     const begin = (): CtlError | null => {
       if (rt.gen !== gen || this.closed) return null;
       const r = rt.rec;
-      const resume = this.conversationStarted(rt);
+      const choose = rt.capabilities.chooseSessionId;
+      const resume = (choose || r.nativeId !== '') && this.conversationStarted(rt);
+      const sessionId = choose || resume ? r.nativeId : null;
+      rt.adoptId = sessionId === null;
+      // A new native session has no conversation until a prompt reaches it (write() sets it).
+      if (sessionId === null) rt.conversation = false;
       let proc: ProviderSession;
       try {
         proc = adapter.start(
-          { cwd: r.cwd, model: r.model, effort: r.effort, permissionMode: r.permissionMode, sessionId: r.nativeId, resume },
+          { cwd: r.cwd, model: r.model, effort: r.effort, permissionMode: r.permissionMode, sessionId, resume },
           e => this.onEvent(rt, gen, e),
         );
       } catch (error) {
@@ -821,9 +926,20 @@ export class SessionManager {
         rt.initSeen = true;
         if (e.model !== null) rt.resolvedModel = e.model;
         if (e.models.length > 0) rt.models = e.models.map(m => ({ ...m }));
+        if (e.efforts) rt.efforts = [...e.efforts];
         if (rt.status === 'starting') rt.status = 'idle';
+        const adopt = rt.adoptId || rt.rec.nativeId === '';
+        rt.adoptId = false;
         try {
-          if (e.nativeId !== rt.rec.nativeId) {
+          if (e.nativeId === '') {
+            this.log('init without a native id');
+          } else if (adopt) {
+            // A new native session (started without an id): its id is ours to keep, not a fork.
+            if (e.nativeId !== rt.rec.nativeId) {
+              this.opts.repo.update(rt.rec.id, { nativeId: e.nativeId });
+              rt.rec.nativeId = e.nativeId;
+            }
+          } else if (e.nativeId !== rt.rec.nativeId) {
             // --resume copied a session that was running elsewhere: follow the new id.
             rt.rec.nativeId = e.nativeId;
             rt.conversation = true;
@@ -896,7 +1012,7 @@ export class SessionManager {
         rt.proc = null;
         rt.live = false;
         rt.turns = 0;
-        rt.inFlight = { model: 0, permissionMode: 0 };
+        rt.inFlight = { model: 0, permissionMode: 0, effort: 0 };
         rt.status = inTurn || e.code !== 0 ? 'error' : 'idle';
         try {
           this.safe('drop outbox', () => this.dropOutbox(rt));
@@ -907,6 +1023,44 @@ export class SessionManager {
             detail: noticeDetail(e.code, e.stderrTail),
           }));
           this.touch(rt);
+        } finally {
+          this.publish(rt);
+        }
+        return;
+      }
+      case 'approval.cancelled': {
+        const p = rt.pending.find(x => x.id === e.id);
+        if (!p) return;
+        rt.pending = rt.pending.filter(x => x !== p);
+        rt.cancelled.add(p.id);
+        if (rt.cancelled.size > MAX_CANCELLED) rt.cancelled.delete(rt.cancelled.values().next().value as string);
+        if (rt.pending.length === 0 && rt.status === 'waiting') rt.status = 'running';
+        try {
+          this.safe('approval item', () => this.append(rt, {
+            kind: 'approval', approvalId: p.id, tool: p.tool, summary: p.summary, decision: 'cancelled',
+          }));
+        } finally {
+          this.publish(rt);
+        }
+        return;
+      }
+      case 'usage': {
+        rt.tokens = finiteOrNull(e.totalTokens);
+        rt.contextWindow = finiteOrNull(e.contextWindow);
+        if (rt.usageTimer) return;
+        rt.usageTimer = setTimeout(() => {
+          rt.usageTimer = null;
+          this.publish(rt);
+        }, DELTA_MS);
+        return;
+      }
+      case 'notice': {
+        this.safe('notice', () => this.append(rt, { kind: 'notice', code: e.code, detail: clip(e.detail, NOTICE_CAP) }));
+        if (e.code !== 'resumeFailed') return;
+        // The CLI cannot continue this session: the process is closed, a restart tries again.
+        try {
+          this.detach(rt);
+          rt.status = 'error';
         } finally {
           this.publish(rt);
         }
@@ -934,7 +1088,8 @@ export class SessionManager {
     return {
       id: ask.id, sessionId: rt.rec.id, tool: ask.tool, kind: ask.kind,
       summary: approvalSummary(ask.tool, ask.input), detail: approvalDetail(ask.tool, ask.input),
-      canAllowSession: ask.canAllowSession, createdAt: this.now(),
+      canAllowSession: ask.canAllowSession && rt.capabilities.allowSession, createdAt: this.now(),
+      ...(ask.questions ? { questions: copyQuestions(ask.questions) } : {}),
     };
   }
 }

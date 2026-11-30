@@ -1,12 +1,13 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import type { ChatItem, ConvLine, CtlError, ServerMsg, ServerSettings } from '../../shared/types';
+import type { ChatItem, ConvLine, CtlError, Provider, ProviderInfo, ServerMsg, ServerSettings } from '../../shared/types';
 import { AgyUsagePoller, runAgyUsage } from './agyUsage';
 import { installBridge, uninstallBridge } from './bridge/statusline';
 import { DailyTokens } from './daily';
 import { openAppDb, type AppDb } from './db';
 import { paths, type Paths } from './paths';
 import { bridgeBackupPath } from './process/recoverBridge';
+import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from './providers/capabilities';
 import { createClaudeAdapter } from './providers/claude/adapter';
 import { resolveClaudeBinary } from './providers/resolveBinary';
 import type { ProviderAdapter } from './providers/types';
@@ -29,7 +30,12 @@ export interface HubOptions {
   dataDir: string;
   /** Fixed Claude command (`[command, ...prefixArgs]`), e2e only; otherwise resolved from settings.claudePath. */
   claudeCommand?: string[];
+  /** Fixed Codex / agy commands, e2e only. Kept for their adapters (phase 3 Tasks 5 and 6); unused until then. */
+  codexCommand?: string[];
+  agyCommand?: string[];
 }
+
+const PROVIDERS: readonly Provider[] = ['claude', 'codex', 'agy'];
 
 const pageSize = 500;
 const maxSubscriptions = 64;
@@ -56,6 +62,8 @@ export class CoreHub {
   /** Per client: subscribed controlled session id -> last chat seq sent. */
   private readonly chatCursors = new WeakMap<CoreClient, Map<string, number>>();
   private readonly claudeCommand: string[] | undefined;
+  /** Fixed e2e commands of the providers without an adapter yet (phase 3 Tasks 5 and 6). */
+  readonly fixedCommands: Readonly<Partial<Record<'codex' | 'agy', readonly string[]>>>;
   private fixedClaude: ProviderAdapter | undefined;
   private manager: SessionManager | undefined;
   private ready = false;
@@ -83,7 +91,13 @@ export class CoreHub {
     this.backup = bridgeBackupPath(this.dataDir);
     // An empty command means "not fixed": the binary is resolved from settings.
     this.claudeCommand = opts.claudeCommand && opts.claudeCommand.length > 0 ? opts.claudeCommand.slice() : undefined;
-    this.store = new Store(() => this.daily?.last7(localDay(Date.now())) ?? [], () => this.manager?.list() ?? []);
+    this.fixedCommands = {
+      ...(opts.codexCommand && opts.codexCommand.length > 0 ? { codex: opts.codexCommand.slice() } : {}),
+      ...(opts.agyCommand && opts.agyCommand.length > 0 ? { agy: opts.agyCommand.slice() } : {}),
+    };
+    this.store = new Store(
+      () => this.daily?.last7(localDay(Date.now())) ?? [], () => this.manager?.list() ?? [], () => this.providerInfos(),
+    );
   }
 
   /** Loads settings, starts the watcher, the agy poller and the 5 s tick. */
@@ -133,6 +147,8 @@ export class CoreHub {
     this.store.applySettings(next);
     this.store.tick(Date.now());
     this.configure();
+    // A binary path may have changed: availability is re-resolved.
+    this.broadcast({ type: 'providers', providers: this.providerInfos() });
   }
 
   private page(client: CoreClient, targetId: string, lines: ConvLine[], beforeSeq?: number, requestId?: number) {
@@ -212,8 +228,31 @@ export class CoreHub {
     if (this.claudeCommand) {
       return this.fixedClaude ??= createClaudeAdapter({ command: this.claudeCommand[0], prefixArgs: this.claudeCommand.slice(1) });
     }
-    const binary = resolveClaudeBinary(this.settings!.claudePath, process.env);
+    if (!this.settings) return null;
+    const binary = resolveClaudeBinary(this.settings.claudePath, process.env);
     return binary ? createClaudeAdapter({ command: binary, prefixArgs: [] }) : null;
+  }
+
+  /** The adapter of a provider (null = binary not found). Codex and agy have none yet (phase 3 Tasks 5 and 6). */
+  private adapterFor(provider: Provider): ProviderAdapter | null {
+    return provider === 'claude' ? this.claudeAdapter() : null;
+  }
+
+  /** Every provider in a fixed order, resolved now. */
+  private providerInfos(): ProviderInfo[] {
+    return PROVIDERS.map(provider => {
+      let adapter: ProviderAdapter | null = null;
+      try {
+        adapter = this.adapterFor(provider);
+      } catch (error) {
+        console.error(`CoreHub: ${provider} lookup failed:`, error);
+      }
+      return {
+        provider, available: adapter !== null,
+        efforts: [...(adapter?.efforts ?? KNOWN_EFFORTS[provider])],
+        capabilities: copyCapabilities(adapter?.capabilities ?? PROVIDER_CAPABILITIES[provider]),
+      };
+    });
   }
 
   /** Appended chat items go to the clients subscribed to the session, past each client's cursor. */
@@ -243,9 +282,11 @@ export class CoreHub {
     const requestId = msg.type.startsWith('ctl') && 'requestId' in msg ? msg.requestId : undefined;
     const reply = (requestId: number | undefined, error: CtlError | null, sessionId: string) => {
       if (requestId === undefined) return;
+      // cli-not-found names the provider whose binary is missing.
+      const provider = error === 'cli-not-found' ? manager.providerOf(sessionId) : null;
       this.send(client, error === null
         ? { type: 'ctlReply', requestId, ok: true, sessionId }
-        : { type: 'ctlReply', requestId, ok: false, error });
+        : { type: 'ctlReply', requestId, ok: false, error, ...(provider !== null ? { detail: provider } : {}) });
     };
     // Async replies: the client may be gone (or the hub stopped) by the time the CLI answered.
     const answer = (m: Extract<ServerMsg, { type: 'ctlReply' }>) => {
@@ -363,7 +404,7 @@ export class CoreHub {
     this.bridgeWanted = this.settings.statuslineBridge;
     this.manager = new SessionManager({
       repo: createSessionRepo(this.db),
-      adapters: { claude: () => this.claudeAdapter() },
+      adapters: { claude: () => this.claudeAdapter(), codex: () => this.adapterFor('codex'), agy: () => this.adapterFor('agy') },
       publish: session => this.broadcast({ type: 'ctl', session }),
       chat: this.pushChat,
       delta: this.pushDelta,

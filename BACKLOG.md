@@ -8,6 +8,8 @@
 - Phase 2 Tasks 6-8 done (renderer, approval cards, e2e control flow).
 - Phase 2 done: branch review (reviewer-critical + Neon high) and two fix rounds committed, manual smoke with the real `claude` passed, `v2` fast-forwarded to `main`. Next: write the phase 3 plan (spec `docs/superpowers/specs/2026-11-30-agent-dashboard-v2-design.md`).
 - Phase 3 plan written (`docs/superpowers/plans/2026-11-30-v2-phase3-codex-agy-control.md`). Phase 3 Task 1 done (Codex app-server probe, pinned bindings, fixtures, research doc); Codex quota ran out after 1 turn, so the turn fixtures are synthetic. Phase 3 Task 2 done (agy ACP probe, fixtures `core/test/fixtures/agy-acp/`, research doc; 9 of 10 agy turns). Next: phase 3 Task 3 (provider-neutral core).
+- Phase 3 Task 3 done (provider-neutral core: `ProviderCapabilities`, `NeedsRestartError`, `cli-not-found`/`unsupported`, `providers` snapshot/message, native_id '' rule, `codexPath`/`agyPath`, Claude `approval.cancelled` + normalized questions). Next: phase 3 Task 4 (JSON-RPC peer, binary resolvers, fake JSON-RPC CLI).
+- Paused 2026-11-30 (Claude quota at 94%, resets 2026-12-01 20:00). Resume with: (1) Neon high diff review of the Task 3 commit (coder-critical row; the review was not run yet) and fix its findings, (2) Task 4. Task 3 residual risks: Codex `efforts` are `[]` before `init`, so an effort on create/set gets `invalid-input` (check in Task 5); the codex/agy capabilities in `core/src/providers/capabilities.ts` are provisional; `chat.notice.exited`/`spawnFailed` texts still say "Claude" (fix in Task 7).
 - Blockers: Codex workspace out of credits (affects only re-recording).
 
 ## Phase 1 tasks
@@ -38,7 +40,8 @@
 
 - [x] 1 Probe Codex `app-server`, pinned bindings, fixtures
 - [x] 2 Probe agy ACP control
-- [ ] 3-8 see the phase 3 plan (next: 3)
+- [x] 3 Provider-neutral core
+- [ ] 4-8 see the phase 3 plan (next: 4)
 
 ## Deferred from phase 3
 
@@ -50,7 +53,6 @@
 - UI does not mark `undelivered` user items; pre-fix DB rows have no `undelivered` flag.
 - Git history of `v2`/`main` before `4186e97` still contains a real session UUID and a random temp-dir suffix in split fixture deltas (not credentials). User decided on 2026-11-30 to keep the history as is (no force push); current fixtures are clean.
 
-- Claude adapter: a `control_cancel_request` from the CLI (not seen in the probe) is only logged; a pending approval it cancels stays pending until the turn/process ends. `AdapterEvent` has no cancel event yet.
 - Claude adapter: `close()`/kill terminates only the `claude` process; its own children rely on the core Job Object. A grandchild (e.g. a Bash tool process) therefore survives End/Restart of its session until the app quits (review A14; fix = one Job Object per session or a process-tree kill).
 
 ## Deferred from the phase 1 review

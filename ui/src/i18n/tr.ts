@@ -168,7 +168,8 @@ export const tr: Record<MessageKey, string> = {
   'bypass.confirm': 'Tam otomatiği aç',
   'bypass.dismiss': 'Vazgeç',
 
-  'ctl.error.claude-not-found': 'claude komutu bulunamadı. Claude Code kur veya yolunu Ayarlar\'dan gir.',
+  'ctl.error.cli-not-found': 'CLI komutu bulunamadı. Kur veya yolunu Ayarlar\'dan gir.',
+  'ctl.error.unsupported': 'Bu sağlayıcı bu ayarı desteklemiyor.',
   'ctl.error.invalid-cwd': 'Klasör yok veya bir dizin değil.',
   'ctl.error.invalid-input': 'İstek geçersiz bulunup reddedildi.',
   'ctl.error.unknown-session': 'Bu oturum artık yok.',
@@ -208,6 +209,8 @@ export const tr: Record<MessageKey, string> = {
   'chat.notice.resumed': 'Oturum devam ettirildi',
   'chat.notice.forked': 'Oturum yeni bir konuşma olarak sürdürüldü',
   'chat.notice.spawnFailed': 'Claude başlatılamadı',
+  'chat.notice.resumeFailed': 'Oturum devam ettirilemedi',
+  'chat.notice.versionMismatch': 'CLI sürümü test edilenden farklı',
   'chat.exitCode': 'çıkış kodu {code}',
   'chat.stderr': 'Hata çıktısı',
   'chat.approvals': 'Bekleyen onaylar',

@@ -34,6 +34,8 @@ export interface ServerSettings {
   projectsRoot: string;          // '' = no filter
   language: 'en' | 'tr'; statuslineBridge: boolean;
   claudePath: string;            // '' = search PATH; else an absolute path to the claude binary
+  codexPath: string;             // same rule for the codex binary
+  agyPath: string;               // same rule for the agy binary
 }
 export type EventKind = 'done' | 'err' | 'stuck' | 'limit';
 export type LimitKey = 'claude.fiveHour' | 'claude.weekly' | 'codex.fiveHour' | 'codex.weekly'
@@ -46,7 +48,7 @@ export type EventText =
 export const AGY_INCOMPLETE = 'agy:incomplete';
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings;
-      controlled: ControlledSession[] }
+      controlled: ControlledSession[]; providers: ProviderInfo[] }
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
   | { type: 'event'; kind: EventKind; msg: string /* JSON of EventText */; agentId: string | null }
@@ -55,6 +57,8 @@ export type ServerMsg =
   | { type: 'conv'; targetId: string; lines: ConvLine[]; older: boolean; reset: boolean; hasMore: boolean; requestId?: number }
   | { type: 'diff'; targetId: string; files: FileDiff[] }
   | { type: 'daily'; daily: DailyTokens[] } | { type: 'settings'; settings: ServerSettings }
+  // Provider availability, re-sent after a settings change (phase 3).
+  | { type: 'providers'; providers: ProviderInfo[] }
   // Controlled sessions (phase 2). `ctl` carries the full current state of one session.
   | { type: 'ctl'; session: ControlledSession }
   // Chat timeline: reset = replace (chatSubscribe), older = prepend (chatOlder), neither = append.
@@ -67,7 +71,7 @@ export type ClientMsg =
   | { type: 'older'; targetId: string; beforeSeq: number; requestId?: number }
   | { type: 'settings'; settings: ServerSettings } | { type: 'refreshAgy' }
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.
-  | { type: 'ctlCreate'; requestId: number; provider: 'claude'; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
+  | { type: 'ctlCreate'; requestId: number; provider: Provider; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
   | { type: 'ctlSend'; sessionId: string; text: string; requestId?: number }
   | { type: 'ctlApprove'; sessionId: string; approvalId: string; answer: ApprovalAnswer; requestId?: number }
   | { type: 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart'; sessionId: string; requestId?: number }
@@ -81,9 +85,32 @@ export type ApprovalAnswer =
   | { decision: 'answer'; answers: Record<string, string> }; // AskUserQuestion
 /** starting → idle on init; running after send; waiting while approvals are pending; error after a crash; ended after end. */
 export type CtlStatus = 'starting' | 'idle' | 'running' | 'waiting' | 'error' | 'ended';
+/**
+ * A question the CLI asks the user, normalized per provider. The answer is `answers[id] = chosen label`
+ * (or the typed text when `allowOther`). Claude: id = the question text.
+ */
+export interface Question {
+  id: string; header: string | null; question: string;
+  options: { label: string; description: string | null }[]; multiSelect: boolean; allowOther: boolean;
+}
+/** What a provider can apply; anything else is rejected with `unsupported`, never ignored. */
+export interface ProviderCapabilities {
+  /** Permission modes this provider can apply. */
+  permissionModes: readonly PermissionMode[];
+  /** A change is applied to the running process; false = the process is closed and resumed lazily. */
+  liveModel: boolean; liveEffort: boolean; livePermissionMode: boolean;
+  /** false when an "always" answer would persist outside the session. */
+  allowSession: boolean;
+  /** The app picks the native session id (Claude `--session-id`); false = the CLI reports it at init. */
+  chooseSessionId: boolean;
+}
+/** `available` = the binary resolves now. */
+export interface ProviderInfo { provider: Provider; available: boolean; efforts: string[]; capabilities: ProviderCapabilities }
 export interface PendingApproval {
   id: string; sessionId: string; tool: string; kind: 'tool' | 'plan' | 'question';
   summary: string; detail: string /* JSON, plan text or unified diff, ≤ 16 000 chars */; canAllowSession: boolean; createdAt: number;
+  /** Normalized questions (kind 'question'); the UI renders these, not the provider input. */
+  questions?: Question[];
 }
 export interface ControlledSession {
   id: string; provider: Provider; nativeId: string; cwd: string; title: string;
@@ -94,12 +121,16 @@ export interface ControlledSession {
   /** A provider process is attached. false = resumed lazily (`--resume`) on the next send or restart. */
   live: boolean;
   models: { value: string; label: string }[]; efforts: string[]; pending: PendingApproval[];
+  capabilities: ProviderCapabilities;
+  /** Context usage the CLI last reported (phase 3 `usage`); null until known. Not persisted. */
+  tokens: number | null; contextWindow: number | null;
   costUsd: number | null; createdAt: number; endedAt: number | null;
 }
-export type CtlError = 'claude-not-found' | 'invalid-cwd' | 'invalid-input' | 'unknown-session' | 'ended' | 'spawn-failed' | 'busy';
+/** `cli-not-found`: the provider's binary cannot be resolved (`detail` = provider). `unsupported`: outside the provider's capabilities. */
+export type CtlError = 'cli-not-found' | 'invalid-cwd' | 'invalid-input' | 'unknown-session' | 'ended' | 'spawn-failed' | 'busy' | 'unsupported';
 export const DEFAULT_SETTINGS: ServerSettings = {
   stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,
-  projectsRoot: '', language: 'en', statuslineBridge: false, claudePath: '',
+  projectsRoot: '', language: 'en', statuslineBridge: false, claudePath: '', codexPath: '', agyPath: '',
 };
 
 /** Persisted chat timeline entry of a controlled session. seq is assigned by the caller (previous max + 1). */
@@ -111,5 +142,5 @@ export type ChatItem = { seq: number; ts: number } & (
   | { kind: 'toolResult'; toolUseId: string; ok: boolean; text: string; truncated?: true }
   | { kind: 'approval'; approvalId: string; tool: string; summary: string; decision: 'allow' | 'allowSession' | 'deny' | 'answer' | 'cancelled' }
   | { kind: 'turn'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null }
-  | { kind: 'notice'; code: 'exited' | 'resumed' | 'forked' | 'spawnFailed'; detail?: string }
+  | { kind: 'notice'; code: 'exited' | 'resumed' | 'forked' | 'spawnFailed' | 'resumeFailed' | 'versionMismatch'; detail?: string }
 );

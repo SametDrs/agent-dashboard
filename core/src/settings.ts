@@ -9,11 +9,14 @@ const maxPathLength = 1024;
 
 export function parseSettings(value: unknown, mode: 'default' | 'reject'): ServerSettings {
   const fields = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, projectsRoot, language, statuslineBridge, claudePath } = fields;
+  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, projectsRoot, language, statuslineBridge, claudePath, codexPath, agyPath } = fields;
   const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
     if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
     return DEFAULT_SETTINGS[key];
   };
+  // '' = search PATH. Kept as given (the resolver validates it); settings saved before phase 2/3 lack them.
+  const binaryPath = (key: 'claudePath' | 'codexPath' | 'agyPath', value: unknown): string =>
+    typeof value === 'string' && value.length <= maxPathLength && !value.includes(String.fromCharCode(0)) ? value : invalid(key);
 
   return {
     stuckMinutes: typeof stuckMinutes === 'number' && Number.isSafeInteger(stuckMinutes) && stuckMinutes >= 1 && stuckMinutes <= maxMinutes
@@ -28,9 +31,9 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
     projectsRoot: typeof projectsRoot === 'string' ? projectsRoot.trim() : invalid('projectsRoot'),
     language: language === 'en' || language === 'tr' ? language : invalid('language'),
     statuslineBridge: typeof statuslineBridge === 'boolean' ? statuslineBridge : invalid('statuslineBridge'),
-    // '' = search PATH. Kept as given (the resolver validates it); settings saved before phase 2 lack it.
-    claudePath: typeof claudePath === 'string' && claudePath.length <= maxPathLength && !claudePath.includes(String.fromCharCode(0))
-        ? claudePath : invalid('claudePath'),
+    claudePath: binaryPath('claudePath', claudePath),
+    codexPath: binaryPath('codexPath', codexPath),
+    agyPath: binaryPath('agyPath', agyPath),
   };
 }
 

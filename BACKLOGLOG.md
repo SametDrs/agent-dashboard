@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 3 Task 3: provider-neutral core
+
+- Commit: not committed yet (manager commits). Writer: coder-critical. Reviewer: manager DONE WHEN.
+- `core/src/providers/capabilities.ts` (capability table + known efforts); `ProviderCapabilities`, `Question`, `ProviderInfo` in `shared/types.ts`; `NeedsRestartError`, `setEffort?`, events `approval.cancelled`/`usage`/`notice`, `init.efforts?`, `StartOptions.sessionId: string | null`. Manager: adapters per provider (wrong `provider` rejected), `unsupported`, native_id '' rule + silent adoption, `load()` ends id-less records, live effort via `setEffort` (confirm/reconcile gained `effort`), restart-type changes for non-live capabilities, NeedsRestartError handling, `providerOf()`. Hub: `providers` in snapshot and after settings, `cli-not-found` detail = provider. Claude adapter: `control_cancel_request` -> `approval.cancelled` (closes the phase 2 deferred item), AskUserQuestion -> `questions` (id = question text). UI: `ctl.error.cli-not-found`/`unsupported`, notice keys `resumeFailed`/`versionMismatch` (en/tr).
+- Probe overrides of the plan: agy effort is live (`thought_level`), agy `allowSession: false`, agy modes map to ask/acceptEdits/plan with bypass via `NeedsRestartError`; Codex plan mode unsupported.
+- Tests: full `npx vitest run` 514 passed, 2 skipped; `tsc --noEmit` clean; `npm run e2e` 13 passed.
+
 ## 2026-11-30 — Phase 3 Task 2: agy ACP control probe and fixtures
 
 - Commit: not committed yet (manager commits). Writer: coder. Reviewer: manager DONE WHEN.

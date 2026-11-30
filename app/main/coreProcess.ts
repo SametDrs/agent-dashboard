@@ -77,8 +77,10 @@ export async function startCore(dataDir: string, events: CoreEvents = {}, signal
     const job = createProcessJob();
     const args = [`--data-dir=${dataDir}`];
     if (testHooks() && process.env['AD_E2E_HOME']) args.push(`--home=${home}`);
-    // e2e only: a fake claude command (JSON array); core validates it.
-    if (testHooks() && process.env['AD_E2E_CLAUDE_COMMAND']) args.push(`--claude-command=${process.env['AD_E2E_CLAUDE_COMMAND']}`);
+    // e2e only: fake provider commands (JSON arrays); core validates them.
+    for (const [env, flag] of [['AD_E2E_CLAUDE_COMMAND', 'claude-command'], ['AD_E2E_CODEX_COMMAND', 'codex-command'], ['AD_E2E_AGY_COMMAND', 'agy-command']] as const) {
+      if (testHooks() && process.env[env]) args.push(`--${flag}=${process.env[env]}`);
+    }
     let proc: UtilityProcess;
     try {
       proc = utilityProcess.fork(path.join(here, 'core.js'), args, { serviceName: 'core', stdio: 'pipe' });

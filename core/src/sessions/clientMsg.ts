@@ -27,7 +27,7 @@ const answer = z.union([
 
 const schemas = {
   ctlCreate: z.object({
-    type: z.literal('ctlCreate'), requestId, provider: z.literal('claude'),
+    type: z.literal('ctlCreate'), requestId, provider: z.enum(['claude', 'codex', 'agy']),
     cwd: z.string().min(1).max(4096).refine(noNul),
     model: model.nullable(), effort: effort.nullable(), permissionMode,
   }),

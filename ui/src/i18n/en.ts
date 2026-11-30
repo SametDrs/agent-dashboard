@@ -166,7 +166,8 @@ export const en = {
   'bypass.confirm': 'Turn on full auto',
   'bypass.dismiss': 'Cancel',
 
-  'ctl.error.claude-not-found': 'The claude command was not found. Install Claude Code or set its path in Settings.',
+  'ctl.error.cli-not-found': 'The CLI command was not found. Install it or set its path in Settings.',
+  'ctl.error.unsupported': 'This provider does not support that setting.',
   'ctl.error.invalid-cwd': 'The folder does not exist or is not a directory.',
   'ctl.error.invalid-input': 'The request was rejected as invalid.',
   'ctl.error.unknown-session': 'This session no longer exists.',
@@ -206,6 +207,8 @@ export const en = {
   'chat.notice.resumed': 'Session resumed',
   'chat.notice.forked': 'Session continued as a new conversation',
   'chat.notice.spawnFailed': 'Claude could not be started',
+  'chat.notice.resumeFailed': 'The session could not be resumed',
+  'chat.notice.versionMismatch': 'The CLI version differs from the tested one',
   'chat.exitCode': 'exit code {code}',
   'chat.stderr': 'Error output',
   'chat.approvals': 'Pending approvals',

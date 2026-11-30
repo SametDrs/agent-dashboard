@@ -15,7 +15,7 @@ const session = {
 } satisfies Session;
 const snapshot: Extract<ServerMsg, { type: 'snapshot' }> = {
   type: 'snapshot', agents: [agent], sessions: [], limits: initialDashState.limits,
-  daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' }, controlled: [],
+  daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' }, controlled: [], providers: [],
 };
 const line = (seq: number): ConvLine => ({ seq, kind: 'out', text: `l${seq}` } as ConvLine);
 
@@ -207,6 +207,8 @@ test('an older reply without a requestId is dropped', () => {
 const ctl: ControlledSession = {
   id: 'c1', provider: 'claude', nativeId: 'n1', cwd: '/w', title: 'T', model: null, resolvedModel: null, effort: null,
   permissionMode: 'ask', status: 'idle', live: true, models: [], efforts: [], pending: [], costUsd: null, createdAt: 1, endedAt: null,
+  capabilities: { permissionModes: ['ask', 'acceptEdits', 'plan', 'bypass'], liveModel: true, liveEffort: false, livePermissionMode: true, allowSession: true, chooseSessionId: true },
+  tokens: null, contextWindow: null,
 };
 const item = (seq: number, text = `m${seq}`): ChatItem => ({ seq, ts: seq, kind: 'assistant', text });
 const chatMsg = (items: ChatItem[], extra: Partial<Extract<ServerMsg, { type: 'chat' }>> = {}): ServerMsg =>

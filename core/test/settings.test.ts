@@ -82,3 +82,21 @@ test('claudePath defaults to empty, keeps a valid path as given and survives a r
   saveSettings(db, withPath);
   expect(loadSettings(db)).toEqual(withPath);
 });
+
+test('codexPath/agyPath parse and default', () => {
+  expect(DEFAULT_SETTINGS).toMatchObject({ codexPath: '', agyPath: '' });
+  // settings saved before phase 3 lack them
+  db.setSetting('server', JSON.stringify({ ...DEFAULT_SETTINGS, codexPath: undefined, agyPath: undefined, claudePath: 'C:/c.exe' }));
+  expect(loadSettings(db)).toMatchObject({ codexPath: '', agyPath: '', claudePath: 'C:/c.exe' });
+  const withPaths = { ...DEFAULT_SETTINGS, codexPath: 'C:/tools/codex.exe', agyPath: ' D:/agy/agy.exe' };
+  expect(parseSettings(withPaths, 'reject')).toEqual(withPaths);
+  saveSettings(db, withPaths);
+  expect(loadSettings(db)).toEqual(withPaths);
+  for (const key of ['codexPath', 'agyPath'] as const) {
+    expect(parseSettings({ ...DEFAULT_SETTINGS, [key]: 'x'.repeat(1024) }, 'reject')[key]).toHaveLength(1024);
+    for (const bad of [5, 'x'.repeat(1025), 'a' + String.fromCharCode(0) + 'b']) {
+      expect(() => parseSettings({ ...DEFAULT_SETTINGS, [key]: bad }, 'reject')).toThrow(`Invalid setting: ${key}`);
+      expect(parseSettings({ ...DEFAULT_SETTINGS, [key]: bad }, 'default')[key]).toBe('');
+    }
+  }
+});
