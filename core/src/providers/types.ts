@@ -1,9 +1,8 @@
 // Provider-neutral control interface. Phase 2 implements Claude (`claude/adapter.ts`); Codex and agy follow in phase 3.
-import type { Provider } from '../../../shared/types'
+import type { ApprovalAnswer, PermissionMode, Provider } from '../../../shared/types'
 
-export type { Provider }
+export type { ApprovalAnswer, PermissionMode, Provider }
 
-export type PermissionMode = 'ask' | 'acceptEdits' | 'plan' | 'bypass'
 export const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'acceptEdits', 'plan', 'bypass']
 
 export interface StartOptions {
@@ -25,10 +24,6 @@ export interface ApprovalAsk {
   input: unknown
   canAllowSession: boolean
 }
-
-export type ApprovalAnswer =
-  | { decision: 'allow' | 'allowSession' | 'deny'; message?: string }
-  | { decision: 'answer'; answers: Record<string, string> } // AskUserQuestion
 
 export type AdapterEvent =
   /**

@@ -4,10 +4,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import type { ClientMsg, ServerMsg } from '../../shared/types';
+import type { ClientMsg, ControlledSession, ServerMsg } from '../../shared/types';
 import * as bridge from '../src/bridge/statusline';
+import { openAppDb, type AppDb } from '../src/db';
 import { CoreHub } from '../src/hub';
 import { paths } from '../src/paths';
+import { SessionManager } from '../src/sessions/manager';
+import { createSessionRepo } from '../src/sessions/repo';
 import { JsonlTail } from '../src/util/jsonlTail';
 import { DatabaseSync } from '../src/util/sqlite';
 import { localDay } from '../src/watcher';
@@ -494,4 +497,172 @@ test('an install that finds a foreign owner is not reported as enabled', async (
   await client.next('settings');
   expect((await client.next('settings')).settings.statuslineBridge).toBe(false);
   expect(client.inbox.filter(m => m.type === 'settings' && m.settings.statuslineBridge)).toEqual([]);
+});
+
+// ---- controlled sessions (phase 2 Task 5) ----
+
+const fakeClaude = join(__dirname, 'helpers', 'fakeClaude.mjs');
+const fixture = (name: string) => join(__dirname, 'fixtures', 'claude-stream', name);
+type Conn = Awaited<ReturnType<typeof connect>>;
+
+async function startClaudeHub(fixtureName: string) {
+  const created = new CoreHub({ home, dataDir, claudeCommand: [process.execPath, fakeClaude, '--fixture', fixture(fixtureName)] });
+  hub = created;
+  await created.start();
+  return created;
+}
+async function waitCtl(client: Conn, pred: (s: ControlledSession) => boolean, timeout = 5000) {
+  let found: ControlledSession | undefined;
+  await vi.waitFor(() => {
+    found = client.inbox.filter(m => m.type === 'ctl').map(m => (m as Extract<ServerMsg, { type: 'ctl' }>).session).find(pred);
+    expect(found).toBeDefined();
+  }, { timeout, interval: 10 });
+  return found!;
+}
+async function createSession(client: Conn, requestId = 1) {
+  client.send({ type: 'ctlCreate', requestId, provider: 'claude', cwd: home, model: null, effort: null, permissionMode: 'ask' });
+  const reply = await client.next('ctlReply', 5000);
+  expect(reply).toMatchObject({ requestId, ok: true });
+  return reply.sessionId!;
+}
+
+test('snapshot includes controlled sessions with pending approvals', async () => {
+  await startClaudeHub('approval-allow.ndjson');
+  const client = await connect();
+  expect((await client.next('snapshot')).controlled).toEqual([]);
+  const id = await createSession(client);
+  await waitCtl(client, s => s.id === id && s.status === 'idle');
+  client.send({ type: 'ctlSend', sessionId: id, text: 'Create a file hello.txt containing hi. Use the Write tool.' });
+  const waiting = await waitCtl(client, s => s.id === id && s.status === 'waiting');
+  expect(waiting.pending).toEqual([expect.objectContaining({ tool: 'Write', kind: 'tool', sessionId: id })]);
+  // a renderer reload: a fresh client gets the pending approval in its snapshot and can answer it
+  client.close();
+  const reloaded = await connect();
+  const snap = await reloaded.next('snapshot');
+  expect(snap.controlled).toEqual([expect.objectContaining({ id, status: 'waiting', live: true, pending: waiting.pending })]);
+  reloaded.send({ type: 'chatSubscribe', sessionId: id });
+  expect((await reloaded.next('chat')).items.map(i => i.kind)).toContain('user');
+  reloaded.send({ type: 'ctlApprove', sessionId: id, approvalId: waiting.pending[0].id, answer: { decision: 'allow' } });
+  await waitCtl(reloaded, s => s.id === id && s.status === 'idle' && s.pending.length === 0);
+  await vi.waitFor(() => {
+    const appended = reloaded.inbox.filter(m => m.type === 'chat' && !m.reset).flatMap(m => (m as Extract<ServerMsg, { type: 'chat' }>).items);
+    expect(appended.map(i => i.kind)).toEqual(expect.arrayContaining(['approval', 'toolResult', 'assistant', 'turn']));
+  });
+  // the fake CLI answers with the requested session id: no spurious fork
+  const all = reloaded.inbox.filter(m => m.type === 'chat').flatMap(m => (m as Extract<ServerMsg, { type: 'chat' }>).items);
+  expect(all.filter(i => i.kind === 'notice' && i.code === 'forked')).toEqual([]);
+  expect((await waitCtl(reloaded, s => s.id === id)).nativeId).toBe(id);
+});
+
+test('ctlCreate replies claude-not-found when the binary cannot be resolved and the hub keeps serving', async () => {
+  await startHub();
+  const client = await connect();
+  const snap = await client.next('snapshot');
+  const missing = process.platform === 'win32' ? join(home, 'missing', 'claude.exe') : join(home, 'missing', 'claude');
+  client.send({ type: 'settings', settings: { ...snap.settings, claudePath: missing } });
+  expect((await client.next('settings')).settings.claudePath).toBe(missing);
+  client.send({ type: 'ctlCreate', requestId: 4, provider: 'claude', cwd: home, model: null, effort: null, permissionMode: 'ask' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: false, error: 'claude-not-found' });
+  client.send({ type: 'ctlCreate', requestId: 5, provider: 'claude', cwd: join(home, 'nope'), model: null, effort: null, permissionMode: 'ask' });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 5, ok: false, error: 'invalid-cwd' });
+  expect((await (await connect()).next('snapshot')).controlled).toEqual([]);
+});
+
+async function seedSession(count: number) {
+  const db = openAppDb(dataDir);
+  const repo = createSessionRepo(db);
+  const id = '00000000-0000-4000-8000-0000000000aa';
+  repo.insert({ id, provider: 'claude', nativeId: id, cwd: home, model: null, effort: null, permissionMode: 'ask',
+    parentId: null, title: 'seeded', createdAt: 1, updatedAt: 1, endedAt: null });
+  for (let seq = 0; seq < count; seq++) repo.appendItem(id, { seq, ts: seq, kind: 'user', text: `m${seq}` });
+  db.close();
+  return id;
+}
+
+test('chatSubscribe returns the latest page', async () => {
+  const id = await seedSession(450);
+  await startHub();
+  const client = await connect();
+  const snap = await client.next('snapshot');
+  expect(snap.controlled).toEqual([expect.objectContaining({ id, status: 'idle', live: false, title: 'seeded' })]);
+  client.send({ type: 'chatSubscribe', sessionId: id });
+  const page = await client.next('chat');
+  expect(page).toMatchObject({ sessionId: id, reset: true, older: false, hasMore: true });
+  expect(page.items.map(i => i.seq)).toEqual(Array.from({ length: 200 }, (_, i) => 250 + i));
+  // unknown sessions are ignored
+  client.send({ type: 'chatSubscribe', sessionId: 'nope' });
+  await delay(30);
+  expect(client.inbox.filter(m => m.type === 'chat')).toEqual([]);
+});
+
+test('chatOlder pages back', async () => {
+  const id = await seedSession(450);
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'chatOlder', sessionId: id, beforeSeq: 250, requestId: 7 });
+  const older = await client.next('chat');
+  expect(older).toMatchObject({ sessionId: id, reset: false, older: true, hasMore: true, requestId: 7 });
+  expect(older.items.map(i => i.seq)).toEqual(Array.from({ length: 200 }, (_, i) => 50 + i));
+  client.send({ type: 'chatOlder', sessionId: id, beforeSeq: 50 });
+  const first = await client.next('chat');
+  expect(first).toMatchObject({ older: true, hasMore: false });
+  expect(first.items.map(i => i.seq)).toEqual(Array.from({ length: 50 }, (_, i) => i));
+});
+
+test('invalid ctl messages are ignored and the client keeps working', async () => {
+  const id = await seedSession(3);
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  for (const msg of [
+    { type: 'ctlCreate' }, { type: 'ctlCreate', requestId: 1, provider: 'codex', cwd: home, model: null, effort: null, permissionMode: 'ask' },
+    { type: 'ctlCreate', requestId: 1.5, provider: 'claude', cwd: home, model: null, effort: null, permissionMode: 'ask' },
+    { type: 'ctlCreate', requestId: 1, provider: 'claude', cwd: home, model: '--evil', effort: null, permissionMode: 'ask' },
+    { type: 'ctlCreate', requestId: 1, provider: 'claude', cwd: home, model: null, effort: null, permissionMode: 'yolo' },
+    { type: 'ctlSend', sessionId: id, text: 5 }, { type: 'ctlSend', sessionId: id, text: '' }, { type: 'ctlSend', text: 'x' },
+    { type: 'ctlApprove', sessionId: id, approvalId: 'a', answer: { decision: 'maybe' } },
+    { type: 'ctlApprove', sessionId: id, approvalId: 'a', answer: { decision: 'answer', answers: { q: 1 } } },
+    { type: 'ctlSet', sessionId: id, model: ' x' }, { type: 'ctlSet', sessionId: id, permissionMode: 'root' },
+    { type: 'ctlInterrupt' }, { type: 'ctlEnd', sessionId: 9 }, { type: 'ctlRestart', sessionId: '' },
+    { type: 'chatOlder', sessionId: id, beforeSeq: 'x' }, { type: 'chatOlder', sessionId: id, beforeSeq: 1.5 },
+    { type: 'chatSubscribe' }, { type: 'ctlSend', sessionId: id, text: 'x', requestId: 'r' },
+  ]) {
+    expect(() => client.push(msg)).not.toThrow();
+  }
+  await delay(50);
+  expect(client.inbox.filter(m => ['ctl', 'ctlReply', 'chat', 'chatDelta'].includes(m.type))).toEqual([]);
+  // valid messages still work, including error replies
+  client.send({ type: 'ctlSend', sessionId: 'nope', text: 'x', requestId: 9 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 9, ok: false, error: 'unknown-session' });
+  client.send({ type: 'chatSubscribe', sessionId: id });
+  expect((await client.next('chat')).items.map(i => i.seq)).toEqual([0, 1, 2]);
+  client.send({ type: 'ctlEnd', sessionId: id, requestId: 10 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 10, ok: true, sessionId: id });
+  expect((await waitCtl(client, s => s.status === 'ended')).id).toBe(id);
+});
+
+test('stop() closes live sessions before the db', async () => {
+  await startClaudeHub('approval-allow.ndjson');
+  const client = await connect();
+  await client.next('snapshot');
+  const id = await createSession(client);
+  await waitCtl(client, s => s.id === id && s.status === 'idle' && s.live);
+  const order: string[] = [];
+  const closeAll = SessionManager.prototype.closeAll;
+  vi.spyOn(SessionManager.prototype, 'closeAll').mockImplementation(async function (this: SessionManager) {
+    order.push('closeAll');
+    await closeAll.call(this);
+    order.push('closeAll done');
+  });
+  const db = (hub as unknown as { db: AppDb }).db;
+  const dbClose = db.close.bind(db);
+  vi.spyOn(db, 'close').mockImplementation(() => { order.push('db.close'); dbClose(); });
+  await hub!.stop();
+  expect(order).toEqual(['closeAll', 'closeAll done', 'db.close']);
+  // closeAll does not end the session
+  const reopened = openAppDb(dataDir);
+  try {
+    expect(createSessionRepo(reopened).open().map(r => r.id)).toEqual([id]);
+  } finally { reopened.close(); }
 });

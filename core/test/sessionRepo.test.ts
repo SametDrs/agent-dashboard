@@ -52,6 +52,19 @@ test('insert/open/update; ended sessions are excluded from open()', () => {
   expect(repo.open()).toHaveLength(1);
 });
 
+test('remove deletes the session and its items only', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  repo.insert(rec('a'));
+  repo.insert(rec('b'));
+  repo.appendItem('a', user(0));
+  repo.appendItem('b', user(0));
+  repo.remove('a');
+  expect(repo.open().map(r => r.id)).toEqual(['b']);
+  expect(repo.lastSeq('a')).toBe(-1);
+  expect(repo.lastSeq('b')).toBe(0);
+});
+
 test('page returns newest-first windows in ascending order with hasMore', () => {
   db = openAppDb(dir);
   const repo = createSessionRepo(db);

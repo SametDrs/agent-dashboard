@@ -29,7 +29,7 @@ test('an empty projects root is valid and means no filter', () => {
   expect(parseSettings({ ...DEFAULT_SETTINGS, projectsRoot: '' }, 'reject').projectsRoot).toBe('');
 });
 
-test.each([['language', 'de'], ['statuslineBridge', 'yes']])('rejects invalid %s', (key, value) => {
+test.each([['language', 'de'], ['statuslineBridge', 'yes'], ['claudePath', 5], ['claudePath', 'x'.repeat(1025)], ['claudePath', 'a' + String.fromCharCode(0) + 'b']])('rejects invalid %s', (key, value) => {
   expect(() => parseSettings({ ...DEFAULT_SETTINGS, [key]: value }, 'reject')).toThrow(`Invalid setting: ${key}`);
 });
 
@@ -71,3 +71,14 @@ test.each([['stuckMinutes', 2 ** 53], ['stuckMinutes', 1e9], ['agyIntervalMin', 
   'rejects out-of-range %s=%s', (key, value) => {
     expect(() => parseSettings({ ...DEFAULT_SETTINGS, [key]: value }, 'reject')).toThrow(`Invalid setting: ${key}`);
   });
+
+test('claudePath defaults to empty, keeps a valid path as given and survives a reload', () => {
+  expect(DEFAULT_SETTINGS.claudePath).toBe('');
+  db.setSetting('server', JSON.stringify({ stuckMinutes: 3 }));
+  expect(loadSettings(db).claudePath).toBe('');
+  const withPath = { ...DEFAULT_SETTINGS, claudePath: ' C:/tools/claude.exe' };
+  expect(parseSettings(withPath, 'reject').claudePath).toBe(' C:/tools/claude.exe');
+  expect(parseSettings({ ...DEFAULT_SETTINGS, claudePath: 'x'.repeat(1024) }, 'reject').claudePath).toHaveLength(1024);
+  saveSettings(db, withPath);
+  expect(loadSettings(db)).toEqual(withPath);
+});

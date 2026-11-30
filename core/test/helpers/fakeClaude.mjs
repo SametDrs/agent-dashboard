@@ -16,6 +16,8 @@
 //   --ignore-eof       never exit on stdin EOF (tests close() kill path)
 //   --grandchild       on exit, leave a grandchild holding stdout/stderr that writes a garbage line and
 //                      a `result` line ~1.3 s later, then exits at ~1.6 s
+//   --keep-session-id  replay the fixture's own session_id values; by default every top-level session_id
+//                      in an `out` message is rewritten to the --session-id / --resume value (no fork)
 //
 // First stdout line: {"type":"fake_argv","argv":[...],"cwd":"..."}.
 import { spawn } from 'node:child_process'
@@ -32,6 +34,9 @@ const exitAfter = flag('--exit-after') !== undefined ? Number(flag('--exit-after
 const garbage = argv.includes('--garbage')
 const ignoreEof = argv.includes('--ignore-eof')
 const grandchild = argv.includes('--grandchild')
+const keepSessionId = argv.includes('--keep-session-id')
+// The id the client asked for (--session-id <uuid> for a new session, --resume <uuid> for a resume).
+const sessionId = flag('--session-id') ?? flag('--resume')
 
 if (!fixture) {
   process.stderr.write('fakeClaude: --fixture missing\n')
@@ -132,6 +137,8 @@ async function main() {
       let line
       if (s.msg !== undefined) {
         let msg = s.msg
+        // Fixtures carry their own session_id; reply with the one the client asked for unless --keep-session-id.
+        if (sessionId && !keepSessionId && typeof msg.session_id === 'string') msg = { ...msg, session_id: sessionId }
         if (msg.type === 'control_response' && idMap.has(msg.response?.request_id)) {
           msg = { ...msg, response: { ...msg.response, request_id: idMap.get(msg.response.request_id) } }
         }

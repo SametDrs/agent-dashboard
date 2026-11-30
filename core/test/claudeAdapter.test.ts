@@ -186,7 +186,8 @@ describe('claude adapter: spawn', () => {
 
 describe('claude adapter: stream', () => {
   it('emits init, deltas, assistant, turn.end for new-session.ndjson', { timeout: T }, async () => {
-    const r = run('new-session.ndjson')
+    // --keep-session-id: the fixture's own session_id differs from SID (a deliberate fork signal)
+    const r = run('new-session.ndjson', {}, ['--keep-session-id'])
     const init = await r.next('init')
     expect(init.nativeId).toBe(SID)
     expect(init.model).toBeNull()

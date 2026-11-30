@@ -14,12 +14,28 @@ function arg(name: string): string | undefined {
   return process.argv.find(a => a.startsWith(prefix))?.slice(prefix.length);
 }
 
+/**
+ * `--claude-command=<json array of strings>`: a fixed Claude command instead of the resolved binary.
+ * E2E only: ignored unless AD_E2E=1 (main passes it only from its test hooks as well).
+ */
+function claudeCommand(): string[] | undefined {
+  const raw = arg('claude-command');
+  if (raw === undefined || process.env['AD_E2E'] !== '1') return undefined;
+  const parsed: unknown = JSON.parse(raw);
+  const nul = String.fromCharCode(0);
+  if (!Array.isArray(parsed) || parsed.length === 0
+    || !parsed.every(s => typeof s === 'string' && s.length > 0 && !s.includes(nul))) {
+    throw new Error('invalid --claude-command: expected a non-empty JSON array of non-empty strings without NUL');
+  }
+  return parsed as string[];
+}
+
 function run() {
   const parent = (process as unknown as { parentPort?: ParentPort }).parentPort;
   if (!parent) throw new Error('core must run as an Electron utilityProcess (no parentPort)');
   const dataDir = arg('data-dir');
   if (!dataDir) throw new Error('missing --data-dir=<path>');
-  const hub = new CoreHub({ home: arg('home') || os.homedir(), dataDir });
+  const hub = new CoreHub({ home: arg('home') || os.homedir(), dataDir, claudeCommand: claudeCommand() });
   const abort = new AbortController();
   let started = false;
   let stopping = false;

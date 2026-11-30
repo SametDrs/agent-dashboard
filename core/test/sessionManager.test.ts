@@ -1,0 +1,755 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import type { ChatItem, ControlledSession } from '../../shared/types';
+import { openAppDb, type AppDb } from '../src/db';
+import type { AdapterEvent, ApprovalAnswer, PermissionMode, ProviderAdapter, ProviderSession, StartOptions } from '../src/providers/types';
+import { SessionManager, TEXT_CAP, type CreateRequest } from '../src/sessions/manager';
+import { createSessionRepo, type SessionRepo } from '../src/sessions/repo';
+
+class FakeSession implements ProviderSession {
+  sent: string[] = [];
+  responses: { id: string; answer: ApprovalAnswer }[] = [];
+  interrupts = 0;
+  models: string[] = [];
+  modes: PermissionMode[] = [];
+  closed = 0;
+  exited = false;
+  private open = new Set<string>();
+  constructor(private readonly onEvent: (e: AdapterEvent) => void) {}
+  emit(e: AdapterEvent) {
+    if (e.type === 'exit') this.exited = true;
+    if (e.type === 'turn.end') this.open.clear();
+    this.onEvent(e);
+  }
+  init(nativeId: string, model: string | null = null) {
+    this.emit({ type: 'init', nativeId, model, models: [{ value: 'opus', label: 'Opus' }] });
+  }
+  ask(id: string, tool: string, input: unknown, canAllowSession = false) {
+    this.open.add(id);
+    const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'tool';
+    this.emit({ type: 'approval.request', ask: { id, tool, toolUseId: null, kind, input, canAllowSession } });
+  }
+  send(text: string) { this.sent.push(text); }
+  respond(id: string, answer: ApprovalAnswer) {
+    if (this.exited || !this.open.has(id)) return false;
+    this.open.delete(id);
+    this.responses.push({ id, answer });
+    return true;
+  }
+  async interrupt() { this.interrupts++; }
+  async setModel(model: string) { this.models.push(model); }
+  async setPermissionMode(mode: PermissionMode) { this.modes.push(mode); }
+  close() {
+    this.closed++;
+    if (!this.exited) this.emit({ type: 'exit', code: 0, stderrTail: '' });
+    return Promise.resolve();
+  }
+}
+
+function fakeAdapter() {
+  const starts: { opts: StartOptions; session: FakeSession }[] = [];
+  const adapter: ProviderAdapter = {
+    provider: 'claude',
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    start(opts, onEvent) {
+      const session = new FakeSession(onEvent);
+      starts.push({ opts, session });
+      return session;
+    },
+  };
+  return { adapter, starts, last: () => starts[starts.length - 1].session };
+}
+
+let dir: string;
+let cwd: string;
+let db: AppDb;
+let repo: SessionRepo;
+let clock: number;
+let published: ControlledSession[];
+let chats: { sessionId: string; items: ChatItem[] }[];
+let deltas: { sessionId: string; text: string }[];
+let managers: SessionManager[];
+
+function makeManager(adapter: ProviderAdapter | null | (() => ProviderAdapter | null)) {
+  const m = new SessionManager({
+    repo, adapters: { claude: adapter }, now: () => ++clock,
+    publish: s => { published.push(s); },
+    chat: (sessionId, items) => { chats.push({ sessionId, items }); },
+    delta: (sessionId, text) => { deltas.push({ sessionId, text }); },
+    log: () => {},
+  });
+  managers.push(m);
+  return m;
+}
+const base: Omit<CreateRequest, 'cwd'> = { provider: 'claude', model: null, effort: null, permissionMode: 'ask' };
+const items = (id: string) => repo.page(id, null, 1000).items;
+const strip = (list: ChatItem[]) => list.map(({ seq: _s, ts: _t, ...rest }) => rest);
+const lastState = (id: string) => [...published].reverse().find(s => s.id === id)!;
+
+async function created(m: SessionManager, opts: Partial<typeof base> = {}) {
+  const r = await m.create({ ...base, cwd, ...opts });
+  if (!r.ok) throw new Error(`create failed: ${r.error}`);
+  return r.sessionId;
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'dashboard-mgr-'));
+  cwd = join(dir, 'proje çalışma');
+  mkdirSync(cwd);
+  db = openAppDb(join(dir, 'data'));
+  repo = createSessionRepo(db);
+  clock = 1000;
+  published = [];
+  chats = [];
+  deltas = [];
+  managers = [];
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const m of managers) await m.closeAll();
+  db.close();
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+test('create persists and publishes starting→idle', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m, { model: 'opus', effort: 'high', permissionMode: 'acceptEdits' });
+  expect(f.starts).toHaveLength(1);
+  expect(f.starts[0].opts).toEqual({ cwd, model: 'opus', effort: 'high', permissionMode: 'acceptEdits', sessionId: id, resume: false });
+  expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  const [rec] = repo.open();
+  expect(rec).toMatchObject({ id, nativeId: id, cwd, model: 'opus', effort: 'high', permissionMode: 'acceptEdits', title: basename(cwd), endedAt: null });
+  expect(lastState(id)).toMatchObject({ status: 'starting', live: true, pending: [], efforts: ['low', 'medium', 'high', 'xhigh', 'max'] });
+  f.last().init(id);
+  expect(lastState(id)).toMatchObject({ status: 'idle', live: true, models: [{ value: 'opus', label: 'Opus' }] });
+  expect(m.list()).toEqual([lastState(id)]);
+});
+
+test('invalid cwd', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const file = join(dir, 'file.txt');
+  writeFileSync(file, 'x');
+  for (const bad of [join(dir, 'missing'), file, 'relative/dir']) {
+    expect(await m.create({ ...base, cwd: bad })).toEqual({ ok: false, error: 'invalid-cwd' });
+  }
+  expect(f.starts).toHaveLength(0);
+  expect(repo.open()).toEqual([]);
+});
+
+test('claude not found', async () => {
+  expect(await makeManager(null).create({ ...base, cwd })).toEqual({ ok: false, error: 'claude-not-found' });
+  expect(await makeManager(() => null).create({ ...base, cwd })).toEqual({ ok: false, error: 'claude-not-found' });
+  expect(repo.open()).toEqual([]);
+});
+
+test('an effort outside the adapter list is rejected without spawning', async () => {
+  const f = fakeAdapter();
+  expect(await makeManager(f.adapter).create({ ...base, cwd, effort: 'turbo' })).toEqual({ ok: false, error: 'invalid-input' });
+  expect(f.starts).toHaveLength(0);
+});
+
+test('a throwing adapter.start is spawn-failed and leaves no record', async () => {
+  const adapter: ProviderAdapter = { provider: 'claude', efforts: [], start: () => { throw new Error('bad model'); } };
+  expect(await makeManager(adapter).create({ ...base, cwd })).toEqual({ ok: false, error: 'spawn-failed', detail: 'bad model' });
+  expect(repo.open()).toEqual([]);
+});
+
+test('send appends a user item and goes running', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  const text = 'Merhaba dünya 👋 ' + 'x'.repeat(80);
+  expect(m.send(id, text)).toBeNull();
+  expect(f.last().sent).toEqual([text]);
+  expect(strip(items(id))).toEqual([{ kind: 'user', text }]);
+  expect(chats.at(-1)).toMatchObject({ sessionId: id, items: [{ kind: 'user', text, seq: 0 }] });
+  expect(lastState(id)).toMatchObject({ status: 'running', title: text.slice(0, 60) });
+  expect(repo.open()[0].title).toBe(text.slice(0, 60));
+  // the CLI queues a message sent during a turn
+  expect(m.send(id, 'again')).toBeNull();
+  expect(f.last().sent).toEqual([text, 'again']);
+  expect(strip(items(id)).at(-1)).toEqual({ kind: 'user', text: 'again' });
+  expect(lastState(id).status).toBe('running');
+  expect(m.send('nope', 'x')).toBe('unknown-session');
+  f.last().emit({ type: 'turn.end', ok: true, interrupted: false, durationMs: 5, costUsd: 0.25 });
+  expect(lastState(id)).toMatchObject({ status: 'idle', costUsd: 0.25 });
+  expect(m.send(id, 'second')).toBeNull();
+  expect(repo.open()[0].title).toBe(text.slice(0, 60));
+});
+
+test('deltas are coalesced to one per 50 ms', async () => {
+  vi.useFakeTimers();
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'hi');
+  const s = f.last();
+  s.emit({ type: 'delta', text: 'Mer' });
+  s.emit({ type: 'delta', text: 'ha' });
+  s.emit({ type: 'delta', text: 'ba' });
+  expect(deltas).toEqual([]);
+  vi.advanceTimersByTime(49);
+  expect(deltas).toEqual([]);
+  vi.advanceTimersByTime(1);
+  expect(deltas).toEqual([{ sessionId: id, text: 'Merhaba' }]);
+  s.emit({ type: 'delta', text: ' 🌍' });
+  vi.advanceTimersByTime(50);
+  expect(deltas.map(d => d.text)).toEqual(['Merhaba', 'Merhaba 🌍']);
+  s.emit({ type: 'delta', text: '!' });
+  s.emit({ type: 'assistant', text: 'Merhaba 🌍!' });
+  expect(deltas.map(d => d.text)).toEqual(['Merhaba', 'Merhaba 🌍', '']);
+  vi.advanceTimersByTime(200);
+  expect(deltas).toHaveLength(3);
+  expect(strip(items(id)).at(-1)).toEqual({ kind: 'assistant', text: 'Merhaba 🌍!' });
+  // deltas are never persisted
+  expect(items(id).filter(i => i.kind === 'assistant')).toHaveLength(1);
+});
+
+test('approval → waiting → approve → running', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'list files');
+  f.last().ask('req-1', 'Bash', { command: 'ls -la' });
+  expect(lastState(id)).toMatchObject({ status: 'waiting' });
+  expect(lastState(id).pending).toEqual([{
+    id: 'req-1', sessionId: id, tool: 'Bash', kind: 'tool', summary: 'ls -la',
+    detail: JSON.stringify({ command: 'ls -la' }, null, 2), canAllowSession: false, createdAt: expect.any(Number),
+  }]);
+  expect(m.approve(id, 'req-1', { decision: 'allow' })).toBeNull();
+  expect(f.last().responses).toEqual([{ id: 'req-1', answer: { decision: 'allow' } }]);
+  expect(lastState(id)).toMatchObject({ status: 'running', pending: [] });
+  expect(strip(items(id)).at(-1)).toEqual({ kind: 'approval', approvalId: 'req-1', tool: 'Bash', summary: 'ls -la', decision: 'allow' });
+  // a second answer to the same id is ignored
+  expect(m.approve(id, 'req-1', { decision: 'deny' })).toBeNull();
+  expect(f.last().responses).toHaveLength(1);
+  expect(items(id).filter(i => i.kind === 'approval')).toHaveLength(1);
+});
+
+test('an answer that does not fit the approval kind keeps it pending', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  f.last().ask('req-1', 'Write', { file_path: 'a.txt', content: 'x' });
+  expect(m.approve(id, 'req-1', { decision: 'answer', answers: { q: 'a' } })).toBe('invalid-input');
+  expect(lastState(id)).toMatchObject({ status: 'waiting' });
+  expect(lastState(id).pending).toHaveLength(1);
+  expect(f.last().responses).toEqual([]);
+});
+
+test('approval summary and detail per tool, detail capped', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  const s = f.last();
+  s.ask('e', 'Edit', { file_path: 'C:/w/a.ts', old_string: 'one\ntwo\nthree', new_string: 'one\nTWO\nthree' });
+  s.ask('w', 'Write', { file_path: 'C:/w/b.ts', content: Array.from({ length: 300 }, (_, i) => `line ${i}`).join('\n') });
+  s.ask('p', 'ExitPlanMode', { plan: '# Plan\n- step' });
+  s.ask('q', 'AskUserQuestion', { questions: [{ question: 'Which?', options: [{ label: 'A' }] }] });
+  s.ask('big', 'Other', { blob: 'y'.repeat(40_000) });
+  s.ask('mx', 'MultiEdit', { file_path: 'C:/w/c.ts', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd' }] });
+  const pending = Object.fromEntries(lastState(id).pending.map(p => [p.id, p]));
+  expect(pending.e.summary).toBe('C:/w/a.ts');
+  expect(pending.e.detail).toContain('-two');
+  expect(pending.e.detail).toContain('+TWO');
+  expect(pending.e.detail).toContain(' one');
+  expect(pending.w.summary).toBe('C:/w/b.ts');
+  expect(pending.w.detail.split('\n')).toHaveLength(200);
+  expect(pending.w.detail.startsWith('line 0\n')).toBe(true);
+  expect(pending.p).toMatchObject({ kind: 'plan', summary: 'ExitPlanMode', detail: '# Plan\n- step' });
+  expect(pending.q).toMatchObject({ kind: 'question', detail: JSON.stringify([{ question: 'Which?', options: [{ label: 'A' }] }], null, 2) });
+  expect(pending.big.summary).toBe('Other');
+  expect(pending.big.detail).toHaveLength(16_000);
+  expect(pending.mx.detail).toContain('-a');
+  expect(pending.mx.detail).toContain('+d');
+});
+
+test('persisted text fields are capped at 16 000 chars with truncated', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  const long = 'é'.repeat(15_999) + '😀' + 'z'.repeat(100);
+  m.send(id, long);
+  f.last().emit({ type: 'assistant', text: long });
+  f.last().emit({ type: 'tool.call', toolUseId: 't1', name: 'Bash', input: { command: 'echo' } });
+  f.last().emit({ type: 'tool.result', toolUseId: 't1', ok: true, text: 'r'.repeat(20_000) });
+  f.last().emit({ type: 'assistant', text: 'short' });
+  const [user, assistant, tool, result, short] = items(id);
+  expect(f.last().sent).toEqual([long]); // the CLI gets the full text
+  expect(user).toMatchObject({ kind: 'user', truncated: true });
+  expect((user as { text: string }).text.length).toBeLessThanOrEqual(16_000);
+  expect(assistant).toMatchObject({ kind: 'assistant', truncated: true });
+  // never ends in half a surrogate pair
+  const a = (assistant as { text: string }).text;
+  expect(a.length).toBe(15_999);
+  expect(tool).toEqual(expect.objectContaining({ kind: 'tool', toolUseId: 't1', name: 'Bash', summary: 'echo' }));
+  expect(result).toMatchObject({ kind: 'toolResult', ok: true, truncated: true });
+  expect((result as { text: string }).text).toHaveLength(16_000);
+  expect(short).not.toHaveProperty('truncated');
+});
+
+test('exit cancels pending approvals and records notice', async () => {
+  vi.useFakeTimers();
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  f.last().emit({ type: 'delta', text: 'part' });
+  f.last().ask('req-1', 'Write', { file_path: 'a.txt', content: 'x' });
+  f.last().emit({ type: 'exit', code: 1, stderrTail: 'boom çöp' });
+  const tail = strip(items(id)).slice(-2);
+  expect(tail[0]).toEqual({ kind: 'approval', approvalId: 'req-1', tool: 'Write', summary: 'a.txt', decision: 'cancelled' });
+  expect(tail[1]).toMatchObject({ kind: 'notice', code: 'exited' });
+  expect(JSON.parse((tail[1] as { detail: string }).detail)).toEqual({ code: 1, stderr: 'boom çöp' });
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false, pending: [] });
+  expect(deltas).toEqual([{ sessionId: id, text: '' }]);
+  vi.advanceTimersByTime(100);
+  expect(deltas).toHaveLength(1);
+  expect(m.approve(id, 'req-1', { decision: 'allow' })).toBeNull();
+  expect(f.last().responses).toEqual([]);
+  // Restart resumes with --resume
+  expect(m.restart(id)).toBeNull();
+  expect(f.starts).toHaveLength(2);
+  expect(f.starts[1].opts).toMatchObject({ resume: true, sessionId: id });
+  expect(strip(items(id)).at(-1)).toEqual({ kind: 'notice', code: 'resumed' });
+  expect(lastState(id)).toMatchObject({ status: 'starting', live: true });
+});
+
+test('a clean exit while idle keeps the session idle and not live', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  f.last().emit({ type: 'exit', code: 0, stderrTail: '' });
+  expect(lastState(id)).toMatchObject({ status: 'idle', live: false });
+});
+
+test('an exit before init with no code is recorded as spawnFailed', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().emit({ type: 'exit', code: null, stderrTail: 'spawn ENOENT' });
+  expect(strip(items(id))).toEqual([{ kind: 'notice', code: 'spawnFailed', detail: JSON.stringify({ code: null, stderr: 'spawn ENOENT' }) }]);
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false });
+});
+
+test('turn.end cancels approvals the adapter dropped and goes idle', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  f.last().ask('req-1', 'Write', { file_path: 'a.txt', content: 'x' });
+  f.last().emit({ type: 'turn.end', ok: false, interrupted: true, durationMs: 9, costUsd: null });
+  expect(strip(items(id)).slice(-2)).toEqual([
+    { kind: 'approval', approvalId: 'req-1', tool: 'Write', summary: 'a.txt', decision: 'cancelled' },
+    { kind: 'turn', ok: false, interrupted: true, durationMs: 9, costUsd: null },
+  ]);
+  expect(lastState(id)).toMatchObject({ status: 'idle', pending: [], live: true });
+});
+
+test('interrupt is forwarded only while running or waiting', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  expect(m.interrupt(id)).toBeNull(); // starting
+  f.last().init(id);
+  expect(m.interrupt(id)).toBeNull(); // idle
+  expect(f.last().interrupts).toBe(0);
+  m.send(id, 'go');
+  expect(m.interrupt(id)).toBeNull();
+  expect(f.last().interrupts).toBe(1);
+  f.last().ask('r', 'Write', { file_path: 'a', content: '' });
+  expect(m.interrupt(id)).toBeNull();
+  expect(f.last().interrupts).toBe(2);
+  expect(m.interrupt('nope')).toBe('unknown-session');
+});
+
+test('load() restores open sessions as idle and not live; send resumes with resume:true and a resumed notice', async () => {
+  const f = fakeAdapter();
+  const first = makeManager(f.adapter);
+  const id = await created(first, { model: 'opus', effort: 'low' });
+  f.last().init(id);
+  first.send(id, 'one');
+  await first.closeAll();
+  expect(repo.open()).toHaveLength(1); // closeAll does not end sessions
+
+  const f2 = fakeAdapter();
+  const m = makeManager(f2.adapter);
+  m.load();
+  expect(m.list()).toEqual([expect.objectContaining({ id, status: 'idle', live: false, pending: [], model: 'opus', effort: 'low', title: 'one' })]);
+  expect(f2.starts).toHaveLength(0);
+  expect(m.send(id, 'two')).toBeNull();
+  expect(f2.starts).toHaveLength(1);
+  expect(f2.starts[0].opts).toEqual({ cwd, model: 'opus', effort: 'low', permissionMode: 'ask', sessionId: id, resume: true });
+  expect(f2.last().sent).toEqual(['two']);
+  const after = strip(items(id));
+  expect(after.slice(-2)).toEqual([{ kind: 'notice', code: 'resumed' }, { kind: 'user', text: 'two' }]);
+  expect(lastState(id)).toMatchObject({ status: 'running', live: true });
+  // init after the send leaves the running status alone
+  f2.last().init(id);
+  expect(lastState(id).status).toBe('running');
+});
+
+test('a resume while the closing process is still alive waits for its exit', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  let release!: () => void;
+  const s0 = f.last();
+  s0.close = () => { s0.closed++; return new Promise<void>(r => { release = () => { s0.emit({ type: 'exit', code: 0, stderrTail: '' }); r(); }; }); };
+  expect(m.set(id, { effort: 'high' })).toBeNull();
+  expect(s0.closed).toBe(1);
+  expect(m.send(id, 'hello')).toBeNull();
+  expect(f.starts).toHaveLength(1); // not before the old process is gone
+  expect(lastState(id)).toMatchObject({ status: 'running', live: true });
+  release();
+  await vi.waitFor(() => expect(f.starts).toHaveLength(2));
+  expect(f.starts[1].opts).toMatchObject({ resume: true, effort: 'high' });
+  expect(f.last().sent).toEqual(['hello']);
+});
+
+test('forked native id is recorded', async () => {
+  const f = fakeAdapter();
+  const first = makeManager(f.adapter);
+  const id = await created(first);
+  await first.closeAll();
+  const f2 = fakeAdapter();
+  const m = makeManager(f2.adapter);
+  m.load();
+  m.send(id, 'hi');
+  const forked = '11111111-2222-4333-8444-555555555555';
+  f2.last().init(id);
+  f2.last().init(forked);
+  expect(repo.open()[0].nativeId).toBe(forked);
+  expect(lastState(id).nativeId).toBe(forked);
+  expect(strip(items(id)).at(-1)).toEqual({ kind: 'notice', code: 'forked' });
+  expect(items(id).filter(i => i.kind === 'notice' && i.code === 'forked')).toHaveLength(1);
+  f2.last().emit({ type: 'exit', code: 0, stderrTail: '' });
+  m.send(id, 'again');
+  expect(f2.starts[1].opts).toMatchObject({ resume: true, sessionId: forked });
+});
+
+test('end marks ended_at and excludes the session from the next load()', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  f.last().ask('r', 'Write', { file_path: 'a', content: '' });
+  expect(m.end(id)).toBeNull();
+  expect(f.last().closed).toBe(1);
+  expect(lastState(id)).toMatchObject({ status: 'ended', live: false, pending: [], endedAt: expect.any(Number) });
+  expect(strip(items(id)).at(-1)).toMatchObject({ kind: 'approval', decision: 'cancelled' });
+  expect(repo.open()).toEqual([]);
+  expect(m.send(id, 'x')).toBe('ended');
+  expect(m.restart(id)).toBe('ended');
+  expect(m.set(id, { model: 'opus' })).toBe('ended');
+  expect(m.end(id)).toBe('ended');
+  const next = makeManager(fakeAdapter().adapter);
+  next.load();
+  expect(next.list()).toEqual([]);
+});
+
+test('effort change while running is rejected as busy', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  expect(m.set(id, { effort: 'high' })).toBe('busy');
+  f.last().ask('r', 'Write', { file_path: 'a', content: '' });
+  expect(m.set(id, { effort: 'high', model: 'opus' })).toBe('busy');
+  expect(f.last().models).toEqual([]);
+  expect(repo.open()[0].effort).toBeNull();
+  expect(m.set(id, { effort: 'turbo' })).toBe('invalid-input');
+});
+
+test('effort change while idle closes the process and resumes lazily with the new effort', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  expect(m.set(id, { effort: 'max' })).toBeNull();
+  expect(f.last().closed).toBe(1);
+  expect(lastState(id)).toMatchObject({ status: 'idle', live: false, effort: 'max' });
+  expect(repo.open()[0].effort).toBe('max');
+  expect(items(id).filter(i => i.kind === 'notice' && i.code === 'exited')).toEqual([]);
+  m.send(id, 'go');
+  await vi.waitFor(() => expect(f.starts).toHaveLength(2));
+  expect(f.starts[1].opts).toMatchObject({ resume: true, effort: 'max' });
+});
+
+test('model and permission mode go to the live process, or only to the record when not live', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  expect(m.set(id, { model: 'sonnet', permissionMode: 'plan' })).toBeNull();
+  expect(f.last().models).toEqual(['sonnet']);
+  expect(f.last().modes).toEqual(['plan']);
+  expect(repo.open()[0]).toMatchObject({ model: 'sonnet', permissionMode: 'plan' });
+  expect(lastState(id)).toMatchObject({ model: 'sonnet', permissionMode: 'plan', status: 'running' });
+  f.last().emit({ type: 'exit', code: 0, stderrTail: '' });
+  expect(m.set(id, { model: 'opus', permissionMode: 'bypass' })).toBeNull();
+  expect(f.starts).toHaveLength(1);
+  expect(repo.open()[0]).toMatchObject({ model: 'opus', permissionMode: 'bypass' });
+});
+
+test('closeAll closes every live session without ending it and ignores late events', async () => {
+  vi.useFakeTimers();
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const a = await created(m);
+  const b = await created(m);
+  f.starts[0].session.init(a);
+  m.send(a, 'go');
+  f.starts[0].session.emit({ type: 'delta', text: 'x' });
+  await m.closeAll();
+  expect(f.starts.map(s => s.session.closed)).toEqual([1, 1]);
+  expect(repo.open().map(r => r.id).sort()).toEqual([a, b].sort());
+  const before = items(a).length;
+  f.starts[0].session.emit({ type: 'assistant', text: 'late' });
+  vi.advanceTimersByTime(100);
+  expect(items(a)).toHaveLength(before);
+  expect(deltas.filter(d => d.text === 'x')).toEqual([]);
+  expect(m.send(a, 'after')).toBe('spawn-failed');
+});
+
+test('a listener that throws never breaks the manager', async () => {
+  const f = fakeAdapter();
+  const m = new SessionManager({
+    repo, adapters: { claude: f.adapter }, now: () => ++clock,
+    publish: () => { throw new Error('publish'); }, chat: () => { throw new Error('chat'); }, delta: () => {},
+    log: () => {},
+  });
+  managers.push(m);
+  const r = await m.create({ ...base, cwd });
+  expect(r.ok).toBe(true);
+  const id = (r as { sessionId: string }).sessionId;
+  expect(() => f.last().init(id)).not.toThrow();
+  expect(m.send(id, 'go')).toBeNull();
+  expect(m.list()[0].status).toBe('running');
+});
+
+// ---- review fixes ----
+
+test('send while waiting keeps waiting; activity after turn.end means the CLI runs a queued message', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'one');
+  f.last().ask('req-1', 'Bash', { command: 'ls' });
+  expect(m.send(id, 'two')).toBeNull();
+  expect(f.last().sent).toEqual(['one', 'two']);
+  expect(lastState(id)).toMatchObject({ status: 'waiting', pending: [expect.objectContaining({ id: 'req-1' })] });
+  f.last().emit({ type: 'turn.end', ok: true, interrupted: false, durationMs: 1, costUsd: null });
+  expect(lastState(id).status).toBe('idle');
+  f.last().emit({ type: 'tool.call', toolUseId: 't1', name: 'Bash', input: { command: 'pwd' } });
+  expect(lastState(id).status).toBe('running');
+});
+
+test('a restart whose resume fails leaves error, not a stuck running state', async () => {
+  const f = fakeAdapter();
+  let available = true;
+  const m = makeManager(() => (available ? f.adapter : null));
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  available = false;
+  expect(m.restart(id)).toBe('claude-not-found');
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false });
+  expect(m.set(id, { effort: 'high' })).toBeNull();
+  expect(m.send(id, 'x')).toBe('claude-not-found');
+  available = true;
+  expect(m.send(id, 'y')).toBeNull();
+  await vi.waitFor(() => expect(f.starts).toHaveLength(2));
+  expect(f.last().sent).toEqual(['y']);
+});
+
+test('interrupt during a deferred resume drops the queued prompt and never spawns', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  let release!: () => void;
+  const s0 = f.last();
+  s0.close = () => { s0.closed++; return new Promise<void>(r => { release = () => { s0.emit({ type: 'exit', code: 0, stderrTail: '' }); r(); }; }); };
+  m.set(id, { effort: 'high' });
+  m.send(id, 'hello');
+  expect(m.interrupt(id)).toBeNull();
+  expect(lastState(id)).toMatchObject({ status: 'idle', live: false });
+  release();
+  await new Promise(r => setTimeout(r, 20));
+  expect(f.starts).toHaveLength(1);
+  expect(m.send(id, 'again')).toBeNull();
+  expect(f.starts).toHaveLength(2);
+  expect(f.last().sent).toEqual(['again']);
+});
+
+test('streaming text is capped and stops flushing once capped', async () => {
+  vi.useFakeTimers();
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  f.last().emit({ type: 'delta', text: 'a'.repeat(TEXT_CAP - 10) });
+  f.last().emit({ type: 'delta', text: 'b'.repeat(100) });
+  expect(m.currentDelta(id).length).toBeLessThanOrEqual(TEXT_CAP);
+  vi.advanceTimersByTime(50);
+  expect(deltas).toHaveLength(1);
+  expect(deltas[0].text.length).toBeLessThanOrEqual(TEXT_CAP);
+  f.last().emit({ type: 'delta', text: 'c'.repeat(100) });
+  vi.advanceTimersByTime(50);
+  expect(deltas).toHaveLength(1);
+  expect(m.currentDelta('nope')).toBe('');
+});
+
+test('the resolved init model is exposed without changing the requested model', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id, null);
+  expect(lastState(id)).toMatchObject({ model: null, resolvedModel: null });
+  f.last().init(id, 'claude-opus-9');
+  expect(lastState(id)).toMatchObject({ model: null, resolvedModel: 'claude-opus-9' });
+  expect(repo.open()[0].model).toBeNull();
+  f.last().init(id, null); // a later init without a model keeps the known one
+  expect(lastState(id).resolvedModel).toBe('claude-opus-9');
+  m.set(id, { model: 'haiku' });
+  expect(lastState(id)).toMatchObject({ model: 'haiku', resolvedModel: null });
+});
+
+test('a failing database write while detaching still closes every process', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const a = await created(m);
+  const b = await created(m);
+  for (const [i, id] of [a, b].entries()) {
+    f.starts[i].session.init(id);
+    m.send(id, 'go');
+    f.starts[i].session.ask(`r${i}`, 'Bash', { command: 'ls' });
+  }
+  repo.appendItem = () => { throw new Error('disk I/O error'); };
+  await m.closeAll();
+  expect(f.starts.map(s => s.session.closed)).toEqual([1, 1]);
+});
+
+test('notice details stay valid JSON within the cap', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  const nul = String.fromCharCode(0);
+  const stderr = nul.repeat(TEXT_CAP) + '"end"';
+  f.last().emit({ type: 'exit', code: 1, stderrTail: stderr });
+  const notice = items(id).at(-1) as Extract<ChatItem, { kind: 'notice' }>;
+  expect(notice.code).toBe('exited');
+  expect(notice.detail!.length).toBeLessThanOrEqual(TEXT_CAP);
+  const parsed = JSON.parse(notice.detail!);
+  expect(parsed.code).toBe(1);
+  expect(parsed.stderr.endsWith('"end"')).toBe(true);
+});
+
+test('a rejected live model or mode change is reverted', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m, { permissionMode: 'bypass' });
+  f.last().init(id);
+  f.last().setModel = async () => { throw new Error('timeout'); };
+  f.last().setPermissionMode = async () => { throw new Error('timeout'); };
+  expect(m.set(id, { model: 'opus', permissionMode: 'ask' })).toBeNull();
+  expect(lastState(id)).toMatchObject({ model: 'opus', permissionMode: 'ask' });
+  await vi.waitFor(() => expect(lastState(id)).toMatchObject({ model: null, permissionMode: 'bypass' }));
+  expect(repo.open()[0]).toMatchObject({ model: null, permissionMode: 'bypass' });
+});
+
+test('after closeAll every call is refused without touching the database', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  m.send(id, 'go');
+  f.last().ask('r', 'Bash', { command: 'ls' });
+  await m.closeAll();
+  const writes = vi.fn(() => { throw new Error('closed db'); });
+  repo.update = writes;
+  repo.appendItem = writes;
+  expect(m.set(id, { model: 'opus' })).toBe('ended');
+  expect(m.end(id)).toBe('ended');
+  expect(m.approve(id, 'r', { decision: 'allow' })).toBe('ended');
+  expect(m.interrupt(id)).toBe('ended');
+  expect(m.send(id, 'x')).toBe('spawn-failed');
+  expect(m.restart(id)).toBe('spawn-failed');
+  expect(writes).not.toHaveBeenCalled();
+});
+
+test('an exit emitted synchronously inside start is not overwritten by the dead process', async () => {
+  const sessions: FakeSession[] = [];
+  const adapter: ProviderAdapter = {
+    provider: 'claude', efforts: [],
+    start(_opts, onEvent) {
+      const s = new FakeSession(onEvent);
+      sessions.push(s);
+      s.emit({ type: 'exit', code: null, stderrTail: 'ENOENT' });
+      return s;
+    },
+  };
+  const m = makeManager(adapter);
+  const id = await created(m);
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false });
+  expect(strip(items(id))).toEqual([{ kind: 'notice', code: 'spawnFailed', detail: JSON.stringify({ code: null, stderr: 'ENOENT' }) }]);
+  expect(sessions[0].closed).toBe(1);
+  expect(m.send(id, 'hi')).toBe('spawn-failed');
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false });
+  expect(sessions[1].sent).toEqual([]);
+});
+
+test('a throwing start leaves no record and no items', async () => {
+  const adapter: ProviderAdapter = { provider: 'claude', efforts: [], start: () => { throw new Error('bad'); } };
+  const m = makeManager(adapter);
+  expect(await m.create({ ...base, cwd })).toMatchObject({ ok: false, error: 'spawn-failed' });
+  expect(m.list()).toEqual([]);
+  expect(repo.open()).toEqual([]);
+});
+
+test('resume checks the cwd and records resumed only after a successful start', async () => {
+  const f = fakeAdapter();
+  const first = makeManager(f.adapter);
+  const id = await created(first);
+  await first.closeAll();
+  let fail = true;
+  const adapter: ProviderAdapter = {
+    provider: 'claude', efforts: [],
+    start(opts, onEvent) { if (fail) throw new Error('bad'); return f.adapter.start(opts, onEvent); },
+  };
+  const m = makeManager(adapter);
+  m.load();
+  const before = items(id).length;
+  expect(m.send(id, 'hi')).toBe('spawn-failed');
+  expect(strip(items(id).slice(before)).map(i => i.kind === 'notice' ? i.code : i.kind)).toEqual(['spawnFailed']);
+  rmSync(cwd, { recursive: true, force: true });
+  fail = false;
+  const n = items(id).length;
+  expect(m.send(id, 'hi')).toBe('invalid-cwd');
+  expect(m.restart(id)).toBe('invalid-cwd');
+  expect(items(id)).toHaveLength(n);
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false });
+});

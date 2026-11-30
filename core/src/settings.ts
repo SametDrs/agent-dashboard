@@ -5,10 +5,11 @@ import type { AppDb } from './db';
 export const DEFAULT_SETTINGS: ServerSettings = { ...sharedDefaults };
 const settingsKey = 'server';
 const maxMinutes = 7 * 24 * 60; // one week; keeps timers and thresholds sane
+const maxPathLength = 1024;
 
 export function parseSettings(value: unknown, mode: 'default' | 'reject'): ServerSettings {
   const fields = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, projectsRoot, language, statuslineBridge } = fields;
+  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, projectsRoot, language, statuslineBridge, claudePath } = fields;
   const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
     if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
     return DEFAULT_SETTINGS[key];
@@ -27,6 +28,9 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
     projectsRoot: typeof projectsRoot === 'string' ? projectsRoot.trim() : invalid('projectsRoot'),
     language: language === 'en' || language === 'tr' ? language : invalid('language'),
     statuslineBridge: typeof statuslineBridge === 'boolean' ? statuslineBridge : invalid('statuslineBridge'),
+    // '' = search PATH. Kept as given (the resolver validates it); settings saved before phase 2 lack it.
+    claudePath: typeof claudePath === 'string' && claudePath.length <= maxPathLength && !claudePath.includes(String.fromCharCode(0))
+        ? claudePath : invalid('claudePath'),
   };
 }
 

@@ -1,12 +1,18 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import type { ConvLine, ServerMsg, ServerSettings } from '../../shared/types';
+import type { ChatItem, ConvLine, CtlError, ServerMsg, ServerSettings } from '../../shared/types';
 import { AgyUsagePoller, runAgyUsage } from './agyUsage';
 import { installBridge, uninstallBridge } from './bridge/statusline';
 import { DailyTokens } from './daily';
 import { openAppDb, type AppDb } from './db';
 import { paths, type Paths } from './paths';
 import { bridgeBackupPath } from './process/recoverBridge';
+import { createClaudeAdapter } from './providers/claude/adapter';
+import { resolveClaudeBinary } from './providers/resolveBinary';
+import type { ProviderAdapter } from './providers/types';
+import { parseCtlMsg, isCtlType, type CtlClientMsg } from './sessions/clientMsg';
+import { SessionManager } from './sessions/manager';
+import { createSessionRepo } from './sessions/repo';
 import { loadSettings, parseSettings, saveSettings } from './settings';
 import { Store } from './store';
 import { DashboardWatcher, localDay } from './watcher';
@@ -18,7 +24,12 @@ export interface CoreClient {
   /** Releases the transport; must not throw for an already closed client. */
   close(): void;
 }
-export interface HubOptions { home: string; dataDir: string }
+export interface HubOptions {
+  home: string;
+  dataDir: string;
+  /** Fixed Claude command (`[command, ...prefixArgs]`), e2e only; otherwise resolved from settings.claudePath. */
+  claudeCommand?: string[];
+}
 
 const pageSize = 500;
 const maxSubscriptions = 64;
@@ -42,6 +53,11 @@ export class CoreHub {
   private readonly backup: string;
   private readonly abort = new AbortController();
   private readonly subscriptions = new Map<CoreClient, Map<string, number>>();
+  /** Per client: subscribed controlled session id -> last chat seq sent. */
+  private readonly chatCursors = new WeakMap<CoreClient, Map<string, number>>();
+  private readonly claudeCommand: string[] | undefined;
+  private fixedClaude: ProviderAdapter | undefined;
+  private manager: SessionManager | undefined;
   private ready = false;
   private owner = false;
   /** The bridge state the user asked for; settings.statuslineBridge turns true only once installed. */
@@ -65,7 +81,9 @@ export class CoreHub {
     this.dataDir = opts.dataDir;
     this.roots = paths(this.home);
     this.backup = bridgeBackupPath(this.dataDir);
-    this.store = new Store(() => this.daily?.last7(localDay(Date.now())) ?? []);
+    // An empty command means "not fixed": the binary is resolved from settings.
+    this.claudeCommand = opts.claudeCommand && opts.claudeCommand.length > 0 ? opts.claudeCommand.slice() : undefined;
+    this.store = new Store(() => this.daily?.last7(localDay(Date.now())) ?? [], () => this.manager?.list() ?? []);
   }
 
   /** Loads settings, starts the watcher, the agy poller and the 5 s tick. */
@@ -77,6 +95,7 @@ export class CoreHub {
     if (this.stopping) { this.close(client); return; }
     const cursors = new Map<string, number>();
     this.subscriptions.set(client, cursors);
+    this.chatCursors.set(client, new Map());
     client.onClose(() => { this.subscriptions.delete(client); });
     client.onMessage(msg => {
       if (!this.ready || !this.subscriptions.has(client)) return;
@@ -188,8 +207,101 @@ export class CoreHub {
     }).catch(error => { console.error('statusline bridge:', error); });
   }
 
+  /** The Claude adapter for a create/resume: the fixed e2e command, else the binary from settings (null = not found). */
+  private claudeAdapter(): ProviderAdapter | null {
+    if (this.claudeCommand) {
+      return this.fixedClaude ??= createClaudeAdapter({ command: this.claudeCommand[0], prefixArgs: this.claudeCommand.slice(1) });
+    }
+    const binary = resolveClaudeBinary(this.settings!.claudePath, process.env);
+    return binary ? createClaudeAdapter({ command: binary, prefixArgs: [] }) : null;
+  }
+
+  /** Appended chat items go to the clients subscribed to the session, past each client's cursor. */
+  private pushChat = (sessionId: string, items: ChatItem[]) => {
+    if (!this.ready) return;
+    for (const client of [...this.subscriptions.keys()]) {
+      const chats = this.chatCursors.get(client);
+      const cursor = chats?.get(sessionId);
+      if (chats === undefined || cursor === undefined) continue;
+      const fresh = items.filter(item => item.seq > cursor);
+      if (fresh.length === 0) continue;
+      chats.set(sessionId, fresh[fresh.length - 1].seq);
+      this.send(client, { type: 'chat', sessionId, items: fresh, reset: false, older: false, hasMore: false });
+    }
+  };
+
+  private pushDelta = (sessionId: string, text: string) => {
+    if (!this.ready) return;
+    for (const client of [...this.subscriptions.keys()]) {
+      if (this.chatCursors.get(client)?.has(sessionId)) this.send(client, { type: 'chatDelta', sessionId, text });
+    }
+  };
+
+  private receiveCtl(client: CoreClient, msg: CtlClientMsg) {
+    const manager = this.manager!;
+    const reply = (requestId: number | undefined, error: CtlError | null, sessionId: string) => {
+      if (requestId === undefined) return;
+      this.send(client, error === null
+        ? { type: 'ctlReply', requestId, ok: true, sessionId }
+        : { type: 'ctlReply', requestId, ok: false, error });
+    };
+    switch (msg.type) {
+      case 'ctlCreate': {
+        const { requestId } = msg;
+        const answer = (m: Extract<ServerMsg, { type: 'ctlReply' }>) => {
+          if (this.ready && this.subscriptions.has(client)) this.send(client, m);
+        };
+        manager.create(msg).then(
+          r => answer(r.ok
+            ? { type: 'ctlReply', requestId, ok: true, sessionId: r.sessionId }
+            : { type: 'ctlReply', requestId, ok: false, error: r.error, ...(r.detail !== undefined ? { detail: r.detail } : {}) }),
+          error => {
+            console.error('CoreHub: create failed:', error);
+            answer({ type: 'ctlReply', requestId, ok: false, error: 'spawn-failed' });
+          });
+        return;
+      }
+      case 'ctlSend': reply(msg.requestId, manager.send(msg.sessionId, msg.text), msg.sessionId); return;
+      case 'ctlApprove': reply(msg.requestId, manager.approve(msg.sessionId, msg.approvalId, msg.answer), msg.sessionId); return;
+      case 'ctlInterrupt': reply(msg.requestId, manager.interrupt(msg.sessionId), msg.sessionId); return;
+      case 'ctlEnd': reply(msg.requestId, manager.end(msg.sessionId), msg.sessionId); return;
+      case 'ctlRestart': reply(msg.requestId, manager.restart(msg.sessionId), msg.sessionId); return;
+      case 'ctlSet': {
+        const { model, effort, permissionMode } = msg;
+        reply(msg.requestId, manager.set(msg.sessionId, { model, effort, permissionMode }), msg.sessionId);
+        return;
+      }
+      case 'chatSubscribe': {
+        const chats = this.chatCursors.get(client);
+        const id = msg.sessionId;
+        if (!chats || !manager.has(id)) return;
+        if (!chats.has(id) && chats.size >= maxSubscriptions) return;
+        const { items, hasMore } = manager.page(id, null);
+        chats.set(id, items.at(-1)?.seq ?? -1);
+        this.send(client, { type: 'chat', sessionId: id, items, reset: true, older: false, hasMore });
+        // A reload mid-stream: show the text streamed so far instead of a blank bubble.
+        const delta = manager.currentDelta(id);
+        if (delta !== '') this.send(client, { type: 'chatDelta', sessionId: id, text: delta });
+        return;
+      }
+      case 'chatUnsubscribe': this.chatCursors.get(client)?.delete(msg.sessionId); return;
+      case 'chatOlder': {
+        if (!manager.has(msg.sessionId)) return;
+        const { items, hasMore } = manager.page(msg.sessionId, msg.beforeSeq);
+        this.send(client, { type: 'chat', sessionId: msg.sessionId, items, reset: false, older: true, hasMore, requestId: msg.requestId });
+        return;
+      }
+    }
+  }
+
   private receive(client: CoreClient, cursors: Map<string, number>, msg: unknown) {
     if (!msg || typeof msg !== 'object' || !('type' in msg)) return;
+    if (isCtlType(msg.type)) {
+      // Invalid controlled-session messages are ignored.
+      const ctl = parseCtlMsg(msg);
+      if (ctl && this.manager) this.receiveCtl(client, ctl);
+      return;
+    }
     if (msg.type === 'refreshAgy') {
       void this.poller?.refresh().catch(error => console.error('agy:', error));
     } else if (msg.type === 'settings' && 'settings' in msg) {
@@ -222,6 +334,14 @@ export class CoreHub {
     this.db = openAppDb(this.dataDir);
     this.settings = loadSettings(this.db);
     this.bridgeWanted = this.settings.statuslineBridge;
+    this.manager = new SessionManager({
+      repo: createSessionRepo(this.db),
+      adapters: { claude: () => this.claudeAdapter() },
+      publish: session => this.broadcast({ type: 'ctl', session }),
+      chat: this.pushChat,
+      delta: this.pushDelta,
+    });
+    this.manager.load();
     this.store.applySettings(this.settings);
     this.daily = new DailyTokens(path.join(this.dataDir, 'daily-tokens.json'));
     this.watcher = new DashboardWatcher(this.roots, this.home, this.store, this.daily, this.stream);
@@ -258,6 +378,8 @@ export class CoreHub {
       this.owner = false;
       await attempt(() => uninstallBridge(this.roots.statuslinePs1, this.backup));
     }
+    // Live CLI processes write chat items until they exit: close them before the db.
+    await attempt(() => this.manager?.closeAll());
     await attempt(() => this.poller?.stop());
     await attempt(() => this.watcher?.close());
     await attempt(() => this.daily?.save());

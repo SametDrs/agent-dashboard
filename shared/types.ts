@@ -33,6 +33,7 @@ export interface ServerSettings {
   stuckMinutes: number; limitPct: number; agyIntervalMin: number; agyOnlyWhenRunning: boolean;
   projectsRoot: string;          // '' = no filter
   language: 'en' | 'tr'; statuslineBridge: boolean;
+  claudePath: string;            // '' = search PATH; else an absolute path to the claude binary
 }
 export type EventKind = 'done' | 'err' | 'stuck' | 'limit';
 export type LimitKey = 'claude.fiveHour' | 'claude.weekly' | 'codex.fiveHour' | 'codex.weekly'
@@ -44,7 +45,9 @@ export type EventText =
 /** Stable value of `Limits.agy.error` when the /usage output lacks the Gemini windows. */
 export const AGY_INCOMPLETE = 'agy:incomplete';
 export type ServerMsg =
-  | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings }
+  | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings;
+      /** Always sent by core; optional only until the renderer handles controlled sessions (phase 2 Task 6). */
+      controlled?: ControlledSession[] }
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
   | { type: 'event'; kind: EventKind; msg: string /* JSON of EventText */; agentId: string | null }
@@ -52,19 +55,57 @@ export type ServerMsg =
   // older: prepend a page requested with 'older'; neither: append lines after the last seq.
   | { type: 'conv'; targetId: string; lines: ConvLine[]; older: boolean; reset: boolean; hasMore: boolean; requestId?: number }
   | { type: 'diff'; targetId: string; files: FileDiff[] }
-  | { type: 'daily'; daily: DailyTokens[] } | { type: 'settings'; settings: ServerSettings };
+  | { type: 'daily'; daily: DailyTokens[] } | { type: 'settings'; settings: ServerSettings }
+  // Controlled sessions (phase 2). `ctl` carries the full current state of one session.
+  | { type: 'ctl'; session: ControlledSession }
+  // Chat timeline: reset = replace (chatSubscribe), older = prepend (chatOlder), neither = append.
+  | { type: 'chat'; sessionId: string; items: ChatItem[]; reset: boolean; older: boolean; hasMore: boolean; requestId?: number }
+  // Accumulated partial text of the current assistant message; '' clears it. Never persisted.
+  | { type: 'chatDelta'; sessionId: string; text: string }
+  | { type: 'ctlReply'; requestId: number; ok: boolean; sessionId?: string; error?: CtlError; detail?: string };
 export type ClientMsg =
   | { type: 'subscribe'; targetId: string } | { type: 'unsubscribe'; targetId: string }
   | { type: 'older'; targetId: string; beforeSeq: number; requestId?: number }
-  | { type: 'settings'; settings: ServerSettings } | { type: 'refreshAgy' };
+  | { type: 'settings'; settings: ServerSettings } | { type: 'refreshAgy' }
+  // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.
+  | { type: 'ctlCreate'; requestId: number; provider: 'claude'; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
+  | { type: 'ctlSend'; sessionId: string; text: string; requestId?: number }
+  | { type: 'ctlApprove'; sessionId: string; approvalId: string; answer: ApprovalAnswer; requestId?: number }
+  | { type: 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart'; sessionId: string; requestId?: number }
+  | { type: 'ctlSet'; sessionId: string; model?: string; effort?: string; permissionMode?: PermissionMode; requestId?: number }
+  | { type: 'chatSubscribe' | 'chatUnsubscribe'; sessionId: string }
+  | { type: 'chatOlder'; sessionId: string; beforeSeq: number; requestId?: number };
+
+export type PermissionMode = 'ask' | 'acceptEdits' | 'plan' | 'bypass';
+export type ApprovalAnswer =
+  | { decision: 'allow' | 'allowSession' | 'deny'; message?: string }
+  | { decision: 'answer'; answers: Record<string, string> }; // AskUserQuestion
+/** starting → idle on init; running after send; waiting while approvals are pending; error after a crash; ended after end. */
+export type CtlStatus = 'starting' | 'idle' | 'running' | 'waiting' | 'error' | 'ended';
+export interface PendingApproval {
+  id: string; sessionId: string; tool: string; kind: 'tool' | 'plan' | 'question';
+  summary: string; detail: string /* JSON, plan text or unified diff, ≤ 16 000 chars */; canAllowSession: boolean; createdAt: number;
+}
+export interface ControlledSession {
+  id: string; provider: Provider; nativeId: string; cwd: string; title: string;
+  model: string | null;
+  /** Model the CLI reported at init (display only); null until known or after a model change. */
+  resolvedModel: string | null;
+  effort: string | null; permissionMode: PermissionMode; status: CtlStatus;
+  /** A provider process is attached. false = resumed lazily (`--resume`) on the next send or restart. */
+  live: boolean;
+  models: { value: string; label: string }[]; efforts: string[]; pending: PendingApproval[];
+  costUsd: number | null; createdAt: number; endedAt: number | null;
+}
+export type CtlError = 'claude-not-found' | 'invalid-cwd' | 'invalid-input' | 'unknown-session' | 'ended' | 'spawn-failed' | 'busy';
 export const DEFAULT_SETTINGS: ServerSettings = {
   stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,
-  projectsRoot: '', language: 'en', statuslineBridge: false,
+  projectsRoot: '', language: 'en', statuslineBridge: false, claudePath: '',
 };
 
 /** Persisted chat timeline entry of a controlled session. seq is assigned by the caller (previous max + 1). */
 export type ChatItem = { seq: number; ts: number } & (
-  | { kind: 'user'; text: string }
+  | { kind: 'user'; text: string; truncated?: true }
   | { kind: 'assistant'; text: string; truncated?: true }
   | { kind: 'tool'; toolUseId: string; name: string; summary: string }
   | { kind: 'toolResult'; toolUseId: string; ok: boolean; text: string; truncated?: true }

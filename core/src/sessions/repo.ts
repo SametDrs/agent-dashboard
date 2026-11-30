@@ -21,6 +21,8 @@ export type SessionPatch = Partial<Omit<SessionRecord, 'id' | 'provider' | 'crea
 
 export interface SessionRepo {
   insert(rec: SessionRecord): void;
+  /** Deletes the session and its chat items (a create whose process never started). */
+  remove(id: string): void;
   update(id: string, patch: SessionPatch): void;
   /** Sessions with ended_at IS NULL, oldest first. */
   open(): SessionRecord[];
@@ -55,6 +57,8 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
   const ins = db.prepare(
     'INSERT INTO controlled_sessions (id, provider, native_id, cwd, model, effort, permission_mode, parent_id, title, created_at, updated_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   );
+  const delSession = db.prepare('DELETE FROM controlled_sessions WHERE id = ?');
+  const delItems = db.prepare('DELETE FROM chat_items WHERE session_id = ?');
   const open = db.prepare('SELECT * FROM controlled_sessions WHERE ended_at IS NULL ORDER BY created_at ASC, rowid ASC');
   const append = db.prepare('INSERT INTO chat_items (session_id, seq, ts, json) VALUES (?, ?, ?, ?)');
   const last = db.prepare('SELECT MAX(seq) AS m FROM chat_items WHERE session_id = ?');
@@ -63,6 +67,10 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
   return {
     insert: r => {
       ins.run(r.id, r.provider, r.nativeId, r.cwd, r.model, r.effort, r.permissionMode, r.parentId, r.title, r.createdAt, r.updatedAt, r.endedAt);
+    },
+    remove: id => {
+      delItems.run(id);
+      delSession.run(id);
     },
     update: (id, patch) => {
       const keys = (Object.keys(patch) as (keyof SessionPatch)[]).filter(k => k in COLUMNS && patch[k] !== undefined);

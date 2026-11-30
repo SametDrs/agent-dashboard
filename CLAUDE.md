@@ -25,11 +25,13 @@ Layout after phase 1 Task 5.
   - `sessions/` — `repo.ts` (`createSessionRepo`: controlled sessions and chat items in `app.db`)
   - `readers/` — `claude`, `codex`, `agy`, `model`, `statusline`
   - `bridge/statusline.ts` — opt-in Claude statusline bridge (install, uninstall, byte-identical restore)
+  - `providers/` — `types.ts` (`ProviderAdapter`), `ndjson.ts`, `resolveBinary.ts`, `claude/` (`protocol.ts` zod schemas, `adapter.ts`)
+  - `sessions/` — `repo.ts` (controlled sessions + chat items in `app.db`), `manager.ts` (`SessionManager`: status machine, lazy resume, approvals, delta coalescing), `clientMsg.ts` (zod schemas for ctl/chat client messages)
   - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`
-- `core/test/` — vitest suites and synthetic fixtures; `helpers/fakeClaude.mjs` replays `fixtures/claude-stream/*.ndjson` as a fake `claude` CLI; `boundary.test.ts` guards that core never imports electron, `app/` or `ui/`
+- `core/test/` — vitest suites and synthetic fixtures (`fixtures/claude-stream/`, fake CLI `helpers/fakeClaude.mjs`); `helpers/fakeClaude.mjs` replays `fixtures/claude-stream/*.ndjson` as a fake `claude` CLI; `boundary.test.ts` guards that core never imports electron, `app/` or `ui/`
 - `core/scripts/unbridge.ts` — restores the statusline from backup
 - `e2e/` — Playwright + Electron smoke tests (`app.spec.ts`, `fixtureHome.ts`); config in `playwright.config.ts`; run by `npm run e2e`, excluded from vitest
-  - `AD_E2E=1` enables main-process test hooks (`AD_E2E_HOME`, `globalThis.__corePid`, `__coreSnapshot`)
+  - `AD_E2E=1` enables main-process test hooks (`AD_E2E_HOME`, `AD_E2E_CLAUDE_COMMAND` → core `--claude-command`, `globalThis.__corePid`, `__coreSnapshot`)
 - `ui/src/` — React 18 renderer: `App.tsx`, `coreStore.ts` (state store over `window.core`), `i18n/` (en/tr dictionaries, `useT`), `components/`, `sound.ts`, `mascots`, `styles.css`
 - `app/main/` — Electron main: `index.ts` (single instance, quit flow), `coreProcess.ts` (utilityProcess + Job Object, one restart), `window.ts` (sandboxed window, new MessageChannel per load)
 - `app/preload/index.ts` — builds to CJS `out/preload/index.cjs`; exposes `window.core`

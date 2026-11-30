@@ -1,0 +1,61 @@
+// zod schemas for the controlled-session client messages (phase 2). Anything that fails to parse is ignored by the hub.
+import { z } from 'zod';
+import type { ClientMsg } from '../../../shared/types';
+
+export type CtlClientMsg = Extract<ClientMsg, { type: `ctl${string}` | `chat${string}` }>;
+
+const NUL = String.fromCharCode(0);
+const noNul = (s: string) => !s.includes(NUL);
+
+const requestId = z.number().int().refine(Number.isSafeInteger);
+const sessionId = z.string().min(1).max(128);
+const permissionMode = z.enum(['ask', 'acceptEdits', 'plan', 'bypass']);
+/** No leading whitespace or `-` (never mistaken for a CLI flag), no NUL. */
+const model = z.string().min(1).max(256).refine(s => noNul(s) && !/^[\s-]/.test(s));
+const effort = z.string().min(1).max(32).refine(noNul);
+/** User messages go to the CLI in full (only the persisted copy is capped). */
+const MAX_SEND = 200_000;
+
+const answer = z.union([
+  z.object({ decision: z.enum(['allow', 'allowSession', 'deny']), message: z.string().max(4000).optional() }),
+  z.object({
+    decision: z.literal('answer'),
+    answers: z.record(z.string().max(4000), z.string().max(4000))
+      .refine(r => Object.keys(r).length <= 32),
+  }),
+]);
+
+const schemas = {
+  ctlCreate: z.object({
+    type: z.literal('ctlCreate'), requestId, provider: z.literal('claude'),
+    cwd: z.string().min(1).max(4096).refine(noNul),
+    model: model.nullable(), effort: effort.nullable(), permissionMode,
+  }),
+  ctlSend: z.object({ type: z.literal('ctlSend'), sessionId, text: z.string().min(1).max(MAX_SEND), requestId: requestId.optional() }),
+  ctlApprove: z.object({
+    type: z.literal('ctlApprove'), sessionId, approvalId: z.string().min(1).max(256), answer, requestId: requestId.optional(),
+  }),
+  ctlInterrupt: z.object({ type: z.literal('ctlInterrupt'), sessionId, requestId: requestId.optional() }),
+  ctlEnd: z.object({ type: z.literal('ctlEnd'), sessionId, requestId: requestId.optional() }),
+  ctlRestart: z.object({ type: z.literal('ctlRestart'), sessionId, requestId: requestId.optional() }),
+  ctlSet: z.object({
+    type: z.literal('ctlSet'), sessionId, model: model.optional(), effort: effort.optional(),
+    permissionMode: permissionMode.optional(), requestId: requestId.optional(),
+  }),
+  chatSubscribe: z.object({ type: z.literal('chatSubscribe'), sessionId }),
+  chatUnsubscribe: z.object({ type: z.literal('chatUnsubscribe'), sessionId }),
+  chatOlder: z.object({
+    type: z.literal('chatOlder'), sessionId, beforeSeq: z.number().int().refine(Number.isSafeInteger), requestId: requestId.optional(),
+  }),
+} satisfies Record<CtlClientMsg['type'], z.ZodType>;
+
+export function isCtlType(type: unknown): type is CtlClientMsg['type'] {
+  return typeof type === 'string' && Object.prototype.hasOwnProperty.call(schemas, type);
+}
+
+/** The validated message, or null when `msg` is not a well-formed controlled-session message. */
+export function parseCtlMsg(msg: unknown): CtlClientMsg | null {
+  if (!msg || typeof msg !== 'object' || !('type' in msg) || !isCtlType(msg.type)) return null;
+  const result = schemas[msg.type].safeParse(msg);
+  return result.success ? result.data as CtlClientMsg : null;
+}
