@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 3 Task 4 — JSON-RPC peer, binary resolvers and fake CLI
+
+- Writer: Codex gpt-6.2-astra xhigh. Hostile self-review completed. Changes are in the working tree.
+- TDD began with the missing peer module and resolver exports. Final targeted run passed 40 tests and skipped the POSIX-only resolver test on Windows. Full Vitest run passed 542 tests with 3 skipped across 45 files. TypeScript passed with zero diagnostics.
+- Codex omits `jsonrpc` and reports unknown methods as `-32600`. The peer preserves that CLI error and answers unsupported inbound requests with `-32601`. Replay keeps the agy approval ID `"1"` and the synthetic Codex approval ID `0` distinct from remapped client IDs.
+- Review reproduced a stack overflow on deeply nested request parameters and a gap in the ACP import guard. Both have regression tests. Child-exit coverage drains the last response and rejects the remaining requests.
+
 ## 2026-11-30 — Phase 3 Task 3: provider-neutral core
 
 - Commit: not committed yet (manager commits). Writer: coder-critical. Reviewer: manager DONE WHEN.

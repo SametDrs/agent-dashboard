@@ -48,6 +48,9 @@ New dependencies are pinned exactly (no `^`).
 
 ## Contracts and gotchas
 
+- `RpcPeer` (`core/src/providers/jsonrpc.ts`) reads complete lines from `createLineReader(peer.push)` and writes one LF-terminated JSON object per message. Set `jsonrpcField` to false for Codex and true for agy ACP. Outgoing request IDs start at 1 and time out after 30 s unless overridden. CLI failures reject with `RpcError` carrying the CLI's code, message and optional data. Unknown response IDs share one warning per peer.
+- CLI request handlers receive the original string or numeric ID as a JavaScript value. Replies echo its exact JSON token. Returning `'unsupported'` sends `-32601` and a handler exception sends `-32603`. The transport owner calls `close(reason)` on child exit or stream failure. Closing clears pending timers, rejects outstanding and future requests with the first reason, and suppresses all later writes including delayed approval replies.
+- Binary resolution for Codex and agy first checks the configured absolute executable path. An invalid non-blank setting returns `null`. With a blank setting, search absolute PATH directories for the native executable (`codex.exe` or `agy.exe` on Windows, executable `codex` or `agy` on POSIX). If Windows PATH has no native Codex binary, check each directory containing `codex.cmd` in PATH order. Use the first `node_modules/@openai/codex*/**/vendor/*/bin/codex.exe` within eight components below `@openai`. The shim only locates the package.
 - `node:sqlite` is imported only via `util/sqlite.ts` (`createRequire`), because vitest/Vite strip the `node:` prefix.
 - Electron postinstall is blocked by npm's install-scripts policy: after `npm install`, run `node node_modules/electron/install.js` once (downloads the binary).
 - Run `agy -p "/usage"` through PowerShell or `execFile`, never Git Bash (path mangling).

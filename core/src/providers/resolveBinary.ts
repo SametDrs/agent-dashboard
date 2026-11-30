@@ -1,4 +1,4 @@
-import { accessSync, constants, statSync } from 'node:fs'
+import { accessSync, constants, readdirSync, statSync, type Dirent } from 'node:fs'
 import path from 'node:path'
 
 function isFile(p: string, needExec: boolean): boolean {
@@ -14,19 +14,35 @@ function isFile(p: string, needExec: boolean): boolean {
 /** Windows: drive-absolute (`C:\…`) or UNC (`\\server\share…`). Rejects drive-relative `C:x` and rooted `\x`. */
 const WIN_ABSOLUTE = /^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/
 
-/**
- * Finds the Claude CLI binary.
- * - A non-blank `settingPath` must be an absolute path to an existing file, else null. On Windows it must be
- *   drive-absolute or UNC and end in `.exe` (case-insensitive; a trailing dot or space is rejected, since
- *   Windows would strip it and could resolve a `.cmd`). It is used as given (not trimmed).
- * - Otherwise the first `claude.exe` (Windows) / `claude` (elsewhere) in an absolute PATH entry. Every
- *   PATH-like key is searched on Windows (`Path`, `PATH`, …, in key order). Relative, drive-relative and
- *   rooted-without-drive entries are skipped (no cwd hijack). `.cmd` shims are not supported in phase 2.
- */
-export function resolveClaudeBinary(
+/** Look for a vendor binary inside a Codex package next to the npm shim. */
+function findVendorExe(dir: string, depth = 0): string | null {
+  let entries: Dirent[]
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+  } catch {
+    return null
+  }
+  for (const entry of entries) {
+    if (depth === 0 && !entry.name.toLowerCase().startsWith('codex')) continue
+    const full = path.win32.join(dir, entry.name)
+    // The executable itself may be eight components below the @openai scope.
+    if (entry.isDirectory() && depth + 1 < 8) {
+      const hit = findVendorExe(full, depth + 1)
+      if (hit) return hit
+    } else if (entry.isFile() && entry.name.toLowerCase() === 'codex.exe' && /\\vendor\\[^\\]+\\bin$/i.test(dir)) {
+      return full
+    }
+  }
+  return null
+}
+
+/** A non-blank setting is authoritative. PATH entries and settings must be absolute;
+ * Windows requires a native .exe, POSIX requires an executable file. */
+function resolveBinary(
+  provider: 'claude' | 'codex' | 'agy',
   settingPath: string,
   env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform = process.platform,
+  platform: NodeJS.Platform,
 ): string | null {
   const win = platform === 'win32'
   const p = win ? path.win32 : path.posix
@@ -38,7 +54,8 @@ export function resolveClaudeBinary(
     return isFile(setting, !win) ? setting : null
   }
   const keys = Object.keys(env).filter((k) => (win ? k.toUpperCase() === 'PATH' : k === 'PATH'))
-  const name = win ? 'claude.exe' : 'claude'
+  const name = win ? provider + '.exe' : provider
+  const codexDirs: string[] = []
   for (const key of keys) {
     const value = env[key]
     if (!value) continue
@@ -47,7 +64,25 @@ export function resolveClaudeBinary(
       if (!dir || dir.includes('\0') || !isAbs(dir)) continue
       const candidate = p.join(dir, name)
       if (isFile(candidate, !win)) return candidate
+      if (win && provider === 'codex') codexDirs.push(dir)
     }
   }
+  for (const dir of codexDirs) {
+    if (!isFile(p.join(dir, 'codex.cmd'), false)) continue
+    const hit = findVendorExe(p.join(dir, 'node_modules', '@openai'))
+    if (hit) return hit
+  }
   return null
+}
+
+export function resolveClaudeBinary(settingPath: string, env: NodeJS.ProcessEnv, platform = process.platform): string | null {
+  return resolveBinary('claude', settingPath, env, platform)
+}
+
+export function resolveCodexBinary(settingPath: string, env: NodeJS.ProcessEnv, platform = process.platform): string | null {
+  return resolveBinary('codex', settingPath, env, platform)
+}
+
+export function resolveAgyBinary(settingPath: string, env: NodeJS.ProcessEnv, platform = process.platform): string | null {
+  return resolveBinary('agy', settingPath, env, platform)
 }

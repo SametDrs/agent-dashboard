@@ -21,15 +21,14 @@ Layout after phase 1 Task 5.
   - `db.ts` — `openAppDb`: SQLite `app.db` (settings table, `user_version` migrations)
   - `process/` — `job.ts` (`ProcessJob`, `createProcessJob`), `jobWin32.ts` (koffi kill-on-close Job Object, lazy-loaded)
   - `watcher.ts`, `store.ts`, `linking.ts`, `daily.ts`, `settings.ts` (persists via `AppDb`), `paths.ts`, `agyUsage.ts`
-  - `providers/` — `types.ts` (`ProviderAdapter`, `ProviderSession`, `AdapterEvent`, `NeedsRestartError`), `capabilities.ts` (`PROVIDER_CAPABILITIES`, `KNOWN_EFFORTS`), `resolveBinary.ts` (`resolveClaudeBinary`), `ndjson.ts` (UTF-8-safe line reader), `claude/protocol.ts` (zod schemas, `parseClaudeOut`, stdin encoders), `claude/adapter.ts` (`createClaudeAdapter`: spawn, approvals, control requests, close/kill)
+  - `providers/` — `types.ts` (`ProviderAdapter`, `ProviderSession`, `AdapterEvent`, `NeedsRestartError`), `capabilities.ts` (`PROVIDER_CAPABILITIES`, `KNOWN_EFFORTS`), `resolveBinary.ts` (Claude, Codex and agy executable resolution), `ndjson.ts` (UTF-8-safe line reader), `jsonrpc.ts` (bidirectional Codex and agy `RpcPeer`), `claude/protocol.ts` (zod schemas, `parseClaudeOut`, stdin encoders), `claude/adapter.ts` (`createClaudeAdapter`: spawn, approvals, control requests, close/kill)
   - `providers/codex/generated/` — `npm run gen:codex` output (Codex 0.172.0 protocol types); never edit by hand
   - `sessions/` — `repo.ts` (`createSessionRepo`: controlled sessions and chat items in `app.db`)
   - `readers/` — `claude`, `codex`, `agy`, `model`, `statusline`
   - `bridge/statusline.ts` — opt-in Claude statusline bridge (install, uninstall, byte-identical restore)
-  - `providers/` — `types.ts` (`ProviderAdapter`), `ndjson.ts`, `resolveBinary.ts`, `claude/` (`protocol.ts` zod schemas, `adapter.ts`)
   - `sessions/` — `repo.ts` (controlled sessions + chat items in `app.db`), `manager.ts` (`SessionManager`: status machine, lazy resume, approvals, delta coalescing), `clientMsg.ts` (zod schemas for ctl/chat client messages)
   - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`
-- `core/test/` — vitest suites and synthetic fixtures (`fixtures/claude-stream/`, fake CLI `helpers/fakeClaude.mjs`); `helpers/fakeClaude.mjs` replays `fixtures/claude-stream/*.ndjson` as a fake `claude` CLI; `boundary.test.ts` guards that core never imports electron, `app/` or `ui/`
+- `core/test/` — Vitest suites and protocol fixtures. `helpers/fakeClaude.mjs` replays `fixtures/claude-stream/`. `helpers/fakeJsonRpc.mjs` replays `fixtures/codex-app-server/` and `fixtures/agy-acp/`. `boundary.test.ts` checks core import boundaries and `acpTypeOnly.test.ts` guards type-only ACP SDK imports.
 - `core/scripts/unbridge.ts` — restores the statusline from backup
 - `core/scripts/` — also probes (`probe-claude-stream`, `probe-codex-app-server`, `probe-agy-resume`), `redact-fixture.ts <raw> <out> [claude|codex|agy]` (+ `redactStream.ts`), `synth-codex-fixtures.ts` (synthetic Codex turn fixtures); `probe-agy-acp`; fixtures in `core/test/fixtures/{claude-stream,codex-app-server,agy-acp}/`
 - `e2e/` — Playwright + Electron smoke tests (`app.spec.ts`, `fixtureHome.ts`); config in `playwright.config.ts`; run by `npm run e2e`, excluded from vitest
