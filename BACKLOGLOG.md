@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 1 Task 10: agy resume probe
+
+- Commit: see git log: docs: agy resume probe results. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.
+- Tests: vitest and `tsc --noEmit` pass (probe typechecks under `core/`).
+- Result (agy 1.5.20): `loadSession` true; `session/load` restores history; `--conversation` + stream-json works (input `{"event":"user","message":{...}}`, no `-p`). Phase 3 uses ACP `session/load` as the primary resume path. Doc: `docs/superpowers/research/2026-11-30-agy-resume-probe.md`.
+- New: `core/scripts/probe-agy-resume.ts`, `@agentclientprotocol/sdk` 2.12.0 (exact, devDependency; v2 SDK has no `ClientSideConnection` at root).
+
 ## 2026-11-30 — Phase 1 Task 9: Electron e2e smoke suite
 
 - Commit: see git log: test: electron e2e smoke suite. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.

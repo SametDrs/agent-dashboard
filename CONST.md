@@ -29,6 +29,7 @@ New dependencies are pinned exactly (no `^`).
 | electron-vite | 6.0.0 (phase 1) |
 | koffi (Job Object) | 3.3.8 (phase 1) |
 | @playwright/test | 1.65.1 (phase 1) |
+| @agentclientprotocol/sdk | 2.12.0 (exact, devDependency until phase 3; stable v1 import, PROTOCOL_VERSION 1) |
 | chokidar | 4.0.x |
 
 ## Architecture
@@ -48,6 +49,7 @@ New dependencies are pinned exactly (no `^`).
 - `node:sqlite` is imported only via `util/sqlite.ts` (`createRequire`), because vitest/Vite strip the `node:` prefix.
 - Electron postinstall is blocked by npm's install-scripts policy: after `npm install`, run `node node_modules/electron/install.js` once (downloads the binary).
 - Run `agy -p "/usage"` through PowerShell or `execFile`, never Git Bash (path mangling).
+- agy resume (verified 2026-11-30, agy 1.5.20): `agy acp` reports `loadSession: true` and `session/load` restores history, so spec 9a.3 step 1 is the primary resume path. Fallback: `agy --conversation <id> --input-format stream-json --output-format stream-json` (no `-p`; input `{"event":"user","message":{"role":"user","content":[{"type":"text","text":"..."}]}}`). ACP sessionId = agy conversation id. See `docs/superpowers/research/2026-11-30-agy-resume-probe.md`.
 - agy usage percentages are REMAINING, not used. A 1970 reset means null. A missing Argon line means null.
 - Statusline bridge: install only after explicit user confirmation; uninstall only if this instance owns it; restore byte-identically.
 - The app never makes network requests to providers itself; the CLIs do.
