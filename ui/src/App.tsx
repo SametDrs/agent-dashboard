@@ -14,7 +14,7 @@ import { Terminal, type TerminalTab, type TerminalTarget } from './components/Te
 import { UsageModal } from './components/UsageModal';
 import { Mascot } from './mascots';
 import { loadSoundSettings, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
-import { onEvent, useDash } from './ws';
+import { onEvent, useCore } from './coreStore';
 
 function parentDirectory(cwd: string) {
   const root = cwd.match(/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]?|[\\/])/i)?.[0] ?? '';
@@ -150,7 +150,7 @@ function terminalTarget(dialog: Dialog | null, agents: Agent[], sessions: Sessio
 }
 
 export function App() {
-  const { agents, sessions, limits, daily, settings, connected, latencyMs } = useDash();
+  const { agents, sessions, limits, daily, settings, connected } = useCore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -230,7 +230,7 @@ export function App() {
   return (
     <div className="app">
       <Sidebar active={active} selected={selected?.session.id ?? null} connected={connected}
-        latencyMs={latencyMs} onPick={setSelectedId} onSettings={openSettings} />
+        onPick={setSelectedId} onSettings={openSettings} />
       <main>
         <LimitCards limits={limits} now={now} threshold={threshold}
           agyIntervalMin={settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin}

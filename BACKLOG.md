@@ -2,7 +2,7 @@
 
 ## Now
 
-- Phase 1 Tasks 1-5 done. Next: Task 6 in `docs/superpowers/plans/2026-11-30-v2-phase1-skeleton.md`.
+- Phase 1 Tasks 1-6 done. Next: Task 8 in `docs/superpowers/plans/2026-11-30-v2-phase1-skeleton.md`.
 - Task order: 1, 2, 3, 4, 5, 6, 8, 7, 9, 10.
 - Blockers: none.
 
@@ -13,7 +13,7 @@
 - [x] 3 Windows Job Object (kill on close)
 - [x] 4 Core utilityProcess entry + MessagePort client
 - [x] 5 Electron main, sandboxed preload, core lifecycle
-- [ ] 6 Renderer transport over `window.core`
+- [x] 6 Renderer transport over `window.core`
 - [ ] 8 i18n (English default, Turkish)
 - [ ] 7 Opt-in statusline bridge in Settings
 - [ ] 9 Electron e2e smoke tests (Playwright)
@@ -36,5 +36,5 @@ Statusline bridge edge cases (`core/src/bridge/statusline.ts`), accepted for v1:
 Obsolete after phase 1 Task 2 (the WS server is removed): WS Origin parsing, port 4317 `EADDRINUSE` handling, two in-process servers calling `process.exit`.
 
 Still relevant for `CoreHub` and the store:
-- `older` page requests carry no reset generation; a reset plus many appends between request and handling can skip lines. The client should drop `older` replies that arrive after a reset.
+- `older` page requests carry no reset generation; a reset plus many appends between request and handling can skip lines inside `CoreHub` (the client side is fixed in `coreStore`).
 - A same-length agy payload edit is detected only if another signature field changes.

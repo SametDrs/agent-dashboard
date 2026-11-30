@@ -3,11 +3,11 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import type { Agent, Session } from '@shared/types';
 import { App } from './App';
-import { initialDashState, useDash } from './ws';
+import { initialDashState, useCore } from './coreStore';
 
-vi.mock('./ws', async importOriginal => ({
-  ...await importOriginal<typeof import('./ws')>(),
-  useDash: vi.fn(),
+vi.mock('./coreStore', async importOriginal => ({
+  ...await importOriginal<typeof import('./coreStore')>(),
+  useCore: vi.fn(),
 }));
 
 const settings = { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects/' };
@@ -31,7 +31,7 @@ function agent(task: string, cwd: string, sessionId: string | null): Agent {
 afterEach(cleanup);
 
 test('dashboard shortcuts ignore modifiers and open modal dialogs', () => {
-  vi.mocked(useDash).mockReturnValue({ ...initialDashState, settings });
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, settings });
   render(<App />);
   for (const modifier of ['shiftKey', 'ctrlKey', 'altKey', 'metaKey']) {
     fireEvent.keyDown(document, { key: ',', [modifier]: true });
@@ -58,7 +58,7 @@ test.each([
   ['', false],
 ] as const)('shows project path %j in the sidebar, grid and counts when eligible', (cwd, visible) => {
   const sample = session('Sample', cwd);
-  vi.mocked(useDash).mockReturnValue({
+  vi.mocked(useCore).mockReturnValue({
     ...initialDashState, sessions: [sample], agents: [agent('Linked', cwd, sample.id)], settings,
   });
   const { container } = render(<App />);
@@ -71,7 +71,7 @@ test.each([
 });
 
 test('shows only active folder groups and uses workspace when cwd is missing', () => {
-  vi.mocked(useDash).mockReturnValue({
+  vi.mocked(useCore).mockReturnValue({
     ...initialDashState, settings, sessions: [
       session('Visible session', '', { workspace: 'C:/work/projects' }),
       session('Closed session', 'C:/work/projects/closed', { active: false, endedAt: Date.now() }),
@@ -92,7 +92,7 @@ test('hides agents from filtered sessions and filters unmatched agents by their 
   const inside = 'C:/work/projects/tool';
   const outside = 'C:/work/projects2/tool';
   const hidden = session('Hidden', outside);
-  vi.mocked(useDash).mockReturnValue({
+  vi.mocked(useCore).mockReturnValue({
     ...initialDashState, settings, sessions: [hidden], agents: [
       agent('Hidden linked agent', inside, hidden.id),
       agent('Hidden unmatched agent', outside, null),

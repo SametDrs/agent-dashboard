@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ConvLine, FileDiff, Provider, Tokens } from '@shared/types';
-import { onTerminal, send } from '../ws';
+import { onTerminal, send } from '../coreStore';
 import { formatTokens } from './AgentCard';
 import { DiffView } from './DiffView';
 

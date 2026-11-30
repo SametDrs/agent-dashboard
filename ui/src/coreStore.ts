@@ -4,14 +4,13 @@ import type { Agent, ClientMsg, DailyTokens, EventKind, Limits, ServerMsg, Serve
 type DashEvent = { kind: EventKind; msg: string };
 type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
 
-interface DashState {
+export interface DashState {
   sessions: Session[];
   agents: Agent[];
   limits: Limits;
   daily: DailyTokens[];
   settings: ServerSettings | null;
   connected: boolean;
-  latencyMs: number | null;
   event: DashEvent | null;
 }
 
@@ -26,7 +25,6 @@ export const initialDashState: DashState = {
   daily: [],
   settings: null,
   connected: false,
-  latencyMs: null,
   event: null,
 };
 
@@ -42,7 +40,7 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
   switch (message.type) {
     case 'snapshot': {
       const { sessions, agents, limits, daily, settings } = message;
-      return { ...initialDashState, sessions, agents, limits, daily, settings, connected: true, latencyMs: state.latencyMs };
+      return { ...initialDashState, sessions, agents, limits, daily, settings, connected: true };
     }
     case 'session':
       return { ...state, sessions: upsert(state.sessions, message.session) };
@@ -67,19 +65,23 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
   }
 }
 
-export function dashboardSocketUrl() {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/ws`;
+export interface Transport {
+  send(msg: ClientMsg): void;
+  onMessage(cb: (msg: ServerMsg) => void): () => void;
+  onConnection(cb: (connected: boolean) => void): () => void;
 }
 
-export function createDashClient(url: () => string) {
+export type CoreStore = ReturnType<typeof createCoreStore>;
+
+export function createCoreStore(transport: Transport) {
   const subscribers = new Set<() => void>();
   const events = new Set<(event: DashEvent, state: DashState) => void>();
   const terminals = new Set<(message: TerminalMessage) => void>();
+  // Outstanding `older` requests: requestId -> targetId. A reset for the target forgets them,
+  // so a late `older` reply (which carries no reset generation) is dropped.
+  const pendingOlder = new Map<number, string>();
   let state = initialDashState;
-  let socket: WebSocket | undefined;
-  let reconnect: ReturnType<typeof setTimeout> | undefined;
-  let delay = 500;
+  let detach: (() => void) | undefined;
 
   function publish(next: DashState) {
     if (state === next) return;
@@ -87,56 +89,56 @@ export function createDashClient(url: () => string) {
     subscribers.forEach(notify => notify());
   }
 
-  function connect() {
-    reconnect = undefined;
-    const startedAt = performance.now();
-    const current = new WebSocket(url());
-    socket = current;
-    current.addEventListener('message', ({ data }) => {
-      if (socket !== current || typeof data !== 'string') return;
-      let message: ServerMsg;
-      try { message = JSON.parse(data); } catch { return; }
-      if (!message || (!state.connected && message.type !== 'snapshot')) return;
-      if (message.type === 'conv' || message.type === 'diff') {
-        terminals.forEach(notify => notify(message));
-        return;
+  function forgetOlder(targetId?: string) {
+    for (const [requestId, target] of pendingOlder) if (targetId === undefined || target === targetId) pendingOlder.delete(requestId);
+  }
+
+  function handleMessage(message: ServerMsg) {
+    if (!message || (!state.connected && message.type !== 'snapshot')) return;
+    if (message.type === 'conv' || message.type === 'diff') {
+      if (message.type === 'conv') {
+        if (message.reset) forgetOlder(message.targetId);
+        else if (message.older && message.requestId !== undefined) {
+          if (pendingOlder.get(message.requestId) !== message.targetId) return;
+          pendingOlder.delete(message.requestId);
+        }
       }
-      const next = dashReducer(state, message);
-      if (!state.connected && message.type === 'snapshot') {
-        delay = 500;
-        next.latencyMs = Math.round(performance.now() - startedAt);
-      }
-      publish(next);
-      if (message.type === 'event') events.forEach(notify => notify({ kind: message.kind, msg: message.msg }, next));
-    });
-    current.addEventListener('close', () => {
-      if (socket !== current) return;
-      socket = undefined;
-      reconnect = setTimeout(connect, delay);
-      delay = Math.min(delay * 2, 5000);
-      publish({ ...state, connected: false, latencyMs: null });
-    });
+      terminals.forEach(notify => notify(message));
+      return;
+    }
+    const next = dashReducer(state, message);
+    publish(next);
+    if (message.type === 'event') events.forEach(notify => notify({ kind: message.kind, msg: message.msg }, next));
+  }
+
+  function handleConnection(connected: boolean) {
+    if (connected) return; // Wait for the snapshot; it marks the state connected.
+    forgetOlder();
+    publish({ ...state, connected: false });
   }
 
   return {
     getSnapshot: () => state,
     subscribe(notify: () => void) {
       subscribers.add(notify);
-      if (!socket && reconnect === undefined) connect();
+      if (!detach) {
+        const stopMessages = transport.onMessage(handleMessage);
+        const stopConnection = transport.onConnection(handleConnection);
+        detach = () => { stopMessages(); stopConnection(); };
+      }
       return () => {
         subscribers.delete(notify);
         if (subscribers.size) return;
-        clearTimeout(reconnect);
-        reconnect = undefined;
-        delay = 500;
-        const current = socket;
-        socket = undefined;
-        current?.close();
+        detach?.();
+        detach = undefined;
+        forgetOlder();
         state = initialDashState;
       };
     },
     send(message: ClientMsg) {
-      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+      if (message.type === 'older' && message.requestId !== undefined) pendingOlder.set(message.requestId, message.targetId);
+      else if (message.type === 'unsubscribe') forgetOlder(message.targetId);
+      transport.send(message);
     },
     onEvent(notify: (event: DashEvent, state: DashState) => void) {
       events.add(notify);
@@ -149,10 +151,16 @@ export function createDashClient(url: () => string) {
   };
 }
 
-const client = createDashClient(dashboardSocketUrl);
+let store: CoreStore | undefined;
+function appStore() {
+  return store ??= createCoreStore(window.core);
+}
 
-export const { send, onEvent, onTerminal } = client;
+export const send = (message: ClientMsg) => appStore().send(message);
+export const onEvent: CoreStore['onEvent'] = notify => appStore().onEvent(notify);
+export const onTerminal: CoreStore['onTerminal'] = notify => appStore().onTerminal(notify);
 
-export function useDash() {
-  return useSyncExternalStore(client.subscribe, client.getSnapshot);
+export function useCore() {
+  const core = appStore();
+  return useSyncExternalStore(core.subscribe, core.getSnapshot);
 }

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { EventKind, ServerSettings } from '@shared/types';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import { beep, type SoundSettings } from '../sound';
-import { send } from '../ws';
+import { send } from '../coreStore';
 
 const settingsEchoTimeout = 3000;
 const soundEvents: [EventKind, string][] = [

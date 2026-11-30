@@ -2,10 +2,10 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import { DEFAULT_SOUND } from '../sound';
-import { send } from '../ws';
+import { send } from '../coreStore';
 import { Settings } from './Settings';
 
-vi.mock('../ws', () => ({ send: vi.fn() }));
+vi.mock('../coreStore', () => ({ send: vi.fn() }));
 
 const snapshot = { ...DEFAULT_SETTINGS, projectsRoot: 'C:/original' };
 const props = { connected: true, sound: DEFAULT_SOUND, onSoundChange: vi.fn(), onClose: vi.fn(), onUsage: vi.fn() };

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { Limits, LimitWindow, Provider } from '@shared/types';
 import { Mascot } from '../mascots';
-import { send } from '../ws';
+import { send } from '../coreStore';
 import { providerName } from './SessionGrid';
 
 const minuteMs = 60_000;

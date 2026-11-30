@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { ConvLine, ServerMsg } from '@shared/types';
-import { onTerminal, send } from '../ws';
+import { onTerminal, send } from '../coreStore';
 import { Terminal } from './Terminal';
 
-vi.mock('../ws', () => ({ send: vi.fn(), onTerminal: vi.fn() }));
+vi.mock('../coreStore', () => ({ send: vi.fn(), onTerminal: vi.fn() }));
 
 const target = { id: 'codex:agent', provider: 'codex', model: 'GPT', task: 'Test', tokens: null, duration: '0:01', project: 'app' } as const;
 const detach = vi.fn();

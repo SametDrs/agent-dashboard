@@ -26,7 +26,7 @@ Layout after phase 1 Task 5.
   - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`
 - `core/test/` — vitest suites and synthetic fixtures; `boundary.test.ts` guards that core never imports electron, `app/` or `ui/`
 - `core/scripts/unbridge.ts` — restores the statusline from backup
-- `ui/src/` — React 18 renderer: `App.tsx`, `ws.ts` (state store), `components/`, `sound.ts`, `mascots`, `styles.css`
+- `ui/src/` — React 18 renderer: `App.tsx`, `coreStore.ts` (state store over `window.core`), `components/`, `sound.ts`, `mascots`, `styles.css`
 - `app/main/` — Electron main: `index.ts` (single instance, quit flow), `coreProcess.ts` (utilityProcess + Job Object, one restart), `window.ts` (sandboxed window, new MessageChannel per load)
 - `app/preload/index.ts` — builds to CJS `out/preload/index.cjs`; exposes `window.core`
 - `electron.vite.config.ts` — builds main, `core.js`, preload and renderer into `out/`

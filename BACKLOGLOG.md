@@ -2,6 +2,15 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 1 Task 6: renderer transport over window.core
+
+- Commit: see git log: feat(ui): core store over preload transport. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.
+- Tests: 217 passed, 2 skipped (26 files); `tsc --noEmit` clean; `npm run build` ok.
+- `ui/src/ws.ts` -> `coreStore.ts` (`createCoreStore(transport)`, `useCore`, `send`, `onEvent`, `onTerminal`); test ported with a fake Transport. `latencyMs`, reconnect/backoff and the WS URL removed; the sidebar no longer shows latency or a socket origin.
+- Connection false keeps data and sets connected=false; non-snapshot messages are ignored until the next snapshot.
+- `older` replies are dropped when the store no longer tracks their requestId (a reset for the target, unsubscribe or disconnect forgets them). CoreHub still has no reset generation on its side (see BACKLOG).
+- `window.core` is bound lazily on first use, so tests can mock `./coreStore`.
+
 ## 2026-11-30 — Phase 1 Task 5: Electron main, sandboxed preload and core lifecycle
 
 - Commit: see git log: feat(app): Electron main, sandboxed preload and core lifecycle. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.

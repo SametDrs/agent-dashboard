@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { Mascot } from '../mascots';
-import { dashboardSocketUrl } from '../ws';
 import { isLive } from './AgentCard';
 import { activateOnKey, contextColor, formatContext, formatStart, groupSessions, providerName } from './SessionGrid';
 import type { SessionEntry } from './SessionGrid';
@@ -9,7 +8,6 @@ interface SidebarProps {
   active: SessionEntry[];
   selected: string | null;
   connected: boolean;
-  latencyMs: number | null;
   onPick: (id: string | null) => void;
   onSettings: () => void;
 }
@@ -36,11 +34,10 @@ function SidebarSession({ entry, selected, onPick }: Pick<SidebarProps, 'selecte
   );
 }
 
-export function Sidebar({ active, selected, connected, latencyMs, onPick, onSettings }: SidebarProps) {
+export function Sidebar({ active, selected, connected, onPick, onSettings }: SidebarProps) {
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const activeAgents = active.flatMap(entry => entry.agents);
   const pickAll = () => onPick(null);
-  const socketOrigin = new URL(dashboardSocketUrl()).origin;
 
   function toggle(key: string) {
     setCollapsed(current => {
@@ -57,7 +54,6 @@ export function Sidebar({ active, selected, connected, latencyMs, onPick, onSett
         <b>Agent Dashboard</b>
         <span className="live-pill" style={connected ? undefined : { color: 'var(--dim)' }}>
           <i style={connected ? undefined : { background: 'var(--dim)', animation: 'none' }} />
-          <span id="lat">{latencyMs ?? '—'}</span>{latencyMs === null ? '' : 'ms'}
         </span>
       </div>
       <div className="sec">
@@ -83,7 +79,7 @@ export function Sidebar({ active, selected, connected, latencyMs, onPick, onSett
       </div>
       <div className="side-foot">
         <button type="button" className="side-btn" onClick={onSettings}>⚙ Ayarlar <kbd>,</kbd></button>
-        <div className="ws">{socketOrigin} · {connected ? 'bağlı' : 'bağlantı yok'}</div>
+        <div className="ws">{connected ? 'bağlı' : 'bağlantı yok'}</div>
       </div>
     </aside>
   );
