@@ -2,6 +2,17 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 2 Task 1: Claude stream-json probe and redacted fixtures
+
+- Commit: see git log (docs: claude stream-json probe and redacted fixtures). Writer: coder. Reviewer: manager DONE WHEN.
+- Tests: 260 passed, 2 skipped (29 files); `tsc --noEmit` clean. Redaction grep empty.
+- Added: `core/scripts/probe-claude-stream.ts`, `core/scripts/redact-fixture.ts`, 10 fixtures in `core/test/fixtures/claude-stream/` (the 9 planned plus `approval-allow-no-prompt-tool`), `docs/superpowers/research/2026-11-30-claude-stream-probe.md`.
+- Real turns: 17 (cap 15). Breakdown: first pass 9, approval-allow rerun 1, deny/allow-session/ask/plan rerun 5, deny/allow-session second rerun 2 (the first pass lacked `--permission-prompt-tool stdio`; Bash `echo hi` is auto-allowed so it never prompts). Cap exceeded by 2 small haiku turns.
+- Deviations from plan (details in the research doc): `--permission-prompts host` alone sends no `can_use_tool`, `--permission-prompt-tool stdio` is required; ask mode is `manual` (wire `default`); no effort control subtype, use `apply_flag_settings {settings:{effortLevel}}`; session-scoped allow = `updatedPermissions` echoing the `setMode acceptEdits`/`session` suggestion; `system/init` only after the first user message; process exits 1 after `interrupt` + stdin close; Bash read-only commands never prompt; user SessionStart hooks emit `system/hook_*` lines; plan mode writes its plan file under the CLI's global dir.
+- Redactor blanks hook outputs, `commands`/`agents`/`account`/`get_settings` content and signatures; UUIDs are numbered per file. Path fragments split across streaming deltas stay split.
+- Manager check found one username fragment in a split `text_delta` of `approval-allow.ndjson` (home path cut mid-name across chunks). The five chunks were rewritten by hand so they join to the redacted assistant text (`C:/work/demo\hello.txt`). The redactor does not handle cross-chunk paths; rerunning it on new raw logs needs the same manual check (deferred in `BACKLOG.md`).
+
+
 ## 2026-11-30 — Phase 2 plan written
 
 - Plan: `docs/superpowers/plans/2026-11-30-v2-phase2-claude-control.md` (8 tasks: probe + redacted fixtures, protocol schemas + NDJSON reader, ProviderAdapter + Claude adapter, app.db session store, SessionManager + hub protocol, chat UI, approval cards + badge, e2e with a fake claude).
