@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 2 plan written
+
+- Plan: `docs/superpowers/plans/2026-11-30-v2-phase2-claude-control.md` (8 tasks: probe + redacted fixtures, protocol schemas + NDJSON reader, ProviderAdapter + Claude adapter, app.db session store, SessionManager + hub protocol, chat UI, approval cards + badge, e2e with a fake claude).
+- Decisions: controlled sessions use `--session-id <uuid>`, so readers keep supplying tokens/diffs/subagents for the same `claude:<uuid>` id; lazy resume via `--resume` on first send after restart; pending approvals live in core and survive renderer reload; zod 4.6.7 at the protocol boundary.
+- Open until Task 1 probe: ask-mode name (`manual` expected), effort change mid-session, initialize model list, AskUserQuestion/ExitPlanMode shapes. Probe results override the plan.
+
 ## 2026-11-30 — Phase 1 end: branch review and fixes
 
 - Commit: see git log: fix: phase 1 review findings. Writers: coder-critical (Sonnet, lifecycle/IPC/security), coder (Sonnet, routine). Reviewers: phase review by reviewer-critical + Neon high + Hydrogen xhigh; fix diff cross-reviewed by Neon high (6 findings, all fixed; re-review: 6/6 FIXED, no new defects).

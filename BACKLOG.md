@@ -3,7 +3,8 @@
 ## Now
 
 - Phase 1 done: Tasks 1-10, phase-end review and its fixes are committed; `v2` is fast-forwarded to `main`.
-- Next: write the phase 2 plan (Claude control) from the spec.
+- Phase 2 plan written: `docs/superpowers/plans/2026-11-30-v2-phase2-claude-control.md`.
+- Next: phase 2 Task 1 (Claude stream-json probe + redacted fixtures).
 - Blockers: none.
 
 ## Phase 1 tasks
@@ -18,6 +19,17 @@
 - [x] 7 Opt-in statusline bridge in Settings
 - [x] 9 Electron e2e smoke tests (Playwright)
 - [x] 10 agy resume probe (research doc)
+
+## Phase 2 tasks (Claude control)
+
+- [ ] 1 Probe Claude stream-json protocol, redacted fixtures, research doc
+- [ ] 2 Protocol schemas (zod) + NDJSON line reader
+- [ ] 3 `ProviderAdapter` + Claude adapter + binary resolver + fake CLI
+- [ ] 4 Controlled-session store in `app.db` (migration 1)
+- [ ] 5 `SessionManager` + hub protocol + `claudePath` setting
+- [ ] 6 Renderer: new session dialog, chat view, composer, folder picker
+- [ ] 7 Approval cards + pending badge + approval sound
+- [ ] 8 E2E with fake claude (stream, approve, reload, stop, resume, no orphan)
 
 ## Deferred from the phase 1 review
 
