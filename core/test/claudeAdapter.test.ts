@@ -1,0 +1,580 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { isAbsolute, join, resolve } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createClaudeAdapter, CLOSE_KILL_MS } from '../src/providers/claude/adapter'
+import type { AdapterEvent, ProviderSession, StartOptions } from '../src/providers/types'
+
+const fake = join(__dirname, 'helpers', 'fakeClaude.mjs')
+const fixtures = join(__dirname, 'fixtures', 'claude-stream')
+const SID = '11111111-2222-4333-8444-555555555555'
+const T = 20_000
+
+type FixLine = { dir: string; msg?: any; raw?: string; code?: number }
+function load(name: string): FixLine[] {
+  return readFileSync(join(fixtures, name), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => JSON.parse(l))
+}
+/** The `in` control_response bodies (host -> CLI) recorded in a fixture. */
+function recordedAnswers(name: string): any[] {
+  return load(name)
+    .filter((l) => l.dir === 'in' && l.msg.type === 'control_response')
+    .map((l) => l.msg.response.response)
+}
+
+const tmpDirs: string[] = []
+const sessions: ProviderSession[] = []
+afterEach(async () => {
+  await Promise.allSettled(sessions.splice(0).map((s) => s.close()))
+  for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+})
+
+function tmp(): string {
+  const d = mkdtempSync(join(tmpdir(), 'ad-claude-'))
+  tmpDirs.push(d)
+  return d
+}
+
+interface Run {
+  session: ProviderSession
+  events: AdapterEvent[]
+  logs: string[]
+  reportPath: string
+  next<K extends AdapterEvent['type']>(type: K, pred?: (e: Extract<AdapterEvent, { type: K }>) => boolean): Promise<Extract<AdapterEvent, { type: K }>>
+  exited: Promise<Extract<AdapterEvent, { type: 'exit' }>>
+  report(): { head: { argv: string[]; cwd: string; env: Record<string, string | null> }; stdin: any[] }
+}
+
+function run(
+  fixture: string,
+  opts: Partial<StartOptions> = {},
+  fakeArgs: string[] = [],
+  adapterOpts: { killDelayMs?: number; controlTimeoutMs?: number } = {},
+): Run {
+  const dir = tmp()
+  const reportPath = join(dir, 'report.ndjson')
+  const logs: string[] = []
+  const adapter = createClaudeAdapter(
+    { command: process.execPath, prefixArgs: [fake, '--fixture', isAbsolute(fixture) ? fixture : join(fixtures, fixture), '--report', reportPath, ...fakeArgs] },
+    { log: (m) => logs.push(m), ...adapterOpts },
+  )
+  const events: AdapterEvent[] = []
+  const waiters: { type: string; pred?: (e: any) => boolean; resolve: (e: any) => void }[] = []
+  const start: StartOptions = { cwd: dir, model: null, effort: null, permissionMode: 'ask', sessionId: SID, resume: false, ...opts }
+  const session = adapter.start(start, (e) => {
+    events.push(e)
+    for (let i = 0; i < waiters.length; i++) {
+      const w = waiters[i]
+      if (w.type === e.type && (!w.pred || w.pred(e))) {
+        waiters.splice(i, 1)
+        i--
+        w.resolve(e)
+      }
+    }
+  })
+  sessions.push(session)
+  const next: Run['next'] = (type, pred) =>
+    new Promise((res) => {
+      const seen = events.find((e) => e.type === type && (!pred || pred(e as any)))
+      if (seen) return res(seen as any)
+      waiters.push({ type, pred: pred as any, resolve: res })
+    })
+  return {
+    session,
+    events,
+    logs,
+    reportPath,
+    next,
+    exited: next('exit'),
+    report() {
+      const lines = readFileSync(reportPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+      return { head: lines[0], stdin: lines.slice(1).map((l) => JSON.parse(l.stdin)) }
+    },
+  }
+}
+
+const userText = (name: string): string => load(name).find((l) => l.dir === 'in' && l.msg.type === 'user')!.msg.message.content
+const controlResponses = (stdin: any[]) => stdin.filter((m) => m.type === 'control_response')
+
+describe('claude adapter: spawn', () => {
+  it('start args (new session)', { timeout: T }, async () => {
+    const r = run('new-session.ndjson')
+    await r.next('init')
+    await r.session.close()
+    const argv = r.report().head.argv
+    const i = argv.indexOf('-p')
+    expect(i).toBeGreaterThan(0)
+    expect(argv.slice(i, i + 13)).toEqual([
+      '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+      '--include-partial-messages', '--permission-prompts', 'host', '--permission-prompt-tool', 'stdio',
+      '--permission-mode', 'manual',
+    ])
+    expect(argv).toContain('--session-id')
+    expect(argv[argv.indexOf('--session-id') + 1]).toBe(SID)
+    expect(argv).not.toContain('--resume')
+    expect(argv).not.toContain('--model')
+    expect(argv).not.toContain('--effort')
+  })
+
+  it('start args (resume, model, effort, permission modes)', { timeout: T }, async () => {
+    const modes = { ask: 'manual', acceptEdits: 'acceptEdits', plan: 'plan', bypass: 'bypassPermissions' } as const
+    for (const [mode, wire] of Object.entries(modes)) {
+      const r = run('resume.ndjson', { resume: true, model: 'haiku', effort: 'low', permissionMode: mode as keyof typeof modes })
+      await r.next('init')
+      await r.session.close()
+      const argv = r.report().head.argv
+      expect(argv[argv.indexOf('--permission-mode') + 1]).toBe(wire)
+      expect(argv[argv.indexOf('--resume') + 1]).toBe(SID)
+      expect(argv).not.toContain('--session-id')
+      expect(argv[argv.indexOf('--model') + 1]).toBe('haiku')
+      expect(argv[argv.indexOf('--effort') + 1]).toBe('low')
+    }
+  })
+
+  it('rejects option values that could be read as flags', () => {
+    const adapter = createClaudeAdapter({ command: process.execPath, prefixArgs: [fake] }, { log: () => {} })
+    const base: StartOptions = { cwd: tmpdir(), model: null, effort: null, permissionMode: 'ask', sessionId: SID, resume: false }
+    expect(() => adapter.start({ ...base, sessionId: '--dangerously-skip-permissions' }, () => {})).toThrow()
+    expect(() => adapter.start({ ...base, model: '--x' }, () => {})).toThrow()
+    expect(() => adapter.start({ ...base, effort: 'turbo' }, () => {})).toThrow()
+    expect(() => adapter.start({ ...base, permissionMode: 'auto' as any }, () => {})).toThrow()
+  })
+
+  it('cwd with spaces and Turkish letters', { timeout: T }, async () => {
+    const cwd = join(tmp(), 'ç ş ğ dir')
+    mkdirSync(cwd)
+    const r = run('new-session.ndjson', { cwd })
+    await r.next('init')
+    await r.session.close()
+    expect(resolve(r.report().head.cwd).toLowerCase()).toBe(resolve(cwd).toLowerCase())
+  })
+
+  it('child env drops CLAUDECODE, CLAUDE_CODE_ENTRYPOINT and ELECTRON_RUN_AS_NODE', { timeout: T }, async () => {
+    const keys = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'ELECTRON_RUN_AS_NODE'] as const
+    const saved = keys.map((k) => process.env[k])
+    for (const k of keys) process.env[k] = '1'
+    try {
+      const r = run('new-session.ndjson')
+      await r.next('init')
+      await r.session.close()
+      expect(r.report().head.env).toEqual({ CLAUDECODE: null, CLAUDE_CODE_ENTRYPOINT: null, ELECTRON_RUN_AS_NODE: null })
+    } finally {
+      keys.forEach((k, i) => (saved[i] === undefined ? delete process.env[k] : (process.env[k] = saved[i])))
+    }
+  })
+
+  it('missing binary gives exit with code null and does not throw', { timeout: T }, async () => {
+    const adapter = createClaudeAdapter({ command: join(tmp(), 'no-such-claude.exe'), prefixArgs: [] }, { log: () => {} })
+    const events: AdapterEvent[] = []
+    const exited = new Promise<AdapterEvent>((res) =>
+      sessions.push(
+        adapter.start({ cwd: tmpdir(), model: null, effort: null, permissionMode: 'ask', sessionId: SID, resume: false }, (e) => {
+          events.push(e)
+          if (e.type === 'exit') res(e)
+        }),
+      ),
+    )
+    const s = sessions[sessions.length - 1]
+    expect(() => s.send('hi')).not.toThrow()
+    await expect(s.setModel('haiku')).rejects.toThrow()
+    expect(await exited).toMatchObject({ type: 'exit', code: null })
+    expect(events.filter((e) => e.type === 'exit')).toHaveLength(1)
+  })
+})
+
+describe('claude adapter: stream', () => {
+  it('emits init, deltas, assistant, turn.end for new-session.ndjson', { timeout: T }, async () => {
+    const r = run('new-session.ndjson')
+    const init = await r.next('init')
+    expect(init.nativeId).toBe(SID)
+    expect(init.model).toBeNull()
+    expect(init.models.length).toBeGreaterThan(0)
+    expect(init.models.find((m) => m.value === 'haiku')).toEqual({ value: 'haiku', label: 'Haiku 5.5' })
+    r.session.send(userText('new-session.ndjson'))
+    const end = await r.next('turn.end')
+    expect(end).toMatchObject({ ok: true, interrupted: false })
+    expect(typeof end.durationMs).toBe('number')
+    expect(typeof end.costUsd).toBe('number')
+    const deltas = r.events.filter((e) => e.type === 'delta').map((e) => (e as any).text).join('')
+    expect(deltas).toBe('ok')
+    expect(r.events.filter((e) => e.type === 'assistant')).toEqual([{ type: 'assistant', text: 'ok' }])
+    // system/init carries the fixture's session id, which differs from SID: init is emitted again (fork signal).
+    const inits = r.events.filter((e) => e.type === 'init') as Extract<AdapterEvent, { type: 'init' }>[]
+    expect(inits.map((e) => e.nativeId)).toEqual([SID, '00000000-0000-4000-8000-000000000004'])
+    expect(inits[1].model).toBe('claude-haiku-5-5')
+    expect(inits[1].models).toEqual(init.models)
+    const order = r.events.map((e) => e.type).filter((t) => t !== 'delta')
+    expect(order.indexOf('assistant')).toBeLessThan(order.indexOf('turn.end'))
+    await r.session.close()
+    expect((await r.exited).code).toBe(0)
+  })
+
+  it('tool.call and tool.result from approval-allow.ndjson', { timeout: T }, async () => {
+    const r = run('approval-allow.ndjson')
+    await r.next('init')
+    r.session.send(userText('approval-allow.ndjson'))
+    const req = await r.next('approval.request')
+    expect(r.session.respond(req.ask.id, { decision: 'allow' })).toBe(true)
+    await r.next('turn.end')
+    const call = r.events.find((e) => e.type === 'tool.call') as Extract<AdapterEvent, { type: 'tool.call' }>
+    expect(call).toMatchObject({ name: 'Write', toolUseId: req.ask.toolUseId })
+    const res = r.events.find((e) => e.type === 'tool.result') as Extract<AdapterEvent, { type: 'tool.result' }>
+    expect(res).toMatchObject({ toolUseId: call.toolUseId, ok: true })
+    expect(res.text).toContain('File created successfully')
+  })
+
+  it('garbage lines are skipped', { timeout: T }, async () => {
+    const r = run('new-session.ndjson', {}, ['--garbage'])
+    await r.next('init')
+    r.session.send(userText('new-session.ndjson'))
+    expect(await r.next('turn.end')).toMatchObject({ ok: true })
+    expect(r.events.filter((e) => e.type === 'assistant')).toEqual([{ type: 'assistant', text: 'ok' }])
+    expect(r.logs.some((l) => l.includes('non-JSON'))).toBe(true)
+    // unknown types (fake_argv, system/thinking_tokens) are logged once per distinct type
+    expect(r.logs.filter((l) => l.includes('thinking_tokens'))).toHaveLength(1)
+    expect(r.logs.filter((l) => l.includes('fake_argv'))).toHaveLength(1)
+  })
+})
+
+describe('claude adapter: approvals', () => {
+  it('approval round-trip: exactly one control_response', { timeout: T }, async () => {
+    const r = run('approval-allow.ndjson')
+    await r.next('init')
+    r.session.send(userText('approval-allow.ndjson'))
+    const { ask } = await r.next('approval.request')
+    expect(ask).toMatchObject({
+      id: '00000000-0000-4000-8000-000000000038',
+      tool: 'Write',
+      kind: 'tool',
+      toolUseId: 'toolu_01FYQQbKuQwkBWS9dCwBNn8S',
+      canAllowSession: true,
+    })
+    expect(r.session.respond(ask.id, { decision: 'allow' })).toBe(true)
+    expect(r.session.respond(ask.id, { decision: 'allow' })).toBe(false)
+    expect(r.session.respond(ask.id, { decision: 'deny' })).toBe(false)
+    expect(r.session.respond('no-such-id', { decision: 'allow' })).toBe(false)
+    await r.next('turn.end')
+    await r.session.close()
+    const responses = controlResponses(r.report().stdin)
+    expect(responses).toHaveLength(1)
+    expect(responses[0].response).toMatchObject({ subtype: 'success', request_id: ask.id })
+    expect(responses[0].response.response).toEqual(recordedAnswers('approval-allow.ndjson')[0])
+    expect(responses[0].response.response).toEqual({ behavior: 'allow', updatedInput: ask.input })
+  })
+
+  it('deny writes behavior deny with message', { timeout: T }, async () => {
+    const r = run('approval-deny.ndjson')
+    await r.next('init')
+    r.session.send(userText('approval-deny.ndjson'))
+    const { ask } = await r.next('approval.request')
+    expect(r.session.respond(ask.id, { decision: 'deny', message: 'Denied by probe' })).toBe(true)
+    const res = await r.next('tool.result')
+    expect(res.ok).toBe(false)
+    await r.next('turn.end')
+    await r.session.close()
+    const responses = controlResponses(r.report().stdin)
+    expect(responses).toHaveLength(1)
+    expect(responses[0].response.response).toEqual(recordedAnswers('approval-deny.ndjson')[0])
+  })
+
+  it('allowSession sends the session-scoped permission update', { timeout: T }, async () => {
+    const r = run('allow-session.ndjson')
+    await r.next('init')
+    r.session.send(userText('allow-session.ndjson'))
+    const { ask } = await r.next('approval.request')
+    expect(ask.canAllowSession).toBe(true)
+    expect(r.session.respond(ask.id, { decision: 'allowSession' })).toBe(true)
+    await r.next('turn.end')
+    expect(r.events.filter((e) => e.type === 'approval.request')).toHaveLength(1)
+    await r.session.close()
+    const responses = controlResponses(r.report().stdin)
+    expect(responses).toHaveLength(1)
+    expect(responses[0].response.response).toEqual(recordedAnswers('allow-session.ndjson')[0])
+    expect(responses[0].response.response.updatedPermissions).toEqual([
+      { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+    ])
+  })
+
+  it('AskUserQuestion answer', { timeout: T }, async () => {
+    const r = run('ask-question.ndjson')
+    await r.next('init')
+    r.session.send(userText('ask-question.ndjson'))
+    const { ask } = await r.next('approval.request')
+    expect(ask).toMatchObject({ kind: 'question', tool: 'AskUserQuestion', canAllowSession: false })
+    const recorded = recordedAnswers('ask-question.ndjson')[0]
+    // a malformed answer is refused and the question stays pending
+    expect(r.session.respond(ask.id, { decision: 'answer', answers: { q: 1 as any } })).toBe(false)
+    expect(r.session.respond(ask.id, { decision: 'answer', answers: recorded.updatedInput.answers })).toBe(true)
+    expect(r.session.respond(ask.id, { decision: 'answer', answers: recorded.updatedInput.answers })).toBe(false)
+    await r.next('turn.end')
+    await r.session.close()
+    const responses = controlResponses(r.report().stdin)
+    expect(responses).toHaveLength(1)
+    expect(responses[0].response.response).toEqual(recorded)
+  })
+
+  it('ExitPlanMode is kind plan and allowed with its own input', { timeout: T }, async () => {
+    const r = run('plan-exit.ndjson', { permissionMode: 'plan' })
+    await r.next('init')
+    r.session.send(userText('plan-exit.ndjson'))
+    const first = await r.next('approval.request')
+    expect(first.ask).toMatchObject({ kind: 'plan', tool: 'ExitPlanMode', canAllowSession: false })
+    expect(r.session.respond(first.ask.id, { decision: 'allow' })).toBe(true)
+    const second = await r.next('approval.request', (e) => e.ask.id !== first.ask.id)
+    expect(second.ask.kind).toBe('tool')
+    expect(r.session.respond(second.ask.id, { decision: 'allow' })).toBe(true)
+    await r.next('turn.end')
+    await r.session.close()
+    expect(controlResponses(r.report().stdin).map((m) => m.response.response)).toEqual(recordedAnswers('plan-exit.ndjson'))
+  })
+})
+
+describe('claude adapter: control', () => {
+  it('interrupt resolves on the control response and turn.end has interrupted: true', { timeout: T }, async () => {
+    const r = run('interrupt.ndjson')
+    await r.next('init')
+    r.session.send(userText('interrupt.ndjson'))
+    await r.session.interrupt()
+    const end = await r.next('turn.end')
+    expect(end).toMatchObject({ ok: false, interrupted: true })
+    const sent = r.report().stdin.filter((m) => m.type === 'control_request').map((m) => m.request.subtype)
+    expect(sent).toEqual(['initialize', 'interrupt'])
+    expect(r.report().stdin.every((m) => m.type !== 'control_request' || /^ad-\d+$/.test(m.request_id))).toBe(true)
+  })
+
+  it('setModel and setPermissionMode use the wire names', { timeout: T }, async () => {
+    const r = run('set-model.ndjson')
+    await r.next('init')
+    await r.session.setModel('haiku')
+    await r.session.setModel('sonnet')
+    await r.session.setPermissionMode('acceptEdits')
+    await r.session.setPermissionMode('ask')
+    await r.session.close()
+    const reqs = r.report().stdin.filter((m) => m.type === 'control_request').map((m) => m.request)
+    expect(reqs).toEqual([
+      { subtype: 'initialize' },
+      { subtype: 'set_model', model: 'haiku' },
+      { subtype: 'set_model', model: 'sonnet' },
+      { subtype: 'set_permission_mode', mode: 'acceptEdits' },
+      { subtype: 'set_permission_mode', mode: 'manual' },
+    ])
+  })
+
+  it('a pending control request rejects on exit', { timeout: T }, async () => {
+    const r = run('set-model.ndjson')
+    await r.next('init')
+    // set-model.ndjson expects set_model first; an interrupt is never answered
+    const p = expect(r.session.interrupt()).rejects.toThrow()
+    await r.session.close()
+    await p
+  })
+
+  it('pending approvals are cleared on exit', { timeout: T }, async () => {
+    const r = run('approval-allow.ndjson')
+    await r.next('init')
+    r.session.send(userText('approval-allow.ndjson'))
+    const { ask } = await r.next('approval.request')
+    await r.session.close()
+    await r.exited
+    expect(r.session.respond(ask.id, { decision: 'allow' })).toBe(false)
+    expect(controlResponses(r.report().stdin)).toHaveLength(0)
+  })
+
+  it('exit mid-turn', { timeout: T }, async () => {
+    const r = run('new-session.ndjson', {}, ['--exit-after', '3'])
+    const exit = await r.exited
+    expect(exit.code).toBe(3)
+    expect(exit.stderrTail).toContain('boom')
+    // writes after exit do not throw
+    expect(() => r.session.send('late')).not.toThrow()
+    await expect(r.session.interrupt()).rejects.toThrow()
+    await r.session.close()
+    expect(r.events.filter((e) => e.type === 'exit')).toHaveLength(1)
+  })
+
+  it('close() ends stdin and kills after the delay', { timeout: T }, async () => {
+    expect(CLOSE_KILL_MS).toBe(3000)
+    const r = run('new-session.ndjson', {}, ['--ignore-eof'], { killDelayMs: 300 })
+    await r.next('init')
+    const t0 = Date.now()
+    await r.session.close()
+    const elapsed = Date.now() - t0
+    expect(elapsed).toBeGreaterThanOrEqual(250)
+    const exit = await r.exited
+    expect(exit.code === null || exit.code !== 0).toBe(true)
+    // idempotent
+    await r.session.close()
+  })
+
+  it('close() resolves without the kill when the CLI exits on EOF', { timeout: T }, async () => {
+    const r = run('new-session.ndjson', {}, [], { killDelayMs: 10_000 })
+    await r.next('init')
+    const t0 = Date.now()
+    await r.session.close()
+    expect(Date.now() - t0).toBeLessThan(5_000)
+    expect((await r.exited).code).toBe(0)
+  })
+})
+
+// ---- synthetic fixtures (review findings) ----
+
+const INIT_REQ = { dir: 'in', msg: { type: 'control_request', request_id: 'init-1', request: { subtype: 'initialize' } } }
+const INIT_RESP = { dir: 'out', msg: { type: 'control_response', response: { subtype: 'success', request_id: 'init-1', response: { models: [] } } } }
+const USER = { dir: 'in', msg: { type: 'user', message: { role: 'user', content: 'x' } } }
+const SYN_SID = '00000000-0000-4000-8000-000000000004'
+const result = (isError: boolean, terminal: string) => ({
+  dir: 'out',
+  msg: { type: 'result', subtype: isError ? 'error_during_execution' : 'success', is_error: isError, duration_ms: 1, session_id: SYN_SID, terminal_reason: terminal },
+})
+const canUse = (id: string, suggestions: unknown[] | undefined) => ({
+  dir: 'out',
+  msg: {
+    type: 'control_request',
+    request_id: id,
+    request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: 'a.txt', content: 'hi' }, tool_use_id: 'toolu_x', ...(suggestions ? { permission_suggestions: suggestions } : {}) },
+  },
+})
+const answered = (id: string) => ({ dir: 'in', msg: { type: 'control_response', response: { subtype: 'success', request_id: id } } })
+
+function synthetic(lines: object[]): string {
+  const f = join(tmp(), 'synthetic.ndjson')
+  writeFileSync(f, lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
+  return f
+}
+
+const LOCAL = { type: 'addRules', rules: [{ toolName: 'Write' }], behavior: 'allow', destination: 'localSettings' }
+const SESSION = { type: 'setMode', mode: 'acceptEdits', destination: 'session' }
+
+describe('claude adapter: review hardening', () => {
+  it('allowSession never forwards non-session suggestions', { timeout: T }, async () => {
+    const f = synthetic([INIT_REQ, INIT_RESP, USER, canUse('req-1', [LOCAL]), answered('req-1'), canUse('req-2', [LOCAL, SESSION]), answered('req-2'), result(false, 'completed')])
+    const r = run(f)
+    await r.next('init')
+    r.session.send('x')
+    const a1 = await r.next('approval.request')
+    expect(a1.ask.canAllowSession).toBe(false)
+    expect(r.session.respond(a1.ask.id, { decision: 'allowSession' })).toBe(true)
+    const a2 = await r.next('approval.request', (e) => e.ask.id === 'req-2')
+    expect(a2.ask.canAllowSession).toBe(true)
+    expect(r.session.respond(a2.ask.id, { decision: 'allowSession' })).toBe(true)
+    await r.next('turn.end')
+    await r.session.close()
+    const bodies = controlResponses(r.report().stdin).map((m) => m.response.response)
+    expect(bodies[0]).toEqual({ behavior: 'allow', updatedInput: { file_path: 'a.txt', content: 'hi' } })
+    expect(bodies[1].updatedPermissions).toEqual([SESSION])
+  })
+
+  it('pending approvals are cleared when the turn ends', { timeout: T }, async () => {
+    const f = synthetic([INIT_REQ, INIT_RESP, USER, canUse('req-1', [SESSION]), result(true, 'max_turns')])
+    const r = run(f)
+    await r.next('init')
+    r.session.send('x')
+    const { ask } = await r.next('approval.request')
+    const end = await r.next('turn.end')
+    expect(end.interrupted).toBe(false)
+    expect(r.session.respond(ask.id, { decision: 'allow' })).toBe(false)
+    await r.session.close()
+    expect(controlResponses(r.report().stdin)).toHaveLength(0)
+  })
+
+  it('a rejected interrupt does not mark a later error result as interrupted', { timeout: T }, async () => {
+    const f = synthetic([INIT_REQ, INIT_RESP, USER, result(true, 'max_turns')])
+    const r = run(f, {}, [], { controlTimeoutMs: 150 })
+    await r.next('init')
+    // never answered by the fixture -> times out
+    const p = r.session.interrupt()
+    await expect(p).rejects.toThrow()
+    // the interrupt line is still queued in the fake; the user line matches regardless
+    r.session.send('x')
+    expect(await r.next('turn.end')).toMatchObject({ ok: false, interrupted: false })
+  })
+
+  it('send after interrupt keeps the interrupt mark; any aborted_* terminal reason counts', { timeout: T }, async () => {
+    const intReq = { dir: 'in', msg: { type: 'control_request', request_id: 'int-1', request: { subtype: 'interrupt' } } }
+    const intResp = { dir: 'out', msg: { type: 'control_response', response: { subtype: 'success', request_id: 'int-1', response: {} } } }
+    const user2 = { dir: 'in', msg: { type: 'user', message: { role: 'user', content: 'y' } } }
+    const f = synthetic([INIT_REQ, INIT_RESP, USER, intReq, intResp, user2, result(true, 'other_error')])
+    const r = run(f)
+    await r.next('init')
+    r.session.send('x')
+    await r.session.interrupt()
+    // a queued follow-up message must not erase the pending interrupt mark
+    r.session.send('y')
+    expect(await r.next('turn.end')).toMatchObject({ ok: false, interrupted: true })
+  })
+
+  it('an error result with terminal_reason aborted_* counts as interrupted without a request', { timeout: T }, async () => {
+    const f = synthetic([INIT_REQ, INIT_RESP, USER, result(true, 'aborted_tools')])
+    const r = run(f)
+    await r.next('init')
+    r.session.send('x')
+    expect(await r.next('turn.end')).toMatchObject({ interrupted: true })
+  })
+
+  it('stderr tail never starts with a lone low surrogate', { timeout: T }, async () => {
+    const f = synthetic([{ dir: 'err', raw: 'x' + '\u{1F600}'.repeat(1100) }])
+    const r = run(f)
+    await new Promise((res) => setTimeout(res, 300))
+    await r.session.close()
+    const tail = (await r.exited).stderrTail
+    expect(tail.length).toBeGreaterThan(2000)
+    const c = tail.charCodeAt(0)
+    expect(c >= 0xdc00 && c <= 0xdfff).toBe(false)
+  })
+
+  it('exit is final: nothing is emitted or logged after it, even if a grandchild keeps stdout open', { timeout: T }, async () => {
+    const r = run('new-session.ndjson', {}, ['--grandchild'])
+    await r.next('init')
+    const closed = r.session.close()
+    const exit = await r.exited
+    expect(exit.code).toBe(0)
+    r.session.send('late')
+    expect(r.session.respond('x', { decision: 'allow' })).toBe(false)
+    await closed
+    const evCount = r.events.length
+    const logCount = r.logs.length
+    // the grandchild writes a non-JSON line and a result line ~1.3 s after the fake exits
+    await new Promise((res) => setTimeout(res, 1800))
+    expect(r.events.length).toBe(evCount)
+    expect(r.logs.slice(logCount)).toEqual([])
+    expect(r.events[r.events.length - 1].type).toBe('exit')
+  })
+
+  it('a listener calling back into the session on exit gets no further events', { timeout: T }, async () => {
+    const adapter = createClaudeAdapter(
+      { command: process.execPath, prefixArgs: [fake, '--fixture', join(fixtures, 'new-session.ndjson'), '--exit-after', '1'] },
+      { log: () => {} },
+    )
+    const events: AdapterEvent[] = []
+    let s!: ProviderSession
+    const done = new Promise<void>((res) => {
+      s = adapter.start({ cwd: tmp(), model: null, effort: null, permissionMode: 'ask', sessionId: SID, resume: false }, (e) => {
+        events.push(e)
+        if (e.type === 'exit') {
+          s.send('again')
+          void s.close().then(() => res())
+        }
+      })
+    })
+    sessions.push(s)
+    await done
+    expect(events.map((e) => e.type)).toEqual(['exit'])
+  })
+})
+
+describe('claude adapter: option validation', () => {
+  it('rejects leading whitespace, dash and NUL in model and cwd', () => {
+    const adapter = createClaudeAdapter({ command: process.execPath, prefixArgs: [fake] }, { log: () => {} })
+    const base: StartOptions = { cwd: tmpdir(), model: null, effort: null, permissionMode: 'ask', sessionId: SID, resume: false }
+    for (const model of [' --x', '\t-x', 'a\0b', ' haiku']) expect(() => adapter.start({ ...base, model }, () => {}), JSON.stringify(model)).toThrow()
+    for (const cwd of [' ' + tmpdir(), '-x', tmpdir() + '\0']) expect(() => adapter.start({ ...base, cwd }, () => {}), JSON.stringify(cwd)).toThrow()
+  })
+
+  it('setModel rejects the same values', { timeout: T }, async () => {
+    const r = run('set-model.ndjson')
+    await r.next('init')
+    for (const model of [' --x', 'a\0b', '-x']) await expect(r.session.setModel(model)).rejects.toThrow()
+  })
+})

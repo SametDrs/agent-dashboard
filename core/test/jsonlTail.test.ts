@@ -6,7 +6,7 @@ import { JsonlTail } from '../src/util/jsonlTail';
 
 let dir: string, f: string, t: JsonlTail;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jt-')); f = path.join(dir, 'a.jsonl'); t = new JsonlTail(f); });
-afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
 test('readNew returns only complete new lines and buffers a partial tail', async () => {
   fs.writeFileSync(f, '{"a":1}\n{"b":');

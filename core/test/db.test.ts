@@ -7,7 +7,7 @@ import { DatabaseSync } from '../src/util/sqlite';
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'agent-dashboard-db-')); });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
 function userVersion(file: string) {
   const handle = new DatabaseSync(file);

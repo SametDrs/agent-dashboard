@@ -4,7 +4,7 @@
 
 - Phase 1 done: Tasks 1-10, phase-end review and its fixes are committed; `v2` is fast-forwarded to `main`.
 - Phase 2 plan written: `docs/superpowers/plans/2026-11-30-v2-phase2-claude-control.md`.
-- Phase 2 Tasks 1-2 done (probe + fixtures; zod protocol schemas + NDJSON reader). Next: phase 2 Task 3 (ProviderAdapter + Claude adapter); follow the fixtures and the research doc deviations (needs `--permission-prompt-tool stdio`).
+- Phase 2 Tasks 1-3 done (probe + fixtures; zod protocol schemas + NDJSON reader; `ProviderAdapter` + Claude adapter + binary resolver + fake CLI). Task 3 awaits the Neon high diff review. Next: phase 2 Task 4 (controlled-session store in `app.db`).
 - Blockers: none.
 
 ## Phase 1 tasks
@@ -24,7 +24,7 @@
 
 - [x] 1 Probe Claude stream-json protocol, redacted fixtures, research doc
 - [x] 2 Protocol schemas (zod) + NDJSON line reader
-- [ ] 3 `ProviderAdapter` + Claude adapter + binary resolver + fake CLI
+- [x] 3 `ProviderAdapter` + Claude adapter + binary resolver + fake CLI
 - [ ] 4 Controlled-session store in `app.db` (migration 1)
 - [ ] 5 `SessionManager` + hub protocol + `claudePath` setting
 - [ ] 6 Renderer: new session dialog, chat view, composer, folder picker
@@ -33,6 +33,8 @@
 
 ## Deferred from phase 2
 
+- Claude adapter: a `control_cancel_request` from the CLI (not seen in the probe) is only logged; a pending approval it cancels stays pending until the turn/process ends. `AdapterEvent` has no cancel event yet.
+- Claude adapter: `close()`/kill terminates only the `claude` process; its own children rely on the core Job Object.
 - `core/scripts/redact-fixture.ts` misses paths split across streaming deltas (`text_delta`/`input_json_delta`). New raw logs need a manual reassembled-delta scan before commit.
 
 ## Deferred from the phase 1 review

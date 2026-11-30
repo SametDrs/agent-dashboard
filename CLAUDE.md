@@ -21,11 +21,11 @@ Layout after phase 1 Task 5.
   - `db.ts` — `openAppDb`: SQLite `app.db` (settings table, `user_version` migrations)
   - `process/` — `job.ts` (`ProcessJob`, `createProcessJob`), `jobWin32.ts` (koffi kill-on-close Job Object, lazy-loaded)
   - `watcher.ts`, `store.ts`, `linking.ts`, `daily.ts`, `settings.ts` (persists via `AppDb`), `paths.ts`, `agyUsage.ts`
-  - `providers/` — `ndjson.ts` (UTF-8-safe line reader), `claude/protocol.ts` (zod schemas, `parseClaudeOut`, stdin encoders)
+  - `providers/` — `types.ts` (`ProviderAdapter`, `ProviderSession`, `AdapterEvent`), `resolveBinary.ts` (`resolveClaudeBinary`), `ndjson.ts` (UTF-8-safe line reader), `claude/protocol.ts` (zod schemas, `parseClaudeOut`, stdin encoders), `claude/adapter.ts` (`createClaudeAdapter`: spawn, approvals, control requests, close/kill)
   - `readers/` — `claude`, `codex`, `agy`, `model`, `statusline`
   - `bridge/statusline.ts` — opt-in Claude statusline bridge (install, uninstall, byte-identical restore)
   - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`
-- `core/test/` — vitest suites and synthetic fixtures; `boundary.test.ts` guards that core never imports electron, `app/` or `ui/`
+- `core/test/` — vitest suites and synthetic fixtures; `helpers/fakeClaude.mjs` replays `fixtures/claude-stream/*.ndjson` as a fake `claude` CLI; `boundary.test.ts` guards that core never imports electron, `app/` or `ui/`
 - `core/scripts/unbridge.ts` — restores the statusline from backup
 - `e2e/` — Playwright + Electron smoke tests (`app.spec.ts`, `fixtureHome.ts`); config in `playwright.config.ts`; run by `npm run e2e`, excluded from vitest
   - `AD_E2E=1` enables main-process test hooks (`AD_E2E_HOME`, `globalThis.__corePid`, `__coreSnapshot`)

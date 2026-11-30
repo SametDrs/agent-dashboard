@@ -2,6 +2,17 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 2 Task 3: ProviderAdapter interface and Claude adapter
+
+- Commit: see git log (feat(core): provider adapter interface and claude adapter). Writer: coder-critical. Reviewer: Neon high diff review, all 9 findings fixed.
+- Added `core/src/providers/types.ts`, `core/src/providers/claude/adapter.ts`, `core/src/providers/resolveBinary.ts`, `core/test/helpers/fakeClaude.mjs`, `core/test/claudeAdapter.test.ts` (31 tests), `core/test/resolveBinary.test.ts` (12 tests).
+- Deviations from the plan (per probe + manager): spawn args add `--permission-prompt-tool stdio`; ask maps to `manual`; no `setEffort` on `ProviderSession` (effort change = close + lazy resume with `--effort`); `init` is emitted from the `initialize` response (nativeId = requested id, models from `models[]`, label = `displayName`) and again when `system/init` reports a different session id or resolved model.
+- `turn.end.interrupted` = `terminal_reason` starts with `aborted`, or (an interrupt was requested, not rejected, and the result is an error). The mark is cleared on `result` or interrupt rejection, not on `send`. Pending approvals are dropped silently on `result`; Task 5 must cancel open approval items on `turn.end`.
+- Fake CLI: replays a fixture, waits for matching `in` lines (control_request by subtype, with request_id remapped in the reply), `--report <file>` records argv/cwd/env and every stdin line; `--exit-after`, `--garbage`, `--ignore-eof`. `createClaudeAdapter` takes optional `{ log, killDelayMs, controlTimeoutMs }` so the close/kill test runs in ~0.3 s.
+- Flake fix: the extra process load exposed a Windows `ENOTEMPTY` race in temp-dir cleanup; every recursive `rm`/`rmSync` cleanup in `core/test` now uses `maxRetries: 10, retryDelay: 50`. Full suite then passed 4 runs in a row (316 passed, 2 skipped); `tsc --noEmit` clean.
+- Review fixes (Neon high): `exitEmitted` is set before the exit listener runs; after exit, stdout/stderr/handlers are no-ops; `finish()` flushes the line reader and stderr decoder once, then destroys the child's stdio (a grandchild holding the pipes can no longer reach the adapter); no leaked grace timer. `allowSession`/`canAllowSession` use only `destination === 'session'` suggestions (never forwards `localSettings` etc.). `close()` sends SIGKILL after the delay; a kill failure other than ESRCH finishes with `exit`. Model and cwd reject leading whitespace, `-` and NUL. The stderr tail never starts with a lone low surrogate. Resolver on win32: only drive-absolute or UNC paths, setting must end in `.exe` (trailing dot/space rejected), every PATH-like key is searched. Note: on Windows a Node grandchild did not keep the pipes open in the experiment, so the grandchild test exercises the grace path only on POSIX.
+- Hardening: `sessionId` must be a UUID, model must not start with `-`, effort must be in the list (no flag injection through args); env keys are dropped case-insensitively; unanswerable CLI control requests get an error reply; listener exceptions are caught; `exit` is emitted once, after stdio closes or 1 s after process exit; resolver skips relative PATH entries and relative setting paths.
+
 ## 2026-11-30 — Phase 2 Task 2: Claude protocol schemas and NDJSON reader
 
 - Commit: see git log. Writer: coder. Reviewer: manager DONE WHEN. Tests: 273 passed, 2 skipped (31 files); `tsc --noEmit` clean.

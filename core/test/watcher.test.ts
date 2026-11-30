@@ -15,7 +15,7 @@ afterEach(async () => {
   try { await watcher?.close(); } finally {
     watcher = undefined;
     vi.restoreAllMocks();
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

@@ -1,0 +1,586 @@
+// Claude Code adapter: drives `claude -p` over NDJSON stream-json (probe facts:
+// docs/superpowers/research/2026-11-30-claude-stream-probe.md).
+//
+// Lifecycle: spawn (no shell, cwd as option) -> send `initialize` -> `init` event from its response ->
+// user turns -> `exit` exactly once. On exit every pending control promise is rejected, every pending
+// approval is dropped (later `respond` returns false), and every write becomes a no-op.
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { StringDecoder } from 'node:string_decoder'
+import { createLineReader } from '../ndjson'
+import type { AdapterEvent, ApprovalAnswer, ApprovalAsk, PermissionMode, ProviderAdapter, ProviderSession, StartOptions } from '../types'
+import { encodeControlRequest, encodeControlResponse, encodeUserMessage, isUnknown, parseClaudeOut, type ClaudeKnown } from './protocol'
+
+export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+export const CLOSE_KILL_MS = 3000
+export const CONTROL_TIMEOUT_MS = 10_000
+/** `initialize` waits on CLI startup (SessionStart hooks run first), so it gets a longer budget. */
+export const INITIALIZE_TIMEOUT_MS = 30_000
+const STDERR_TAIL = 2048
+/** After the process exits, wait at most this long for stdout/stderr to close before emitting `exit`. */
+const CLOSE_GRACE_MS = 1000
+const MAX_NON_JSON_LOGS = 20
+
+/** Our mode -> `--permission-mode` / `set_permission_mode` value. Ask = `manual` (the CLI reports it as `default`). */
+export const PERMISSION_MODE_WIRE: Record<PermissionMode, string> = {
+  ask: 'manual',
+  acceptEdits: 'acceptEdits',
+  plan: 'plan',
+  bypass: 'bypassPermissions',
+}
+
+/** Env keys removed from the child env: the first two make `claude` refuse to start inside a Claude Code session. */
+const DROPPED_ENV = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'ELECTRON_RUN_AS_NODE']
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export interface ClaudeAdapterOptions {
+  /** Diagnostics sink (never receives line contents). Default: console.warn. */
+  log?: (msg: string) => void
+  /** Delay between ending stdin and killing in `close()`. Default CLOSE_KILL_MS. */
+  killDelayMs?: number
+  /** Control request timeout. Default CONTROL_TIMEOUT_MS. */
+  controlTimeoutMs?: number
+}
+
+export function buildClaudeArgs(opts: StartOptions): string[] {
+  const args = [
+    '-p',
+    '--input-format', 'stream-json',
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--include-partial-messages',
+    '--permission-prompts', 'host',
+    // Required in addition to `--permission-prompts host`, otherwise no can_use_tool request is sent.
+    '--permission-prompt-tool', 'stdio',
+    '--permission-mode', PERMISSION_MODE_WIRE[opts.permissionMode],
+  ]
+  args.push(opts.resume ? '--resume' : '--session-id', opts.sessionId)
+  if (opts.model !== null) args.push('--model', opts.model)
+  if (opts.effort !== null) args.push('--effort', opts.effort)
+  return args
+}
+
+/** Non-empty, no NUL, and cannot be read as a flag (no leading whitespace or '-'). */
+function isSafeArg(v: unknown): v is string {
+  return typeof v === 'string' && v !== '' && !/^[\s-]/.test(v) && !v.includes('\0')
+}
+
+function validate(opts: StartOptions): void {
+  if (!UUID.test(opts.sessionId)) throw new Error('claude adapter: sessionId must be a UUID')
+  if (!Object.prototype.hasOwnProperty.call(PERMISSION_MODE_WIRE, opts.permissionMode)) {
+    throw new Error('claude adapter: invalid permission mode')
+  }
+  if (opts.model !== null && !isSafeArg(opts.model)) throw new Error('claude adapter: invalid model')
+  if (opts.effort !== null && !(CLAUDE_EFFORTS as readonly string[]).includes(opts.effort)) {
+    throw new Error('claude adapter: invalid effort')
+  }
+  if (!isSafeArg(opts.cwd)) throw new Error('claude adapter: invalid cwd')
+}
+
+function childEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  const drop = new Set(DROPPED_ENV.map((k) => k.toUpperCase()))
+  for (const [k, v] of Object.entries(process.env)) {
+    // Windows env names are case-insensitive
+    if (!drop.has(k.toUpperCase())) env[k] = v
+  }
+  return env
+}
+
+/** Text of a tool_result `content`: a string, or the joined `text` of its text items. */
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    const parts: string[] = []
+    for (const c of content) {
+      if (c && typeof c === 'object' && (c as { type?: unknown }).type === 'text' && typeof (c as { text?: unknown }).text === 'string') {
+        parts.push((c as { text: string }).text)
+      }
+    }
+    if (parts.length > 0) return parts.join('\n')
+  }
+  if (content === undefined || content === null) return ''
+  try {
+    return JSON.stringify(content)
+  } catch {
+    return ''
+  }
+}
+
+function parseModels(response: unknown): { value: string; label: string }[] {
+  const list = response && typeof response === 'object' ? (response as { models?: unknown }).models : undefined
+  if (!Array.isArray(list)) return []
+  const out: { value: string; label: string }[] = []
+  for (const m of list) {
+    if (!m || typeof m !== 'object') continue
+    const value = (m as { value?: unknown }).value
+    const label = (m as { displayName?: unknown }).displayName
+    if (typeof value !== 'string' || value === '') continue
+    out.push({ value, label: typeof label === 'string' && label !== '' ? label : value })
+  }
+  return out
+}
+
+function isStringRecord(v: unknown): v is Record<string, string> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false
+  return Object.values(v).every((x) => typeof x === 'string')
+}
+
+interface PendingControl {
+  resolve: (response: unknown) => void
+  reject: (err: Error) => void
+  timer: NodeJS.Timeout
+}
+
+interface PendingApproval {
+  ask: ApprovalAsk
+  suggestions: unknown[]
+}
+
+export function createClaudeAdapter(
+  cmd: { command: string; prefixArgs: string[] },
+  adapterOpts: ClaudeAdapterOptions = {},
+): ProviderAdapter {
+  const log = adapterOpts.log ?? ((m: string) => console.warn(`[claude] ${m}`))
+  const killDelayMs = adapterOpts.killDelayMs ?? CLOSE_KILL_MS
+  const controlTimeoutMs = adapterOpts.controlTimeoutMs ?? CONTROL_TIMEOUT_MS
+
+  return {
+    provider: 'claude',
+    efforts: CLAUDE_EFFORTS,
+    start(opts, onEvent) {
+      validate(opts)
+      return startSession(cmd, opts, onEvent, log, killDelayMs, controlTimeoutMs)
+    },
+  }
+}
+
+function startSession(
+  cmd: { command: string; prefixArgs: string[] },
+  opts: StartOptions,
+  onEvent: (e: AdapterEvent) => void,
+  log: (msg: string) => void,
+  killDelayMs: number,
+  controlTimeoutMs: number,
+): ProviderSession {
+  let exited = false
+  let exitEmitted = false
+  let closing: Promise<void> | null = null
+  let killTimer: NodeJS.Timeout | null = null
+  let graceTimer: NodeJS.Timeout | null = null
+  let exitCode: number | null = null
+  let controlCounter = 0
+  let interruptRequested = false
+  let killRequested = false
+  let nonJsonLogs = 0
+  const unknownSeen = new Set<string>()
+  const controls = new Map<string, PendingControl>()
+  const approvals = new Map<string, PendingApproval>()
+  const exitWaiters: (() => void)[] = []
+
+  // init state (see AdapterEvent 'init')
+  let initEmitted = false
+  let curId = opts.sessionId
+  let curModel: string | null = opts.model
+  let curModels: { value: string; label: string }[] = []
+
+  const emit = (e: AdapterEvent): void => {
+    if (exitEmitted) return
+    try {
+      onEvent(e)
+    } catch (err) {
+      log(`event listener threw on ${e.type}: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  const emitInit = (): void => {
+    initEmitted = true
+    emit({ type: 'init', nativeId: curId, model: curModel, models: curModels })
+  }
+
+  // ---- spawn ----
+  let child: ChildProcessWithoutNullStreams | null = null
+  try {
+    child = spawn(cmd.command, [...cmd.prefixArgs, ...buildClaudeArgs(opts)], {
+      cwd: opts.cwd,
+      env: childEnv(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: false,
+      windowsHide: true,
+    })
+  } catch (err) {
+    // Synchronous spawn failure (e.g. invalid cwd type); report asynchronously like an async failure.
+    child = null
+    const msg = err instanceof Error ? err.message : String(err)
+    queueMicrotask(() => finish(null, msg))
+  }
+
+  // stderr ring buffer (last STDERR_TAIL UTF-16 units, never starting inside a surrogate pair)
+  let stderrTail = ''
+  const stderrDec = new StringDecoder('utf8')
+  const pushStderr = (s: string): void => {
+    if (exitEmitted || s === '') return
+    stderrTail += s
+    if (stderrTail.length > STDERR_TAIL) {
+      stderrTail = stderrTail.slice(stderrTail.length - STDERR_TAIL)
+      const c0 = stderrTail.charCodeAt(0)
+      if (c0 >= 0xdc00 && c0 <= 0xdfff) stderrTail = stderrTail.slice(1)
+    }
+  }
+
+  const reader = createLineReader((line) => handleLine(line))
+  let readerEnded = false
+  let stderrEnded = false
+  const endReader = (): void => {
+    if (readerEnded) return
+    readerEnded = true
+    reader.end()
+  }
+  const endStderr = (): void => {
+    if (stderrEnded) return
+    stderrEnded = true
+    pushStderr(stderrDec.end())
+  }
+  let finishing = false
+
+  function finish(code: number | null, extraErr?: string): void {
+    if (finishing) return
+    finishing = true
+    exited = true
+    if (killTimer) clearTimeout(killTimer)
+    if (graceTimer) clearTimeout(graceTimer)
+    killTimer = graceTimer = null
+    // Flush what already arrived (a final unterminated line, a split UTF-8 tail), then cut the pipes so a
+    // grandchild that inherited them can neither keep the event loop alive nor reach us after `exit`.
+    endReader()
+    endStderr()
+    if (child) {
+      child.stdin.destroy()
+      child.stdout.destroy()
+      child.stderr.destroy()
+    }
+    if (extraErr) pushStderr((stderrTail && !stderrTail.endsWith('\n') ? '\n' : '') + extraErr)
+    const err = new Error('claude process exited')
+    for (const [, c] of controls) {
+      clearTimeout(c.timer)
+      c.reject(err)
+    }
+    controls.clear()
+    approvals.clear()
+    const e: AdapterEvent = { type: 'exit', code, stderrTail }
+    // Set before the listener runs: anything it triggers re-entrantly is a no-op.
+    exitEmitted = true
+    try {
+      onEvent(e)
+    } catch (listenerErr) {
+      log(`event listener threw on exit: ${listenerErr instanceof Error ? listenerErr.message : String(listenerErr)}`)
+    }
+    for (const w of exitWaiters.splice(0)) w()
+  }
+
+  if (child) {
+    const c = child
+    c.stdin.on('error', (err) => {
+      // EPIPE / write after the child died: the exit path reports it.
+      if (!exitEmitted) log(`stdin error: ${(err as NodeJS.ErrnoException).code ?? err.message}`)
+    })
+    c.stdout.on('data', (chunk: Buffer) => {
+      if (!exitEmitted) reader.push(chunk)
+    })
+    c.stdout.on('end', endReader)
+    c.stdout.on('error', (err) => {
+      if (!exitEmitted) log(`stdout error: ${err.message}`)
+    })
+    c.stderr.on('data', (chunk: Buffer) => pushStderr(stderrDec.write(chunk)))
+    c.stderr.on('end', endStderr)
+    c.stderr.on('error', (err) => {
+      if (!exitEmitted) log(`stderr error: ${err.message}`)
+    })
+    c.on('error', (err) => {
+      if (exitEmitted) return
+      log(`process error: ${err.message}`)
+      const code = (err as NodeJS.ErrnoException).code
+      if (c.pid === undefined) {
+        // never started (ENOENT, EACCES, bad cwd): no 'exit' will follow reliably
+        finish(null, err.message)
+      } else if (killRequested && code !== 'ESRCH') {
+        // the kill could not be delivered: do not let close() hang
+        finish(null, err.message)
+      }
+    })
+    c.on('exit', (code) => {
+      if (finishing) return
+      exited = true
+      exitCode = code
+      // 'close' normally follows once stdio drains; a grandchild holding the pipes must not block `exit`.
+      if (!graceTimer) graceTimer = setTimeout(() => finish(exitCode), CLOSE_GRACE_MS)
+    })
+    c.on('close', (code) => finish(code ?? exitCode))
+  }
+
+  function write(line: string): boolean {
+    if (exited || !child) return false
+    const stdin = child.stdin
+    if (stdin.destroyed || stdin.writableEnded) return false
+    try {
+      stdin.write(line)
+      return true
+    } catch (err) {
+      log(`stdin write failed: ${err instanceof Error ? err.message : String(err)}`)
+      return false
+    }
+  }
+
+  function control(request: { subtype: string } & Record<string, unknown>, timeoutMs = controlTimeoutMs): Promise<unknown> {
+    if (exited || !child) return Promise.reject(new Error('claude process exited'))
+    const id = `ad-${++controlCounter}`
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (controls.delete(id)) reject(new Error(`claude control request ${request.subtype} timed out`))
+      }, timeoutMs)
+      controls.set(id, { resolve, reject, timer })
+      if (!write(encodeControlRequest(id, request))) {
+        clearTimeout(timer)
+        controls.delete(id)
+        reject(new Error('claude stdin is closed'))
+      }
+    })
+  }
+
+  function logUnknown(raw: unknown): void {
+    const r = raw && typeof raw === 'object' ? (raw as { type?: unknown; subtype?: unknown }) : {}
+    const type = typeof r.type === 'string' ? r.type : '?'
+    const key = type === 'system' && typeof r.subtype === 'string' ? `system/${r.subtype}` : type
+    if (unknownSeen.has(key)) return
+    unknownSeen.add(key)
+    log(`dropped unknown stdout line type ${key}`)
+  }
+
+  function handleLine(line: string): void {
+    if (exitEmitted) return
+    let msg
+    try {
+      msg = parseClaudeOut(line)
+    } catch {
+      if (nonJsonLogs < MAX_NON_JSON_LOGS) {
+        nonJsonLogs++
+        log(`dropped non-JSON stdout line (${line.length} chars)${nonJsonLogs === MAX_NON_JSON_LOGS ? '; further ones not logged' : ''}`)
+      }
+      return
+    }
+    if (isUnknown(msg)) {
+      handleUnknown(msg.raw)
+      return
+    }
+    handleKnown(msg)
+  }
+
+  function handleUnknown(raw: unknown): void {
+    // A CLI control request we do not understand must still be answered, or the CLI may wait forever.
+    if (raw && typeof raw === 'object' && (raw as { type?: unknown }).type === 'control_request') {
+      const id = (raw as { request_id?: unknown }).request_id
+      if (typeof id === 'string') {
+        write(JSON.stringify({ type: 'control_response', response: { subtype: 'error', request_id: id, error: 'unsupported by host' } }) + '\n')
+      }
+    }
+    logUnknown(raw)
+  }
+
+  function handleKnown(msg: ClaudeKnown): void {
+    switch (msg.type) {
+      case 'system':
+        if (msg.subtype === 'init') {
+          const id = msg.session_id
+          const model = msg.model
+          if (!initEmitted || id !== curId || model !== curModel) {
+            curId = id
+            curModel = model
+            emitInit()
+          }
+        }
+        return
+      case 'assistant':
+        if (msg.parent_tool_use_id) return // the CLI's own subagents: the reader shows them
+        for (const b of msg.message.content) {
+          if (b.type === 'text') emit({ type: 'assistant', text: b.text })
+          else if (b.type === 'tool_use') emit({ type: 'tool.call', toolUseId: b.id, name: b.name, input: b.input })
+        }
+        return
+      case 'user':
+        if (msg.parent_tool_use_id) return
+        if (typeof msg.message.content === 'string') return
+        for (const b of msg.message.content) {
+          if (b.type === 'tool_result') {
+            emit({ type: 'tool.result', toolUseId: b.tool_use_id, ok: b.is_error !== true, text: resultText(b.content) })
+          }
+        }
+        return
+      case 'stream_event': {
+        if (msg.parent_tool_use_id) return
+        const ev = msg.event as { type: string; delta?: { type?: unknown; text?: unknown } }
+        if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta' && typeof ev.delta.text === 'string' && ev.delta.text !== '') {
+          emit({ type: 'delta', text: ev.delta.text })
+        }
+        return
+      }
+      case 'result': {
+        const terminal = (msg as { terminal_reason?: unknown }).terminal_reason
+        // Any `aborted_*` terminal reason is a user abort (probe: `aborted_streaming`); an error result after an
+        // interrupt request counts too. The mark lives until this result, so a follow-up send cannot erase it.
+        const interrupted = (typeof terminal === 'string' && terminal.startsWith('aborted')) || (interruptRequested && msg.is_error)
+        interruptRequested = false
+        // Approvals still pending when the turn ends can no longer be answered. They are dropped without an
+        // event; the session manager cancels its open approval items on turn.end.
+        approvals.clear()
+        emit({
+          type: 'turn.end',
+          ok: !msg.is_error,
+          interrupted,
+          durationMs: typeof msg.duration_ms === 'number' ? msg.duration_ms : null,
+          costUsd: typeof msg.total_cost_usd === 'number' ? msg.total_cost_usd : null,
+        })
+        return
+      }
+      case 'control_request': {
+        const req = msg.request as Record<string, unknown> & { subtype: string }
+        if (req.subtype !== 'can_use_tool' || typeof req.tool_name !== 'string') {
+          handleUnknown(msg)
+          return
+        }
+        if (approvals.has(msg.request_id)) {
+          log('duplicate can_use_tool request id ignored')
+          return
+        }
+        const tool = req.tool_name
+        // Only session-scoped suggestions are ever echoed back: other destinations (localSettings,
+        // userSettings, projectSettings) would make the CLI write settings files.
+        const suggestions = Array.isArray(req.permission_suggestions)
+          ? (req.permission_suggestions as unknown[]).filter(
+              (x) => !!x && typeof x === 'object' && (x as { destination?: unknown }).destination === 'session',
+            )
+          : []
+        const ask: ApprovalAsk = {
+          id: msg.request_id,
+          tool,
+          toolUseId: typeof req.tool_use_id === 'string' ? req.tool_use_id : null,
+          kind: tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'tool',
+          input: req.input,
+          canAllowSession: suggestions.length > 0,
+        }
+        approvals.set(ask.id, { ask, suggestions })
+        emit({ type: 'approval.request', ask })
+        return
+      }
+      case 'control_response': {
+        const r = msg.response
+        const pending = controls.get(r.request_id)
+        if (!pending) return // late reply after a timeout, or not ours
+        controls.delete(r.request_id)
+        clearTimeout(pending.timer)
+        if (r.subtype === 'success') pending.resolve(r.response)
+        else pending.reject(new Error(r.error ?? 'claude control request failed'))
+        return
+      }
+      default:
+        return // rate_limit_event, hooks, status: not adapter events in phase 2
+    }
+  }
+
+  function answerBody(p: PendingApproval, answer: ApprovalAnswer): object | null {
+    const { ask } = p
+    switch (answer.decision) {
+      case 'allow':
+        return { behavior: 'allow', updatedInput: ask.input }
+      case 'allowSession':
+        // Session scope = echo the CLI's own suggestions (destination `session`); never writes settings files.
+        if (p.suggestions.length === 0) return { behavior: 'allow', updatedInput: ask.input }
+        return { behavior: 'allow', updatedInput: ask.input, updatedPermissions: p.suggestions }
+      case 'deny':
+        return { behavior: 'deny', message: typeof answer.message === 'string' && answer.message !== '' ? answer.message : 'The user denied this request.' }
+      case 'answer': {
+        if (ask.kind !== 'question' || !isStringRecord(answer.answers)) return null
+        const base = ask.input && typeof ask.input === 'object' && !Array.isArray(ask.input) ? (ask.input as Record<string, unknown>) : {}
+        return { behavior: 'allow', updatedInput: { ...base, answers: { ...answer.answers } } }
+      }
+      default:
+        return null
+    }
+  }
+
+  // Ask the CLI for its model list right away; `system/init` only comes after the first user message.
+  if (child) {
+    control({ subtype: 'initialize' }, INITIALIZE_TIMEOUT_MS).then(
+      (response) => {
+        curModels = parseModels(response)
+        emitInit()
+      },
+      (err: Error) => {
+        if (exited) return
+        log(`initialize failed: ${err.message}`)
+        if (!initEmitted) emitInit()
+      },
+    )
+  }
+
+  return {
+    send(text) {
+      if (exited) return
+      write(encodeUserMessage(text))
+    },
+    respond(approvalId, answer) {
+      if (exited) return false
+      const p = approvals.get(approvalId)
+      if (!p) return false
+      const body = answerBody(p, answer)
+      if (!body) return false
+      approvals.delete(approvalId)
+      return write(encodeControlResponse(approvalId, body))
+    },
+    async interrupt() {
+      interruptRequested = true
+      try {
+        await control({ subtype: 'interrupt' })
+      } catch (err) {
+        interruptRequested = false
+        throw err
+      }
+    },
+    async setModel(model) {
+      if (!isSafeArg(model)) throw new Error('claude adapter: invalid model')
+      await control({ subtype: 'set_model', model })
+    },
+    async setPermissionMode(mode) {
+      if (!Object.prototype.hasOwnProperty.call(PERMISSION_MODE_WIRE, mode)) throw new Error('claude adapter: invalid permission mode')
+      await control({ subtype: 'set_permission_mode', mode: PERMISSION_MODE_WIRE[mode] })
+    },
+    close() {
+      if (closing) return closing
+      closing = new Promise<void>((resolve) => {
+        if (exitEmitted) return resolve()
+        exitWaiters.push(resolve)
+        if (child && !exited) {
+          try {
+            child.stdin.end()
+          } catch (err) {
+            log(`stdin end failed: ${err instanceof Error ? err.message : String(err)}`)
+          }
+          const c = child
+          killTimer = setTimeout(() => {
+            killTimer = null
+            if (exited) return
+            killRequested = true
+            try {
+              // SIGKILL: a child that ignores SIGTERM must not hang close() (Windows: TerminateProcess either way)
+              c.kill('SIGKILL')
+            } catch (err) {
+              const code = (err as NodeJS.ErrnoException).code
+              log(`kill failed: ${code ?? (err instanceof Error ? err.message : String(err))}`)
+              if (code !== 'ESRCH') finish(null, err instanceof Error ? err.message : String(err))
+            }
+          }, killDelayMs)
+        }
+      })
+      return closing
+    },
+  }
+}

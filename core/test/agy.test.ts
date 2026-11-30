@@ -17,7 +17,7 @@ beforeAll(() => {
     steps: [userStep('lorem', 1000), aiStep('thinking', 1001, { name: 'read_file', args: '{"Path":"x"}' }), errStep('boom', 1002), aiStep('all done', 1003)],
   });
 });
-afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+afterAll(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
 test('readAgyConversation reads model, cwd, tokens, steps', () => {
   const c = readAgyConversation(db)!;

@@ -62,7 +62,8 @@ afterEach(async () => {
   try { await hub?.stop().catch(() => {}); } finally {
     hub = undefined;
     vi.restoreAllMocks();
-    await rm(home, { recursive: true, force: true });
+    // retries: a late daily-cache write can race the cleanup under load (ENOTEMPTY on Windows)
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -155,7 +156,7 @@ test('fresh home: start() resolves and snapshot has empty sessions and all limit
   } finally {
     await hub?.stop();
     hub = undefined;
-    await rm(empty, { recursive: true, force: true });
+    await rm(empty, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 

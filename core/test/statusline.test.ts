@@ -9,7 +9,7 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'statusline-reader-'));
   file = path.join(dir, 'fixture.json');
 });
-afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
 test('maps session, limits, epoch and ISO reset times, context and file update time', () => {
   fs.writeFileSync(file, JSON.stringify({

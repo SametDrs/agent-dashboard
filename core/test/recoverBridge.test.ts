@@ -19,7 +19,7 @@ beforeEach(async () => {
   await mkdir(dirname(paths(home).statuslinePs1), { recursive: true });
   await writeFile(paths(home).statuslinePs1, original);
 });
-afterEach(async () => { await rm(home, { recursive: true, force: true }); });
+afterEach(async () => { await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
 
 async function deadPid() {
   const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });

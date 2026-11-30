@@ -8,7 +8,7 @@ import { DEFAULT_SETTINGS, loadSettings, parseSettings, saveSettings } from '../
 let dir: string;
 let db: AppDb;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'agent-dashboard-settings-')); db = openAppDb(dir); });
-afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { db.close(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
 
 test('falls back to defaults when nothing is stored', () => {
   expect(loadSettings(db)).toEqual(DEFAULT_SETTINGS);
