@@ -110,6 +110,13 @@ export const en = {
   'settings.agyIntervalHint': 'Each /usage call spends a small amount of quota',
   'settings.agyOnlyRunning': 'Query only while an agent is running',
   'settings.language': 'Language',
+  'settings.integrations': 'Integrations',
+  'settings.bridge': 'Claude statusline bridge',
+  'settings.bridgeHint': 'Off by default. Lets the app read Claude usage limits.',
+  'bridge.title': 'Enable the Claude statusline bridge?',
+  'bridge.body': 'This adds a small marked block to ~/.claude/statusline.ps1 so Claude can report its usage limits to this app. The original file is saved first as statusline.ps1.bak in the data folder of the app user data directory, and is restored byte for byte when you turn the bridge off or close the app.',
+  'bridge.enable': 'Enable bridge',
+  'bridge.cancel': 'Cancel',
 
   'usage.title': 'Token usage',
   'usage.back': 'Back to settings',

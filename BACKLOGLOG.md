@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 1 Task 7: opt-in statusline bridge in Settings
+
+- Commit: see git log: feat(ui): opt-in Claude statusline bridge with confirmation. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.
+- Tests: 226 passed, 2 skipped (27 files); `tsc --noEmit` clean; `npm run build` ok.
+- Settings: "Integrations" switch `statuslineBridge` (off by default). Turning it on opens an in-app `alertdialog` (not window.confirm) naming `~/.claude/statusline.ps1` and the backup `statusline.ps1.bak` in the `data` folder of the app user-data dir (hub: `<dataDir>/statusline.ps1.bak`); settings are sent only on "Enable bridge". Cancel sends nothing; turning off sends `statuslineBridge:false` directly. Keys added to `en.ts`/`tr.ts`.
+- Sidebar brand now shows `APP_NAME` (`shared/appInfo.ts`, currently `agent-dashboard`) instead of the literal "Agent Dashboard".
+- Note: Escape closes the whole Settings dialog (App-level handler), also while the confirmation is open.
+
 ## 2026-11-30 — Phase 1 Task 8: i18n (English default, Turkish)
 
 - Commit: see git log: feat(ui): English/Turkish i18n with English default. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.

@@ -74,6 +74,7 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
   const latestSettings = useRef(settings);
   const echoTimer = useRef<ReturnType<typeof setTimeout>>();
   const [current, setCurrent] = useState(settings);
+  const [confirmBridge, setConfirmBridge] = useState(false);
   const serverDisabled = !settings || !connected;
   const fields = current ?? { ...DEFAULT_SETTINGS, projectsRoot: '' };
 
@@ -149,6 +150,12 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
               <option value="tr">{t('lang.tr')}</option>
             </select>
           </div>
+          <h5>{t('settings.integrations')}</h5>
+          <div className="opt">
+            <label htmlFor="bridge">{t('settings.bridge')}<small>{t('settings.bridgeHint')}</small></label>
+            <Switch id="bridge" label={t('settings.bridge')} value={fields.statuslineBridge} disabled={serverDisabled}
+              onChange={enabled => { if (enabled) setConfirmBridge(true); else update({ statuslineBridge: false }); }} />
+          </div>
           <h5>{t('settings.data')}</h5>
           <button type="button" className="opt opt-link" onClick={onUsage}>
             <span>{t('settings.usage')}<small>{t('settings.usageHint')}</small></span><span className="r">›</span>
@@ -181,6 +188,20 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
               onChange={agyOnlyWhenRunning => update({ agyOnlyWhenRunning })} />
           </div>
         </div>
+        {confirmBridge && (
+          <div className="shade open" onClick={event => event.stopPropagation()}>
+            <div className="settings" role="alertdialog" aria-modal="true" aria-labelledby="bridge-title" aria-describedby="bridge-body">
+              <div className="sh"><h3 id="bridge-title">{t('bridge.title')}</h3></div>
+              <div className="sb">
+                <p id="bridge-body">{t('bridge.body')}</p>
+                <div className="opt">
+                  <button type="button" className="btn" autoFocus onClick={() => setConfirmBridge(false)}>{t('bridge.cancel')}</button>
+                  <button type="button" className="btn" onClick={() => { setConfirmBridge(false); update({ statuslineBridge: true }); }}>{t('bridge.enable')}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -47,3 +47,36 @@ test('the language select sends settings.language', () => {
   fireEvent.change(screen.getByRole('combobox', { name: 'Language' }), { target: { value: 'tr' } });
   expect(send).toHaveBeenCalledWith({ type: 'settings', settings: { ...snapshot, language: 'tr' } });
 });
+
+test('bridge toggle is off by default', () => {
+  render(<Settings {...props} settings={snapshot} />);
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Claude statusline bridge' }).checked).toBe(false);
+});
+
+test('turning the bridge on asks for confirmation and sends settings only after confirm', () => {
+  render(<Settings {...props} settings={snapshot} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Claude statusline bridge' }));
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog.textContent).toContain('~/.claude/statusline.ps1');
+  expect(dialog.textContent).toContain('statusline.ps1.bak');
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Enable bridge' }));
+  expect(send).toHaveBeenCalledWith({ type: 'settings', settings: { ...snapshot, statuslineBridge: true } });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+test('cancel leaves the bridge off and sends nothing', () => {
+  render(<Settings {...props} settings={snapshot} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Claude statusline bridge' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Claude statusline bridge' }).checked).toBe(false);
+});
+
+test('turning the bridge off sends statuslineBridge:false without confirmation', () => {
+  render(<Settings {...props} settings={{ ...snapshot, statuslineBridge: true }} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Claude statusline bridge' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(send).toHaveBeenCalledWith({ type: 'settings', settings: { ...snapshot, statuslineBridge: false } });
+});

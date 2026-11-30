@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { APP_NAME } from '@shared/appInfo';
 import { Mascot } from '../mascots';
 import { isLive } from './AgentCard';
 import { useT } from '../i18n';
@@ -54,7 +55,7 @@ export function Sidebar({ active, selected, connected, onPick, onSettings }: Sid
   return (
     <aside className="side">
       <div className="brand">
-        <b>Agent Dashboard</b>
+        <b>{APP_NAME}</b>
         <span className="live-pill" style={connected ? undefined : { color: 'var(--dim)' }}>
           <i style={connected ? undefined : { background: 'var(--dim)', animation: 'none' }} />
         </span>

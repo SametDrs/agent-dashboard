@@ -112,6 +112,13 @@ export const tr: Record<MessageKey, string> = {
   'settings.agyIntervalHint': 'Her /usage çağrısı az miktarda kota harcar',
   'settings.agyOnlyRunning': 'Yalnızca ajan çalışırken sorgula',
   'settings.language': 'Dil',
+  'settings.integrations': 'Entegrasyonlar',
+  'settings.bridge': 'Claude statusline köprüsü',
+  'settings.bridgeHint': 'Varsayılan olarak kapalı. Uygulamanın Claude kullanım limitlerini okumasını sağlar.',
+  'bridge.title': 'Claude statusline köprüsü etkinleştirilsin mi?',
+  'bridge.body': 'Claude kullanım limitlerini bu uygulamaya bildirebilsin diye ~/.claude/statusline.ps1 dosyasına küçük, işaretli bir blok eklenir. Özgün dosya önce uygulamanın kullanıcı verisi dizinindeki data klasörüne statusline.ps1.bak olarak yedeklenir; köprüyü kapattığınızda veya uygulamayı kapattığınızda bayt bayt aynı şekilde geri yüklenir.',
+  'bridge.enable': 'Köprüyü etkinleştir',
+  'bridge.cancel': 'İptal',
 
   'usage.title': 'Token kullanımı',
   'usage.back': 'Ayarlara dön',

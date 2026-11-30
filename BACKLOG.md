@@ -2,7 +2,7 @@
 
 ## Now
 
-- Phase 1 Tasks 1-6 and 8 done. Next: Task 7 in `docs/superpowers/plans/2026-11-30-v2-phase1-skeleton.md`.
+- Phase 1 Tasks 1-8 done. Next: Task 9 in `docs/superpowers/plans/2026-11-30-v2-phase1-skeleton.md`.
 - Task order: 1, 2, 3, 4, 5, 6, 8, 7, 9, 10.
 - Blockers: none.
 
@@ -15,7 +15,7 @@
 - [x] 5 Electron main, sandboxed preload, core lifecycle
 - [x] 6 Renderer transport over `window.core`
 - [x] 8 i18n (English default, Turkish)
-- [ ] 7 Opt-in statusline bridge in Settings
+- [x] 7 Opt-in statusline bridge in Settings
 - [ ] 9 Electron e2e smoke tests (Playwright)
 - [ ] 10 agy resume probe (research doc)
 
