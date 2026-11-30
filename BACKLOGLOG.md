@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 1 Task 4: core utilityProcess entry and MessagePort client
+
+- Commit: see git log: feat(core): utilityProcess entry and MessagePort client. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.
+- Tests: 212 passed, 2 skipped (26 files); `tsc --noEmit` clean.
+- New: `core/src/portClient.ts`, `core/src/main.ts`, `shared/coreControl.ts`, `core/test/portClient.test.ts`.
+- `portClient` calls `port.start()` once, when the first message listener is set (so no message is lost); a throwing message callback is logged, not rethrown.
+- `main.ts`: startup failure (no parentPort, missing `--data-dir`, `hub.start()` error) logs to stderr and exits 1; malformed control messages are ignored; `shutdown` posts `stopped` and exits 0 even if `hub.stop()` fails. `main.ts` itself is not unit-tested (runs on import); covered by the Task 9 e2e.
+
 ## 2026-11-30 — Phase 1 Task 3: kill-on-close Windows Job Object
 
 - Commit: see git log: feat(core): kill-on-close Windows Job Object. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.
