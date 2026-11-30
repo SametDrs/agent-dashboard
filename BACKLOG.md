@@ -5,7 +5,8 @@
 - Phase 1 done: Tasks 1-10, phase-end review and its fixes are committed; `v2` is fast-forwarded to `main`.
 - Phase 2 plan written: `docs/superpowers/plans/2026-11-30-v2-phase2-claude-control.md`.
 - Phase 2 Tasks 1-4 done (probe + fixtures; zod protocol schemas + NDJSON reader; `ProviderAdapter` + Claude adapter + binary resolver + fake CLI). Task 3 passed a Neon high diff review (all findings fixed). Task 4: controlled-session store in `app.db`. Task 5: `SessionManager` + hub protocol + `claudePath` setting (written by coder-critical; Neon high diff review, all findings fixed). Next: phase 2 Task 6 (renderer: new session dialog, chat view, composer).
-- Phase 2 Task 6 done (renderer: new session dialog, chat view, composer, folder picker, `claudePath` setting). Task 7 done (approval cards, pending badge, title prefix, approval sound). Task 8 done (e2e control flow). Next: phase end: branch review (`reviewer-critical` + Neon high) and fixes, manual smoke with the real `claude`, fast-forward `main`.
+- Phase 2 Tasks 6-8 done (renderer, approval cards, e2e control flow).
+- Phase 2 done: branch review (reviewer-critical + Neon high) and two fix rounds committed, manual smoke with the real `claude` passed, `v2` fast-forwarded to `main`. Next: write the phase 3 plan (spec `docs/superpowers/specs/2026-11-30-agent-dashboard-v2-design.md`).
 - Blockers: none.
 
 ## Phase 1 tasks
@@ -34,9 +35,12 @@
 
 ## Deferred from phase 2
 
+- Not probed against the real CLI: one `result` per queued prompt, and whether `interrupt` drops queued prompts (`still_queued` in the interrupt response is unused). A miscount heals via output-while-idle or a second Stop.
+- UI does not mark `undelivered` user items; pre-fix DB rows have no `undelivered` flag.
+- Git history of `v2`/`main` before `4186e97` still contains a real session UUID and a random temp-dir suffix in split fixture deltas (not credentials; rewriting history would need a force push — user decision).
+
 - Claude adapter: a `control_cancel_request` from the CLI (not seen in the probe) is only logged; a pending approval it cancels stays pending until the turn/process ends. `AdapterEvent` has no cancel event yet.
 - Claude adapter: `close()`/kill terminates only the `claude` process; its own children rely on the core Job Object. A grandchild (e.g. a Bash tool process) therefore survives End/Restart of its session until the app quits (review A14; fix = one Job Object per session or a process-tree kill).
-- `core/scripts/redact-fixture.ts` misses paths split across streaming deltas (`text_delta`/`input_json_delta`). New raw logs need a manual reassembled-delta scan before commit.
 
 ## Deferred from the phase 1 review
 

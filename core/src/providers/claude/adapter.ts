@@ -143,6 +143,11 @@ interface PendingControl {
   resolve: (response: unknown) => void
   reject: (err: Error) => void
   timer: NodeJS.Timeout
+  /**
+   * Runs synchronously when the success response is read, before any later stdout line: promise reactions
+   * run only after the whole chunk, so anything that must keep wire order is done here.
+   */
+  onSuccess?: (response: unknown) => void
 }
 
 interface PendingApproval {
@@ -333,6 +338,9 @@ function startSession(
       if (finishing) return
       exited = true
       exitCode = code
+      // The process is gone: the kill fallback must not cut the stdout drain short, the grace timer bounds it.
+      if (fallbackTimer) clearTimeout(fallbackTimer)
+      fallbackTimer = null
       // 'close' normally follows once stdio drains; a grandchild holding the pipes must not block `exit`.
       if (!graceTimer) graceTimer = setTimeout(() => finish(exitCode), CLOSE_GRACE_MS)
     })
@@ -352,14 +360,18 @@ function startSession(
     }
   }
 
-  function control(request: { subtype: string } & Record<string, unknown>, timeoutMs = controlTimeoutMs): Promise<unknown> {
+  function control(
+    request: { subtype: string } & Record<string, unknown>,
+    timeoutMs = controlTimeoutMs,
+    onSuccess?: (response: unknown) => void,
+  ): Promise<unknown> {
     if (exited || !child) return Promise.reject(new Error('claude process exited'))
     const id = `ad-${++controlCounter}`
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (controls.delete(id)) reject(new Error(`claude control request ${request.subtype} timed out`))
       }, timeoutMs)
-      controls.set(id, { resolve, reject, timer })
+      controls.set(id, { resolve, reject, timer, onSuccess })
       if (!write(encodeControlRequest(id, request))) {
         clearTimeout(timer)
         controls.delete(id)
@@ -510,8 +522,16 @@ function startSession(
         if (!pending) return // late reply after a timeout, or not ours
         controls.delete(r.request_id)
         clearTimeout(pending.timer)
-        if (r.subtype === 'success') pending.resolve(r.response)
-        else pending.reject(new Error(r.error ?? 'claude control request failed'))
+        if (r.subtype === 'success') {
+          if (pending.onSuccess) {
+            try {
+              pending.onSuccess(r.response)
+            } catch (err) {
+              log(`control success handler threw: ${err instanceof Error ? err.message : String(err)}`)
+            }
+          }
+          pending.resolve(r.response)
+        } else pending.reject(new Error(r.error ?? 'claude control request failed'))
         return
       }
       default:
@@ -585,7 +605,13 @@ function startSession(
     },
     async setPermissionMode(mode) {
       if (!Object.prototype.hasOwnProperty.call(PERMISSION_MODE_WIRE, mode)) throw new Error('claude adapter: invalid permission mode')
-      await control({ subtype: 'set_permission_mode', mode: PERMISSION_MODE_WIRE[mode] })
+      // The applied mode is reported as a `mode` event in wire order (see AdapterEvent 'mode'): a `system/status`
+      // read right after this answer must win over it, which a promise reaction (run after the chunk) cannot do.
+      await control({ subtype: 'set_permission_mode', mode: PERMISSION_MODE_WIRE[mode] }, controlTimeoutMs, (response) => {
+        const wire = response && typeof response === 'object' ? (response as { mode?: unknown }).mode : undefined
+        const reported = typeof wire === 'string' && Object.prototype.hasOwnProperty.call(WIRE_PERMISSION_MODE, wire) ? WIRE_PERMISSION_MODE[wire] : mode
+        emit({ type: 'mode', permissionMode: reported })
+      })
     },
     close() {
       if (closing) return closing
@@ -618,6 +644,14 @@ function startSession(
               const code = (err as NodeJS.ErrnoException).code
               log(`kill failed: ${code ?? (err instanceof Error ? err.message : String(err))}`)
               if (code !== 'ESRCH') finish(null, err instanceof Error ? err.message : String(err))
+              else {
+                // ESRCH: the process is already gone and its exit should be on its way; do not wait forever.
+                fallbackTimer = setTimeout(() => {
+                  fallbackTimer = null
+                  log('no exit after kill; forcing exit')
+                  finish(exitCode)
+                }, killFallbackMs)
+              }
             }
           }, killDelayMs)
         }

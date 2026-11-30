@@ -56,16 +56,19 @@ class FakeSession implements ProviderSession {
 
 function fakeAdapter() {
   const starts: { opts: StartOptions; session: FakeSession }[] = [];
+  const ctl = { deadNext: false };
   const adapter: ProviderAdapter = {
     provider: 'claude',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     start(opts, onEvent) {
       const session = new FakeSession(onEvent);
+      // A process that exited right after the spawn, its exit event not delivered yet.
+      if (ctl.deadNext) session.dead = true;
       starts.push({ opts, session });
       return session;
     },
   };
-  return { adapter, starts, last: () => starts[starts.length - 1].session };
+  return { adapter, starts, ctl, last: () => starts[starts.length - 1].session };
 }
 
 let dir: string;
@@ -870,9 +873,10 @@ test('A4: a queued prompt keeps the session running: interrupt is forwarded and 
   expect(lastState(id).status).toBe('running');
   expect(m.set(id, { effort: 'high' })).toBe('busy');
   expect(s.closed).toBe(0);
-  expect(m.interrupt(id)).toBeNull();
+  expect(await m.interruptConfirmed(id)).toBeNull();
   expect(s.interrupts).toBe(1);
-  // the interrupt drops the queue count: the interrupted turn's end makes the session idle
+  // the confirmed interrupt drops the queued prompt: the interrupted turn's end makes the session idle
+  expect(lastState(id).status).toBe('running');
   turnEnd(s, true);
   expect(lastState(id).status).toBe('idle');
 });
@@ -1034,4 +1038,224 @@ test('A10: interruptConfirmed reports a rejected interrupt', async () => {
 test('A13: PowerShell approvals are summarized by their command', () => {
   expect(approvalSummary('PowerShell', { command: 'Get-ChildItem -Force' })).toBe('Get-ChildItem -Force');
   expect(approvalSummary('PowerShell', {})).toBe('PowerShell');
+});
+
+// ---- review fixes, batch A round 2 ----
+
+/** Replaces close() with one that resolves (after emitting exit) only when the returned function is called. */
+function holdClose(s: FakeSession): () => void {
+  let release: () => void = () => {};
+  s.close = () => {
+    s.closed++;
+    return new Promise<void>(r => { release = () => { s.emit({ type: 'exit', code: 0, stderrTail: '' }); r(); }; });
+  };
+  return () => release();
+}
+
+test('A1r2: a prompt dropped before it reached the CLI is recorded as undelivered and does not start a conversation', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().init(id);
+  const release = holdClose(f.last());
+  m.set(id, { effort: 'high' });
+  expect(m.send(id, 'hi')).toBeNull(); // waits in the outbox for the old process to exit
+  expect(m.interrupt(id)).toBeNull(); // drops it
+  expect(strip(items(id))).toEqual([{ kind: 'user', text: 'hi', undelivered: true }]);
+  release();
+  await new Promise(r => setTimeout(r, 10));
+  expect(m.send(id, 'again')).toBeNull();
+  expect(f.starts[1].opts).toMatchObject({ resume: false, sessionId: id });
+  // 'again' reached the CLI: a fresh manager reading the history resumes
+  await m.closeAll();
+  const f2 = fakeAdapter();
+  const m2 = makeManager(f2.adapter);
+  m2.load();
+  expect(m2.send(id, 'third')).toBeNull();
+  expect(f2.starts[0].opts).toMatchObject({ resume: true });
+});
+
+test('A1r2: a loaded session whose only user items are undelivered starts fresh', async () => {
+  const f = fakeAdapter();
+  const first = makeManager(f.adapter);
+  const id = await created(first);
+  f.last().init(id);
+  const release = holdClose(f.last());
+  first.set(id, { effort: 'high' });
+  first.send(id, 'hi');
+  const closing = first.closeAll();
+  release();
+  await closing;
+  expect(strip(items(id))).toEqual([{ kind: 'user', text: 'hi', undelivered: true }]);
+  const f2 = fakeAdapter();
+  const m = makeManager(f2.adapter);
+  m.load();
+  expect(m.send(id, 'two')).toBeNull();
+  expect(f2.starts[0].opts).toMatchObject({ resume: false, sessionId: id });
+});
+
+test('A3r2: a send to a dead process whose replacement cannot start records nothing and reports the error', async () => {
+  const f = fakeAdapter();
+  let available = true;
+  const m = makeManager(() => (available ? f.adapter : null));
+  const id = await created(m);
+  const s0 = f.last();
+  s0.init(id);
+  m.send(id, 'one');
+  turnEnd(s0);
+  s0.dead = true;
+  available = false;
+  const before = items(id).length;
+  expect(m.send(id, 'two')).toBe('claude-not-found');
+  expect(items(id)).toHaveLength(before);
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false });
+});
+
+test('A3r2: a replacement that is dead as well is spawn-failed with no user item', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s0 = f.last();
+  s0.init(id);
+  m.send(id, 'one');
+  turnEnd(s0);
+  s0.dead = true;
+  // a synchronous close failure leaves nothing to wait for: the replacement starts at once
+  s0.close = () => { s0.closed++; throw new Error('close failed'); };
+  f.ctl.deadNext = true;
+  expect(m.send(id, 'two')).toBe('spawn-failed');
+  expect(f.starts).toHaveLength(2);
+  expect(f.starts[1].session.closed).toBe(1);
+  expect(items(id).filter(i => i.kind === 'user').map(i => (i as { text: string }).text)).toEqual(['one']);
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false });
+});
+
+test('A4r2: a failed interrupt keeps the queued prompt counted', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s = f.last();
+  s.init(id);
+  m.send(id, 'one');
+  m.send(id, 'two');
+  s.interrupt = async () => { throw new Error('claude control request interrupt timed out'); };
+  expect(await m.interruptConfirmed(id)).toEqual({ detail: 'claude control request interrupt timed out' });
+  turnEnd(s);
+  expect(lastState(id).status).toBe('running');
+  expect(m.set(id, { effort: 'high' })).toBe('busy');
+  turnEnd(s);
+  expect(lastState(id).status).toBe('idle');
+});
+
+test('A4r2: a prompt sent after a confirmed interrupt stays running past the aborted result', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s = f.last();
+  s.init(id);
+  m.send(id, 'one');
+  expect(await m.interruptConfirmed(id)).toBeNull();
+  m.send(id, 'two');
+  turnEnd(s, true); // the aborted result of 'one'
+  expect(lastState(id).status).toBe('running');
+  turnEnd(s);
+  expect(lastState(id).status).toBe('idle');
+});
+
+test('A4r2: a prompt sent while the interrupt is in flight stays running past the aborted result', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s = f.last();
+  s.init(id);
+  m.send(id, 'one');
+  let done!: () => void;
+  s.interrupt = () => new Promise<void>(r => { done = r; });
+  const pending = m.interruptConfirmed(id);
+  m.send(id, 'two');
+  done();
+  expect(await pending).toBeNull();
+  turnEnd(s, true);
+  expect(lastState(id).status).toBe('running');
+  turnEnd(s);
+  expect(lastState(id).status).toBe('idle');
+});
+
+test('A4r2: an aborted result read before the interrupt answer settles still ends the run once it settles', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s = f.last();
+  s.init(id);
+  m.send(id, 'one');
+  m.send(id, 'two');
+  let done!: () => void;
+  s.interrupt = () => new Promise<void>(r => { done = r; });
+  const pending = m.interruptConfirmed(id);
+  // control_response and the aborted result in one stdout chunk: the result is handled first
+  done();
+  turnEnd(s, true);
+  expect(lastState(id).status).toBe('running');
+  expect(await pending).toBeNull();
+  expect(lastState(id).status).toBe('idle');
+});
+
+test('A9r2: an older rejected change does not revert a newer one with the same value', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s = f.last();
+  s.init(id);
+  const modes: { resolve: () => void; reject: (e: Error) => void }[] = [];
+  const models: { resolve: () => void; reject: (e: Error) => void }[] = [];
+  s.setPermissionMode = () => new Promise<void>((resolve, reject) => { modes.push({ resolve, reject }); });
+  s.setModel = () => new Promise<void>((resolve, reject) => { models.push({ resolve, reject }); });
+  const p1 = m.setConfirmed(id, { permissionMode: 'plan', model: 'b' });
+  const p2 = m.setConfirmed(id, { permissionMode: 'acceptEdits', model: 'c' });
+  const p3 = m.setConfirmed(id, { permissionMode: 'plan', model: 'b' });
+  modes[0].reject(new Error('busy'));
+  models[0].reject(new Error('busy'));
+  expect(await p1).toBeNull(); // superseded
+  modes[1].resolve(); models[1].resolve();
+  modes[2].resolve(); models[2].resolve();
+  expect(await p2).toBeNull();
+  expect(await p3).toBeNull();
+  expect(lastState(id)).toMatchObject({ permissionMode: 'plan', model: 'b' });
+  expect(repo.open()[0]).toMatchObject({ permissionMode: 'plan', model: 'b' });
+});
+
+test('A2/A9r2: a CLI mode report read after our change was answered wins', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s = f.last();
+  s.init(id);
+  let done!: () => void;
+  s.setPermissionMode = mode => new Promise<void>(r => {
+    // like the adapter: the answer is reported as a mode event in wire order, the promise settles later
+    done = () => { s.emit({ type: 'mode', permissionMode: mode }); r(); };
+  });
+  const p = m.setConfirmed(id, { permissionMode: 'plan' });
+  // control_response and a later system/status in one stdout chunk
+  done();
+  s.emit({ type: 'mode', permissionMode: 'acceptEdits' });
+  expect(await p).toBeNull();
+  expect(lastState(id).permissionMode).toBe('acceptEdits');
+  expect(repo.open()[0].permissionMode).toBe('acceptEdits');
+});
+
+test('A4r2: a second confirmed interrupt with no result since the first ends a miscounted run', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s = f.last();
+  s.init(id);
+  m.send(id, 'one');
+  m.send(id, 'two');
+  turnEnd(s); // the CLI answered both prompts with one result: one turn too many is counted
+  expect(lastState(id).status).toBe('running');
+  expect(await m.interruptConfirmed(id)).toBeNull(); // nothing to abort: no result follows
+  expect(lastState(id).status).toBe('running');
+  expect(await m.interruptConfirmed(id)).toBeNull();
+  expect(lastState(id).status).toBe('idle');
 });

@@ -104,7 +104,8 @@ export const DEFAULT_SETTINGS: ServerSettings = {
 
 /** Persisted chat timeline entry of a controlled session. seq is assigned by the caller (previous max + 1). */
 export type ChatItem = { seq: number; ts: number } & (
-  | { kind: 'user'; text: string; truncated?: true }
+  /** undelivered: the prompt never reached the CLI (dropped before its process started or after it died). */
+  | { kind: 'user'; text: string; truncated?: true; undelivered?: true }
   | { kind: 'assistant'; text: string; truncated?: true }
   | { kind: 'tool'; toolUseId: string; name: string; summary: string }
   | { kind: 'toolResult'; toolUseId: string; ok: boolean; text: string; truncated?: true }

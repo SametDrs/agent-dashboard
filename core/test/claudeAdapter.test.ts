@@ -710,3 +710,64 @@ describe('claude adapter: review fixes A', () => {
     expect(r.logs.some((l) => l.includes('not a UUID'))).toBe(true)
   })
 })
+
+// ---- review fixes, batch A round 2 ----
+
+describe('claude adapter: review fixes A round 2', () => {
+  it('a set_permission_mode answer is reported as a mode event in wire order', { timeout: T }, async () => {
+    const spm = { dir: 'in', msg: { type: 'control_request', request_id: 'spm-1', request: { subtype: 'set_permission_mode' } } }
+    const status = { type: 'system', subtype: 'status', status: null, permissionMode: 'acceptEdits', session_id: SYN_SID }
+    // ad-2: the adapter's id for its second control request (after initialize); both lines in one write
+    const answer = { type: 'control_response', response: { subtype: 'success', request_id: 'ad-2', response: { mode: 'plan' } } }
+    const spm2 = { dir: 'in', msg: { type: 'control_request', request_id: 'spm-2', request: { subtype: 'set_permission_mode' } } }
+    const answer2 = { dir: 'out', msg: { type: 'control_response', response: { subtype: 'success', request_id: 'spm-2', response: { mode: 'default' } } } }
+    const f = synthetic([INIT_REQ, INIT_RESP, spm, { dir: 'out', raw: JSON.stringify(answer) + '\n' + JSON.stringify(status) }, spm2, answer2])
+    const r = run(f)
+    await r.next('init')
+    await r.session.setPermissionMode('plan')
+    expect(r.events.filter((e) => e.type === 'mode')).toEqual([
+      { type: 'mode', permissionMode: 'plan' },
+      { type: 'mode', permissionMode: 'acceptEdits' },
+    ])
+    await r.session.setPermissionMode('ask')
+    expect(r.events.filter((e) => e.type === 'mode').at(-1)).toEqual({ type: 'mode', permissionMode: 'ask' })
+  })
+
+  it('an exit after a delivered kill is not cut short by the kill fallback', { timeout: T }, async () => {
+    const children: ChildProcess[] = []
+    const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockImplementation(function (this: ChildProcess) {
+      children.push(this)
+      // the child reports its exit, but a grandchild keeps the pipes open: only the grace timer may end it
+      setTimeout(() => this.emit('exit', 0, null), 20)
+      return true
+    })
+    try {
+      const r = run('new-session.ndjson', {}, ['--ignore-eof'], { killDelayMs: 20, killFallbackMs: 100 })
+      await r.next('init')
+      await r.session.close()
+      expect((await r.exited).code).toBe(0)
+      expect(r.logs.filter((l) => l.includes('no exit after kill'))).toEqual([])
+    } finally {
+      kill.mockRestore()
+      for (const c of children) try { process.kill(c.pid!) } catch { /* gone */ }
+    }
+  })
+
+  it('a kill that throws ESRCH still lets close() finish', { timeout: T }, async () => {
+    const pids: number[] = []
+    const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockImplementation(function (this: ChildProcess) {
+      if (this.pid !== undefined) pids.push(this.pid)
+      throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' })
+    })
+    try {
+      const r = run('new-session.ndjson', {}, ['--ignore-eof'], { killDelayMs: 20, killFallbackMs: 100 })
+      await r.next('init')
+      const closed = await Promise.race([r.session.close().then(() => true), new Promise((res) => setTimeout(() => res(false), 3000))])
+      expect(closed).toBe(true)
+      expect((await r.exited).code).toBeNull()
+    } finally {
+      kill.mockRestore()
+      for (const pid of pids) try { process.kill(pid) } catch { /* gone */ }
+    }
+  })
+})

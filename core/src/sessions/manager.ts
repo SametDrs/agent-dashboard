@@ -44,6 +44,8 @@ export type CreateResult = { ok: true; sessionId: string } | { ok: false; error:
 /** A failed control request: a CtlError code, or only a detail (e.g. the CLI rejected a change). */
 export type CtlFailure = { error?: CtlError; detail?: string };
 type Confirmable = 'model' | 'permissionMode';
+/** Runtime counters when an interrupt was requested. */
+interface InterruptSnap { queued: number; sent: number; ended: number; aborted: number }
 
 interface Runtime {
   rec: SessionRecord;
@@ -60,12 +62,27 @@ interface Runtime {
   outbox: string[];
   /** Prompts written to the CLI whose `result` has not arrived yet (queued ones included). */
   turns: number;
+  /** Monotonic (never reset): prompts written, `result`s read, interrupted `result`s read. */
+  sentCount: number;
+  endedCount: number;
+  abortedCount: number;
+  /**
+   * `endedCount` when a confirmed interrupt last left one aborted `result` expected; null = none expected.
+   * A second confirmed interrupt with no `result` since means the CLI had nothing to abort (a miscount).
+   */
+  abortExpected: number | null;
   /** A user message reached the CLI at least once (so `--resume` has a conversation). null = not known yet. */
   conversation: boolean | null;
-  /** Model/mode the attached process is known to use (start values, confirmed changes, CLI reports). */
+  /** Model/mode the attached process is known to use (start values, confirmed changes, CLI reports in wire order). */
   confirmed: { model: string | null; permissionMode: PermissionMode };
-  /** Live model/mode changes not yet answered by the CLI; CLI mode reports wait while one is in flight. */
+  /** Live model/mode changes not yet answered by the CLI; the record follows `confirmed` once none is left. */
   inFlight: Record<Confirmable, number>;
+  /** Monotonic per-field token of the newest live change (never reset). */
+  setSeq: Record<Confirmable, number>;
+  /** Token of the change `confirmed` was last taken from (older answers never overwrite a newer one). */
+  confirmedSeq: Record<Confirmable, number>;
+  /** Monotonic count of `mode` events read. */
+  modeReports: number;
   /** close() of the previous process; a resume starts only after it resolved. */
   closing: Promise<void> | null;
   pending: PendingApproval[];
@@ -226,6 +243,7 @@ export class SessionManager {
     };
     const rt = this.runtime(rec, 'starting');
     rt.efforts = [...adapter.efforts];
+    rt.conversation = false; // nothing reached the CLI yet
     // The record exists before start(): an adapter may emit events (even exit) synchronously.
     try {
       this.opts.repo.insert(rec);
@@ -266,6 +284,25 @@ export class SessionManager {
       }
     }
     try {
+      if (rt.proc && !this.write(rt, rt.proc, text)) {
+        // The process exited but its exit event is still pending: replace it, the prompt waits in the outbox.
+        // A failure records nothing: the client keeps the text for a retry (as when the first resume fails).
+        this.detach(rt);
+        const error = this.resume(rt);
+        if (error) {
+          rt.status = 'error';
+          return error;
+        }
+        if (rt.proc && !this.write(rt, rt.proc, text)) {
+          // The replacement is gone as well.
+          this.detach(rt);
+          rt.status = 'error';
+          return 'spawn-failed';
+        }
+      }
+      if (rt.status !== 'waiting') rt.status = 'running';
+      // Without a process the prompt is written and recorded (after the 'resumed' notice) once it exists.
+      if (!rt.proc) rt.outbox.push(text);
       if (!rt.titled) {
         const title = clip(text.trim().replace(/\s+/g, ' '), TITLE_LEN);
         if (title) {
@@ -274,22 +311,6 @@ export class SessionManager {
           this.safe('title', () => this.opts.repo.update(rt.rec.id, { title }));
         }
       }
-      let delivered = rt.proc ? this.write(rt, rt.proc, text) : false;
-      if (rt.proc && !delivered) {
-        // The process exited but its exit event is still pending: replace it, the prompt waits in the outbox.
-        this.detach(rt);
-        const error = this.resume(rt);
-        if (error) {
-          rt.status = 'error';
-          this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text) }));
-          return error;
-        }
-        if (rt.proc) delivered = this.write(rt, rt.proc, text);
-      }
-      if (rt.status !== 'waiting') rt.status = 'running';
-      // Without a process the prompt is written and recorded (after the 'resumed' notice) once it exists.
-      if (!rt.proc) rt.outbox.push(text);
-      else if (!delivered) this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text) }));
       this.safe('touch', () => this.touch(rt));
     } finally {
       this.publish(rt);
@@ -301,6 +322,7 @@ export class SessionManager {
   private write(rt: Runtime, proc: ProviderSession, text: string): boolean {
     if (!proc.send(text)) return false;
     rt.turns++;
+    rt.sentCount++;
     rt.conversation = true;
     this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text) }));
     return true;
@@ -362,12 +384,12 @@ export class SessionManager {
     if (rt.status !== 'running' && rt.status !== 'waiting') return { wait: Promise.resolve(null) };
     if (rt.proc) {
       const gen = rt.gen;
-      // The CLI drops its queued prompts on an interrupt: the next `result` ends the run.
-      rt.turns = 0;
+      // Nothing changes before the CLI answered: a failed interrupt leaves every written prompt running.
+      const snap: InterruptSnap = { queued: rt.turns, sent: rt.sentCount, ended: rt.endedCount, aborted: rt.abortedCount };
       let p: Promise<void>;
       try { p = rt.proc.interrupt(); } catch (error) { p = Promise.reject(error); }
       return {
-        wait: p.then(() => null, (error: unknown) => {
+        wait: p.then(() => { this.interrupted(rt, gen, snap); return null; }, (error: unknown) => {
           // The process is gone (or replaced): its turn ended with it, nothing is left to interrupt.
           if (rt.gen !== gen || this.closed || rt.status === 'ended') return null;
           return { detail: message(error) };
@@ -383,6 +405,27 @@ export class SessionManager {
       }
     }
     return { wait: Promise.resolve(null) };
+  }
+
+  /**
+   * The CLI answered an interrupt: it aborted the running prompt (whose `result` follows the answer, or was
+   * already read with it in one chunk) and dropped the prompts queued behind it. Prompts written after the
+   * request are queued anew and still count.
+   */
+  private interrupted(rt: Runtime, gen: number, snap: InterruptSnap) {
+    if (rt.gen !== gen || this.closed || rt.status === 'ended') return;
+    const ended = rt.endedCount - snap.ended;
+    // An earlier confirmed interrupt still waits for its aborted `result`: the CLI had nothing to abort.
+    const stale = rt.abortExpected !== null && rt.abortExpected === rt.endedCount;
+    const active = !stale && rt.abortedCount === snap.aborted && snap.queued - ended > 0 ? 1 : 0;
+    rt.abortExpected = active ? rt.endedCount : null;
+    const left = Math.min(rt.turns, rt.sentCount - snap.sent + active);
+    if (left === rt.turns) return;
+    rt.turns = left;
+    if (left === 0 && rt.status === 'running') {
+      rt.status = 'idle';
+      this.publish(rt);
+    }
   }
 
   /**
@@ -442,37 +485,57 @@ export class SessionManager {
     return { wait: Promise.all(waits).then(rs => rs.find(r => r !== null) ?? null) };
   }
 
-  /** Sends one live change; a rejection reverts the record to the last confirmed value and is returned. */
+  /**
+   * Sends one live change. Once no change of `key` is in flight any more, the record follows what the CLI is
+   * known to use (`reconcile`): a rejected newest change is reverted, a CLI mode report read after the answer
+   * wins. Only the newest change reports its rejection; an older one is superseded.
+   */
   private confirm<K extends Confirmable>(
-    rt: Runtime, key: K, wanted: SessionRecord[K], call: () => Promise<void>,
+    rt: Runtime, key: K, wanted: Runtime['confirmed'][K], call: () => Promise<void>,
   ): Promise<CtlFailure | null> {
     const gen = rt.gen;
+    const seq = ++rt.setSeq[key];
+    const reports = rt.modeReports;
     rt.inFlight[key]++;
-    const settle = () => { if (rt.gen === gen && rt.inFlight[key] > 0) rt.inFlight[key]--; };
+    // A newer process (or none) has its own state: nothing of this change applies to it.
+    const current = () => rt.gen === gen && !this.closed && rt.status !== 'ended';
     let p: Promise<void>;
     try { p = call(); } catch (error) { p = Promise.reject(error); }
     return p.then(
       () => {
-        settle();
-        if (rt.gen === gen) (rt.confirmed as Record<K, SessionRecord[K]>)[key] = wanted;
+        if (!current()) return null;
+        rt.inFlight[key] = Math.max(0, rt.inFlight[key] - 1);
+        // The adapter reports an applied mode as a `mode` event in wire order (already in `confirmed`); the
+        // requested value is taken only when no mode was reported since the request.
+        const reported = key === 'permissionMode' && rt.modeReports !== reports;
+        if (!reported && seq > rt.confirmedSeq[key]) {
+          rt.confirmed[key] = wanted;
+          rt.confirmedSeq[key] = seq;
+        }
+        this.reconcile(rt, key);
         return null;
       },
       (error: unknown) => {
-        settle();
         this.log(`set ${key} failed: ${message(error)}`);
-        // A newer process or a newer value supersedes this change; nothing to undo.
-        if (this.closed || rt.gen !== gen || rt.status === 'ended' || rt.rec[key] !== wanted) return null;
-        const prev = rt.confirmed[key] as SessionRecord[K];
-        try {
-          this.opts.repo.update(rt.rec.id, { [key]: prev });
-          rt.rec[key] = prev;
-        } catch (e) {
-          this.log(`revert ${key} failed: ${message(e)}`);
-        }
-        this.publish(rt);
-        return { detail: message(error) };
+        if (!current()) return null;
+        rt.inFlight[key] = Math.max(0, rt.inFlight[key] - 1);
+        this.reconcile(rt, key);
+        return seq === rt.setSeq[key] ? { detail: message(error) } : null;
       },
     );
+  }
+
+  /** With no live change of `key` in flight, makes the record (and the database) match `confirmed`. */
+  private reconcile(rt: Runtime, key: Confirmable) {
+    if (rt.inFlight[key] > 0 || rt.rec[key] === rt.confirmed[key]) return;
+    const patch: SessionPatch = key === 'model' ? { model: rt.confirmed.model } : { permissionMode: rt.confirmed.permissionMode };
+    try {
+      this.opts.repo.update(rt.rec.id, patch);
+      Object.assign(rt.rec, patch);
+    } catch (error) {
+      this.log(`update ${key} failed: ${message(error)}`);
+    }
+    this.publish(rt);
   }
 
   end(sessionId: string): CtlError | null {
@@ -534,8 +597,10 @@ export class SessionManager {
   private runtime(rec: SessionRecord, status: CtlStatus): Runtime {
     return {
       rec, status, live: false, proc: null, resolvedModel: null, gen: 0, initSeen: false, outbox: [], closing: null, pending: [],
-      turns: 0, conversation: null, confirmed: { model: rec.model, permissionMode: rec.permissionMode },
-      inFlight: { model: 0, permissionMode: 0 },
+      turns: 0, sentCount: 0, endedCount: 0, abortedCount: 0, abortExpected: null,
+      conversation: null, confirmed: { model: rec.model, permissionMode: rec.permissionMode },
+      inFlight: { model: 0, permissionMode: 0 }, setSeq: { model: 0, permissionMode: 0 },
+      confirmedSeq: { model: 0, permissionMode: 0 }, modeReports: 0,
       models: [], efforts: [...KNOWN_EFFORTS[rec.provider]], costUsd: null, lastSeq: -1,
       titled: rec.title !== defaultTitle(rec.cwd), deltaText: '', deltaTimer: null,
     };
@@ -620,7 +685,9 @@ export class SessionManager {
     if (rt.gen === gen && !this.closed) {
       rt.proc = proc;
       rt.confirmed = { model: rt.rec.model, permissionMode: rt.rec.permissionMode };
+      rt.confirmedSeq = { ...rt.setSeq };
       rt.inFlight = { model: 0, permissionMode: 0 };
+      rt.abortExpected = null;
       return true;
     }
     this.trackClose(rt, proc);
@@ -643,11 +710,16 @@ export class SessionManager {
     this.closings.add(tracked);
   }
 
-  /** Prompts that never reached a process are still recorded, so the user sees what was not delivered. */
+  /**
+   * Prompts that never reached a process are still recorded (marked undelivered, so they never count as a
+   * conversation to `--resume`), so the user sees what was not delivered.
+   */
   private dropOutbox(rt: Runtime) {
     const dropped = rt.outbox;
     rt.outbox = [];
-    for (const text of dropped) this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text) }));
+    for (const text of dropped) {
+      this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text), undelivered: true }));
+    }
   }
 
   /** Whether the CLI has a conversation to `--resume` (it saves one only after a user message). */
@@ -658,7 +730,7 @@ export class SessionManager {
       let before: number | null = null;
       for (;;) {
         const { items, hasMore } = this.opts.repo.page(rt.rec.id, before, CHAT_PAGE);
-        if (items.some(i => i.kind === 'user')) return (rt.conversation = true);
+        if (items.some(i => i.kind === 'user' && i.undelivered !== true)) return (rt.conversation = true);
         if (!hasMore || items.length === 0) return (rt.conversation = false);
         before = Math.min(...items.map(i => i.seq));
       }
@@ -802,6 +874,8 @@ export class SessionManager {
       case 'turn.end': {
         // One `result` per prompt: queued prompts keep the session running.
         rt.turns = Math.max(0, rt.turns - 1);
+        rt.endedCount++;
+        if (e.interrupted) rt.abortedCount++;
         rt.status = rt.turns > 0 ? 'running' : 'idle';
         if (e.costUsd !== null) rt.costUsd = e.costUsd;
         try {
@@ -839,15 +913,10 @@ export class SessionManager {
         return;
       }
       case 'mode': {
+        rt.modeReports++;
         rt.confirmed.permissionMode = e.permissionMode;
-        // A change of ours is in flight: its answer decides (a failure reverts to this reported mode).
-        if (rt.inFlight.permissionMode > 0 || e.permissionMode === rt.rec.permissionMode) return;
-        rt.rec.permissionMode = e.permissionMode;
-        try {
-          this.opts.repo.update(rt.rec.id, { permissionMode: e.permissionMode });
-        } finally {
-          this.publish(rt);
-        }
+        // A change of ours in flight reconciles once answered (wire order: a later report wins over it).
+        this.reconcile(rt, 'permissionMode');
         return;
       }
     }

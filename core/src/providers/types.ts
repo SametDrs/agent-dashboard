@@ -40,9 +40,10 @@ export type AdapterEvent =
   | { type: 'approval.request'; ask: ApprovalAsk }
   | { type: 'turn.end'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null }
   /**
-   * The CLI changed its permission mode on its own (an `allowSession` answer whose suggestion is
-   * `setMode`, or leaving plan mode after an approved ExitPlanMode). Emitted for every reported mode;
-   * consumers compare with what they hold.
+   * The permission mode the CLI reports, in wire order: every mode it reports on its own (an `allowSession`
+   * answer whose suggestion is `setMode`, or leaving plan mode after an approved ExitPlanMode) and the mode a
+   * successful `setPermissionMode` applied (emitted when its answer is read, before the promise settles and
+   * before any later output). Consumers compare with what they hold.
    */
   | { type: 'mode'; permissionMode: PermissionMode }
   /** Emitted exactly once. After it every control promise is rejected and every pending approval is gone. */
@@ -65,6 +66,7 @@ export interface ProviderSession {
   respond(approvalId: string, answer: ApprovalAnswer): boolean
   interrupt(): Promise<void>
   setModel(model: string): Promise<void>
+  /** On success the applied mode is also emitted as a `mode` event (see AdapterEvent 'mode'). */
   setPermissionMode(mode: PermissionMode): Promise<void>
   /** Ends stdin, kills after 3 s; resolves after `exit` (forced if the kill fails or never yields an exit). Idempotent. */
   close(): Promise<void>

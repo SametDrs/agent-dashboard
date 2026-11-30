@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 2 end: fix round 2 and manual smoke
+
+- Commit: see `git log` ("fix: phase 2 review round 2"). Writer: coder-critical (effort high). Reviewer: Neon high verification of `4186e97` (6 findings: 2 high, 3 medium, 1 low; all fixed). Review-loop cap reached (2 rounds).
+- Fixes: undelivered outbox prompts stored with `undelivered: true` and ignored by `conversationStarted()`; failed send records no user item; dead-process retry failure = `spawn-failed`; interrupt settles the turn count only after the CLI answered (monotonic sent/ended/aborted counters); per-field `setSeq`/`confirmedSeq` + `reconcile()` for set/confirm/revert; adapter emits `mode` synchronously on `set_permission_mode` success (wire order); kill fallback timer cleared on `exit`, armed on `ESRCH`.
+- Manual smoke with the real `claude` (haiku, low effort, built app, separate userData), run after round 1 and again after round 2, both passed: Write approved (`a.txt` created); Write denied (`b.txt` not created); Stop during a long reply shows "Turn stopped" and the session goes idle; app restart + send shows "Session resumed" and the reply `pong`. Approval card and the fixed pending badge (brand row) checked on a screenshot.
+- Tests: full `npx vitest run` 465 passed, 2 skipped (twice); `tsc --noEmit` clean; `npm run e2e` 13 passed.
+
 ## 2026-11-30 — Phase 2 branch review fixes
 
 - Reviews: reviewer-critical (6 findings) + Neon high (20 findings), blind and in parallel over `7673aef..7fd2608`. Writers: coder-critical (batch A, core state machine), coder (batch B, UI/repo/ndjson/fixtures). Reviewer: manager DONE WHEN.
