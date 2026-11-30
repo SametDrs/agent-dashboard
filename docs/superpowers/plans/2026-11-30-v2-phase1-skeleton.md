@@ -12,7 +12,8 @@
 
 ## Global Constraints
 
-- Branch: `v2`. Commit after every task. No AI attribution lines in commit messages. Execution order: Tasks 1–6, 8, 7, 9, 10 (Task 7 uses the i18n dictionaries from Task 8).
+- Branch: `v2`. Commit after every task and push `v2` to `origin`. No AI attribution lines in commit messages. Execution order: Tasks 1–6, 8, 7, 9, 10 (Task 7 uses the i18n dictionaries from Task 8).
+- Project files (see `CLAUDE.md`): after every task update `BACKLOG.md` (current position) and append an entry to `BACKLOGLOG.md`, in the same commit. Add any new invariant (version pin, contract) to `CONST.md`. Keep the `CLAUDE.md` map accurate when files move.
 - `core/` must not import `electron`, `app/`, or `ui/` (spec §6.2: "Electron'a bağımlı olmayan headless TS paketi"). Enforced by a test in Task 1.
 - Electron security (spec §7): `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, typed IPC, no remote content, navigation and `window.open` denied.
 - Sandboxed preload cannot be ESM: build preload as CommonJS (`out/preload/index.cjs`).
@@ -42,13 +43,13 @@
 - Move (git mv): `server/src/**` → `core/src/**`, `server/test/**` → `core/test/**`, `web/**` → `ui/**`, `scripts/unbridge.ts` → `core/scripts/unbridge.ts`
 - Delete: `ui/src/components/Mini.tsx` and its imports/usages in `ui/src/App.tsx` (`useMiniPanel`, `toggleMini`, `onMini` prop in `Sidebar`)
 - Create: `shared/appInfo.ts`, `core/test/boundary.test.ts`
-- Modify: `tsconfig.json`, `vite.config.ts` (root `ui`), `vitest.config.ts` (jsdom glob `ui/**/*.test.tsx`), `package.json` scripts, `.gitignore` (`out/`, `dist/`)
+- Modify: `tsconfig.json`, `vite.config.ts` (root `ui`), `vitest.config.ts` (jsdom glob `ui/**/*.test.tsx`), `package.json` scripts, `.gitignore` (`out/`, `dist/`), `CLAUDE.md` (project map → new layout)
 
 **Interfaces:**
 - Produces: `shared/appInfo.ts` → `export const APP_NAME: string` (`'agent-dashboard'`).
 - Produces: folder layout every later task uses: `core/src`, `core/test`, `ui/src`, `app/main`, `app/preload`, `shared`.
 
-- [ ] **Step 1: Check the live statusline before moving anything.** Run `grep -c "agent-dashboard" ~/.claude/statusline.ps1`. If it prints >0, the v1 bridge block is still installed: **stop and ask Samet** whether to run `npm run unbridge` (v1 byte-identical restore from `data/statusline.ps1.bak`). Do not write the file without his yes. If 0, continue.
+- [ ] **Step 1: Check the live statusline before moving anything.** Run `grep -c "agent-dashboard" ~/.claude/statusline.ps1`. If 0 (verified 0 on 2026-11-30), continue. If >0, the v1 bridge block is installed: run `npm run unbridge` (Samet pre-approved this on 2026-11-30), then verify the count is 0; if unbridge fails, stop and record the blocker in `BACKLOG.md`. Never edit the file by hand.
 - [ ] **Step 2: Move files** with `git mv` as listed; fix relative imports (`../../shared/types` depth stays the same for `core/src/*`). Delete Mini mode.
 - [ ] **Step 3: Write `core/test/boundary.test.ts`** — reads every `core/src/**/*.ts` file and asserts none matches `/from ['"](electron|.*\/(app|ui)\/)/`. Test name: `core does not import electron, app or ui`.
 - [ ] **Step 4: Run** `npx vitest run` — Expected: all existing tests (≈166 cases, minus any Mini tests) PASS plus the boundary test. Run `npx tsc -p tsconfig.json --noEmit` — Expected: no errors.
@@ -189,7 +190,7 @@
 
 - [ ] **Step 1: Implement** the files above (no unit tests here; Electron wiring is covered by Task 9 e2e).
 - [ ] **Step 2: Verify the build:** `npm run build` — Expected: `out/main/index.js`, `out/main/core.js`, `out/preload/index.cjs`, `out/renderer/index.html` exist.
-- [ ] **Step 3: Verify `node:sqlite` inside the utilityProcess:** `npm run start` — Expected: window opens and shows sessions; core stderr has no `ERR_UNKNOWN_BUILTIN_MODULE` (core opens `app.db` at startup, so a missing `node:sqlite` fails here). If `node:sqlite` is unavailable in Electron 45's Node, **stop and report** (spec §6.10: the builder picks an alternative; that choice comes back to the manager, not improvised here).
+- [ ] **Step 3: Verify `node:sqlite` inside the utilityProcess:** `npm run start` — Expected: window opens and shows sessions; core stderr has no `ERR_UNKNOWN_BUILTIN_MODULE` (core opens `app.db` at startup, so a missing `node:sqlite` fails here). If `node:sqlite` is unavailable in Electron 45's Node, the implementer stops and reports; the manager picks the alternative (spec §6.10: e.g. `better-sqlite3` rebuilt for Electron behind the same `core/src/util/sqlite.ts` API), records the choice in `CONST.md`, and re-runs this step.
 - [ ] **Step 4: Commit** `feat(app): Electron main, sandboxed preload and core lifecycle`.
 
 ### Task 6: Renderer transport over `window.core`

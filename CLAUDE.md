@@ -1,0 +1,51 @@
+# agent-dashboard — agent guide
+
+Desktop app (Electron + TypeScript) to run Claude Code, Codex and Antigravity (`agy`) from one window: chat, approvals, sessions, cross-provider subagent tree, limits, layouts, a 2D pixel office. v1 was a read-only web dashboard; **v2 is in progress on branch `v2`**.
+
+## Read first (every session)
+
+1. `CONST.md` — fixed facts: name, stack, versions, contracts. Do not contradict it.
+2. `BACKLOG.md` — where work stopped and what is next.
+3. The spec and the current phase plan:
+   - Spec: `docs/superpowers/specs/2026-11-30-agent-dashboard-v2-design.md`
+   - Plan: `docs/superpowers/plans/2026-11-30-v2-phase1-skeleton.md`
+
+## Project map
+
+Current layout is still v1. Phase 1 Task 1 moves it to `core/`, `ui/`, `app/`, `shared/`; that task updates this map.
+
+- `server/src/` — headless core (becomes `core/src/`)
+  - `index.ts` — v1 HTTP/WS server, replaced by `CoreHub` in phase 1
+  - `watcher.ts`, `store.ts`, `linking.ts`, `daily.ts`, `settings.ts`, `paths.ts`, `agyUsage.ts`
+  - `readers/` — `claude`, `codex`, `agy`, `model`, `statusline`
+  - `bridge/statusline.ts` — opt-in Claude statusline bridge (install, uninstall, byte-identical restore)
+  - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`
+- `server/test/` — vitest suites and synthetic fixtures (becomes `core/test/`)
+- `web/src/` — React 18 renderer (becomes `ui/src/`): `App.tsx`, `ws.ts` (state store), `components/`, `sound.ts`, `mascots`, `styles.css`
+- `shared/types.ts` — protocol types (`ServerMsg`, `ClientMsg`, settings)
+- `scripts/unbridge.ts` — restores the statusline from backup
+- `referans/mockup.html` — visual reference: colors, fonts, mascot style
+- `docs/superpowers/` — specs, plans, research (may be Turkish); product docs and the README are English
+
+## Commands
+
+- Test: `npx vitest run` (one file: `npx vitest run <path>`)
+- Typecheck: `npx tsc -p tsconfig.json --noEmit`
+- Build: `npm run build`
+
+## Rules
+
+- `core` never imports `electron`, `app/` or `ui/`.
+- Electron security: `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, typed IPC, no remote content.
+- Never write CLI global config files (`~/.claude`, `~/.codex`, `~/.gemini`). The statusline bridge is opt-in and must restore the file byte-identically.
+- Never open or print `.env`, tokens, keys or credential files. Test fixtures stay synthetic.
+- No personal paths or user-specific defaults in code.
+- No AI attribution lines in commits or PRs.
+- TDD: write the failing test first, then the code.
+- One commit per finished task, then push `v2`.
+
+## After every task (same commit)
+
+- Update `BACKLOG.md`: current phase/task, next step, blockers.
+- Append to `BACKLOGLOG.md`: date, task, commit, writer/reviewer, test result, notes worth keeping.
+- New fixed fact (version pin, contract, decision)? Add it to `CONST.md`.

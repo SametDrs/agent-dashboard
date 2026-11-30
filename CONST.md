@@ -1,0 +1,52 @@
+# CONST — fixed facts
+
+Change a line here only by an explicit decision; log the change in `BACKLOGLOG.md`.
+
+## Identity
+
+- Working name: `agent-dashboard`. The final name is not decided; code reads it from one constant (`shared/appInfo.ts` → `APP_NAME`).
+- License: MIT. Open source.
+- UI language: English default, Turkish available.
+- Repository: GitHub `SametDrs/agent-dashboard` (private for now). Development branch: `v2`. `main` holds released states.
+
+## Platform
+
+- Windows 10/11 x64 first. Distribution: unsigned NSIS installer, per-user install (no admin), auto-update via electron-updater.
+- User data: `%APPDATA%/<APP_NAME>`.
+
+## Stack and versions
+
+New dependencies are pinned exactly (no `^`).
+
+| Item | Version |
+|---|---|
+| Node (dev machine) | 24.21.0 |
+| TypeScript | 5.9.x |
+| React / React DOM | 18.3.x |
+| Vite | 5.4.x |
+| vitest | 2.1.x |
+| Electron | 45.5.0 (phase 1) |
+| electron-vite | 6.0.0 (phase 1) |
+| koffi (Job Object) | 3.3.8 (phase 1) |
+| @playwright/test | 1.65.1 (phase 1) |
+| chokidar | 4.0.x |
+
+## Architecture
+
+- Electron main holds no business logic. A utilityProcess runs `core`, a headless TypeScript package tested with vitest without Electron.
+- Renderer ↔ core: typed messages over MessagePort. No listening HTTP/WS port in phase 1.
+- CLI children live in a kill-on-close Windows Job Object: main assigns core to the job, and children inherit it.
+- Storage: SQLite (`app.db` in user data) through `core/src/util/sqlite.ts` only.
+- Providers (all optional; 1, 2 or 3 can be enabled):
+  - Claude: `claude -p --input-format stream-json --output-format stream-json`, `--resume`
+  - Codex: `codex app-server` JSON-RPC, `thread/resume`
+  - agy: `agy acp` (Agent Client Protocol), `--conversation` fallback
+- MCP server (later phase): Streamable HTTP on `127.0.0.1` with a bearer token; subagent depth 1, at most 5 concurrent.
+
+## Contracts and gotchas
+
+- `node:sqlite` is imported only via `util/sqlite.ts` (`createRequire`), because vitest/Vite strip the `node:` prefix.
+- Run `agy -p "/usage"` through PowerShell or `execFile`, never Git Bash (path mangling).
+- agy usage percentages are REMAINING, not used. A 1970 reset means null. A missing Argon line means null.
+- Statusline bridge: install only after explicit user confirmation; uninstall only if this instance owns it; restore byte-identically.
+- The app never makes network requests to providers itself; the CLIs do.
