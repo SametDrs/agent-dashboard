@@ -4,9 +4,10 @@ import type { AppDb } from './db';
 
 export const DEFAULT_SETTINGS: ServerSettings = { ...sharedDefaults };
 const settingsKey = 'server';
+const maxMinutes = 7 * 24 * 60; // one week; keeps timers and thresholds sane
 
 export function parseSettings(value: unknown, mode: 'default' | 'reject'): ServerSettings {
-  const fields = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
+  const fields = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, projectsRoot, language, statuslineBridge } = fields;
   const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
     if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
@@ -14,16 +15,16 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
   };
 
   return {
-    stuckMinutes: typeof stuckMinutes === 'number' && Number.isInteger(stuckMinutes) && stuckMinutes >= 1
+    stuckMinutes: typeof stuckMinutes === 'number' && Number.isSafeInteger(stuckMinutes) && stuckMinutes >= 1 && stuckMinutes <= maxMinutes
       ? stuckMinutes : invalid('stuckMinutes'),
     limitPct: typeof limitPct === 'number' && limitPct >= 1 && limitPct <= 100
       ? limitPct : invalid('limitPct'),
-    agyIntervalMin: typeof agyIntervalMin === 'number' && Number.isFinite(agyIntervalMin) && agyIntervalMin >= 1
+    agyIntervalMin: typeof agyIntervalMin === 'number' && Number.isFinite(agyIntervalMin) && agyIntervalMin >= 1 && agyIntervalMin <= maxMinutes
       ? agyIntervalMin : invalid('agyIntervalMin'),
     agyOnlyWhenRunning: typeof agyOnlyWhenRunning === 'boolean'
       ? agyOnlyWhenRunning : invalid('agyOnlyWhenRunning'),
     // '' means "no filter".
-    projectsRoot: typeof projectsRoot === 'string' ? projectsRoot : invalid('projectsRoot'),
+    projectsRoot: typeof projectsRoot === 'string' ? projectsRoot.trim() : invalid('projectsRoot'),
     language: language === 'en' || language === 'tr' ? language : invalid('language'),
     statuslineBridge: typeof statuslineBridge === 'boolean' ? statuslineBridge : invalid('statuslineBridge'),
   };

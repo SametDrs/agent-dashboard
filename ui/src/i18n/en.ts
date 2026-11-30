@@ -11,6 +11,7 @@ export const en = {
 
   'card.longTool': ' · long tool call',
   'card.steps': '{project} · {n} steps',
+  'card.steps.one': '{project} · {n} step',
   'card.openConversation': 'Open conversation · {title}',
   'card.openChanges': 'Open changes · {summary}',
   'card.heuristic': '≈ match',
@@ -19,6 +20,7 @@ export const en = {
   'card.cache': 'Cache',
   'card.duration': 'Time',
   'diff.files': '± {n} files',
+  'diff.files.one': '± {n} file',
   'diff.empty': 'no change information',
 
   'grid.run': 'Running',
@@ -47,8 +49,15 @@ export const en = {
   'limits.sourceClaude': 'source: to be verified',
   'limits.sourceCodex': 'source: ~/.codex/sessions',
   'limits.sourceAgy': 'source: agy /usage',
+  'limits.agyIncomplete': 'Gemini usage limits missing',
+
+  'event.agent.done': '{provider} · {task} finished',
+  'event.agent.err': '{provider} · {task} failed',
+  'event.agent.stuck': '{provider} · {task} stuck',
+  'event.limit': '{window} usage {pct}%',
 
   'session.agents': '{n} agents',
+  'session.agents.one': '{n} agent',
   'session.none': 'no subagents',
   'session.footer': 'context {context} · started {start}',
   'session.input': '{tokens} input',
@@ -80,7 +89,7 @@ export const en = {
   'terminal.more': 'show more',
   'terminal.close': 'Close',
   'terminal.defaultSize': 'Default size',
-  'terminal.maximize': 'Full screen',
+  'terminal.maximize': 'Maximize',
   'terminal.readonly': 'read-only',
 
   'settings.title': 'Settings',
@@ -114,7 +123,7 @@ export const en = {
   'settings.bridge': 'Claude statusline bridge',
   'settings.bridgeHint': 'Off by default. Lets the app read Claude usage limits.',
   'bridge.title': 'Enable the Claude statusline bridge?',
-  'bridge.body': 'This adds a small marked block to ~/.claude/statusline.ps1 so Claude can report its usage limits to this app. The original file is saved first as statusline.ps1.bak in the data folder of the app user data directory, and is restored byte for byte when you turn the bridge off or close the app.',
+  'bridge.body': 'This adds a small marked block to ~/.claude/statusline.ps1 so Claude can report its usage limits to this app. The bridge writes its output under ~/.claude/agent-dashboard/statusline/. The original file is saved first as statusline.ps1.bak in the data folder of the app user data directory, and is restored byte for byte when you turn the bridge off or close the app.',
   'bridge.enable': 'Enable bridge',
   'bridge.cancel': 'Cancel',
 

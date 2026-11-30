@@ -17,6 +17,7 @@ import { loadSoundSettings, playEventSound, saveSoundSettings, unlockAudio, type
 import { onEvent, useCore } from './coreStore';
 import { LanguageContext, useT } from './i18n';
 import type { T } from './i18n';
+import { eventMessage } from './i18n/eventText';
 
 function parentDirectory(cwd: string) {
   const root = cwd.match(/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]?|[\\/])/i)?.[0] ?? '';
@@ -155,6 +156,8 @@ function terminalTarget(dialog: Dialog | null, agents: Agent[], sessions: Sessio
 
 function AppBody() {
   const t = useT();
+  const tRef = useRef(t);
+  tRef.current = t;
   const { agents, sessions, limits, daily, settings, connected } = useCore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -187,7 +190,7 @@ function AppBody() {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     const stop = onEvent(({ kind, msg }, current) => {
-      setToast(msg);
+      setToast(eventMessage(msg, tRef.current));
       clearTimeout(timer);
       timer = setTimeout(() => setToast(''), 2500);
       playEventSound(kind, soundRef.current, current.agents.some(isLive));

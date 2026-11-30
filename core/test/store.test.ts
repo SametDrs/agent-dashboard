@@ -28,12 +28,14 @@ function setup() {
   return { store, messages, events: () => messages.filter(message => message.type === 'event') };
 }
 
+const limitMsg = (window: string, pct: number) => JSON.stringify({ k: 'limit', window, pct });
+
 test.each([
-  ['run', 'done', 'bitti'],
-  ['run', 'err', 'hata verdi'],
-  ['stuck', 'done', 'bitti'],
-  ['stuck', 'err', 'hata verdi'],
-] as const)('%s to %s emits one event and stays terminal', (from, finished, suffix) => {
+  ['run', 'done'],
+  ['run', 'err'],
+  ['stuck', 'done'],
+  ['stuck', 'err'],
+] as const)('%s to %s emits one event and stays terminal', (from, finished) => {
   const { store, messages, events } = setup();
   store.upsertAgent({ ...agent, openToolCall: true }, start);
   if (from === 'stuck') store.tick(stuckAt);
@@ -46,7 +48,7 @@ test.each([
   store.tick(endedAt + 10 * minute);
 
   expect(events()).toEqual([
-    { type: 'event', kind: finished, msg: `codex · ${task} ${suffix}`, agentId: agent.id },
+    { type: 'event', kind: finished, msg: JSON.stringify({ k: 'agent', provider: 'codex', task, status: finished }), agentId: agent.id },
   ]);
   expect(store.snapshot().agents[0]).toMatchObject({ status: finished, longToolCall: false, endedAt });
 });
@@ -62,7 +64,7 @@ test.each([false, true])('run to stuck emits one event with openToolCall=%s', (o
   store.tick(stuckAt + 1);
   expect(store.snapshot().agents[0]).toMatchObject({ status: 'stuck', longToolCall: openToolCall });
   expect(events()).toEqual([
-    { type: 'event', kind: 'stuck', msg: `codex · ${task} takıldı`, agentId: agent.id },
+    { type: 'event', kind: 'stuck', msg: JSON.stringify({ k: 'agent', provider: 'codex', task, status: 'stuck' }), agentId: agent.id },
   ]);
 });
 
@@ -116,15 +118,15 @@ test('limits notify per window at 80% and rearm when a window disappears or drop
   update(null, 80);
   update(87, 81);
   expect(events()).toEqual([
-    { type: 'event', kind: 'limit', msg: 'Codex · 5 saatlik kullanım %80', agentId: null },
-    { type: 'event', kind: 'limit', msg: 'Codex · haftalık kullanım %80', agentId: null },
-    { type: 'event', kind: 'limit', msg: 'Codex · 5 saatlik kullanım %87', agentId: null },
+    { type: 'event', kind: 'limit', msg: limitMsg('codex.fiveHour', 80), agentId: null },
+    { type: 'event', kind: 'limit', msg: limitMsg('codex.weekly', 80), agentId: null },
+    { type: 'event', kind: 'limit', msg: limitMsg('codex.fiveHour', 87), agentId: null },
   ]);
 
   update(79, 80);
   update(81, 85);
   expect(events()).toHaveLength(4);
-  expect(events()[3]).toMatchObject({ kind: 'limit', msg: 'Codex · 5 saatlik kullanım %81' });
+  expect(events()[3]).toMatchObject({ kind: 'limit', msg: limitMsg('codex.fiveHour', 81) });
 });
 
 test('settings update the stuck and limit thresholds and emit a settings message', () => {

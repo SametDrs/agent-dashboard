@@ -2,8 +2,8 @@
 
 ## Now
 
-- Phase 1 Tasks 1-10 done. Next: phase-end branch review, then ff main.
-- Task order: 1, 2, 3, 4, 5, 6, 8, 7, 9, 10.
+- Phase 1 done: Tasks 1-10, phase-end review and its fixes are committed; `v2` is fast-forwarded to `main`.
+- Next: write the phase 2 plan (Claude control) from the spec.
 - Blockers: none.
 
 ## Phase 1 tasks
@@ -18,6 +18,18 @@
 - [x] 7 Opt-in statusline bridge in Settings
 - [x] 9 Electron e2e smoke tests (Playwright)
 - [x] 10 agy resume probe (research doc)
+
+## Deferred from the phase 1 review
+
+- Window title is the literal "Agent Dashboard" (`ui/index.html`); `APP_NAME` is `agent-dashboard`. Add a display-name constant.
+- Bridge consent is enforced only in the renderer; a native confirmation in main was suggested.
+- Untested branches (no unit harness for main/preload): fail-closed on `job.assign` failure, abort during first start, shutdown kill path, recovery ordering. The e2e suite covers only the happy paths and core crash/reconnect.
+- More e2e flows: Terminal paging, settings/language switch, bridge toggle, descendant CLI process kill check.
+- Bridge recovery after a crash is skipped if the core PID is reused before it runs, or if core dies before writing its lock.
+- Turning the bridge on broadcasts `false` first, then `true` after install (switch flickers).
+- `runUnbridge` messages in `core/src/bridge/statusline.ts` are still Turkish.
+- `npm run dev` with the dev-only CSP plugin (`electron.vite.config.ts`) is untested.
+- tsconfig split per target, vitest `environmentMatchGlobs` deprecation, Turkish plural handling.
 
 ## Later phases (each needs its own plan first)
 

@@ -392,3 +392,105 @@ test('agy rollbacks reset existing subscriptions and update fresh subscriptions'
   expect((await fresh.next('conv')).lines).toEqual(reset.lines);
 });
 
+
+test('a failed bridge install never persists statuslineBridge: true and broadcasts it off', async () => {
+  vi.spyOn(bridge, 'installBridge').mockRejectedValue(new Error('fixture install failure'));
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await startHub();
+  const client = await connect();
+  const snap = await client.next('snapshot');
+  client.send({ type: 'settings', settings: { ...snap.settings, statuslineBridge: true, stuckMinutes: 11 } });
+  const first = await client.next('settings');
+  expect(first.settings).toMatchObject({ statuslineBridge: false, stuckMinutes: 11 });
+  const reverted = await client.next('settings');
+  expect(reverted.settings).toMatchObject({ statuslineBridge: false, stuckMinutes: 11 });
+  expect(client.inbox.filter(m => m.type === 'settings' && m.settings.statuslineBridge)).toEqual([]);
+  await hub!.stop();
+  await startHub();
+  expect((await (await connect()).next('snapshot')).settings).toMatchObject({ statuslineBridge: false, stuckMinutes: 11 });
+});
+
+test('statuslineBridge: true is broadcast only after the install succeeded', async () => {
+  const install = vi.spyOn(bridge, 'installBridge');
+  await startHub();
+  const client = await connect();
+  const snap = await client.next('snapshot');
+  client.send({ type: 'settings', settings: { ...snap.settings, statuslineBridge: true } });
+  expect((await client.next('settings')).settings.statuslineBridge).toBe(false);
+  const on = await client.next('settings');
+  expect(on.settings.statuslineBridge).toBe(true);
+  expect(install).toHaveBeenCalledTimes(1);
+  expect(await readFile(paths(home).statuslinePs1)).not.toEqual(original);
+  await hub!.stop();
+  await startHub();
+  expect((await (await connect()).next('snapshot')).settings.statuslineBridge).toBe(true);
+});
+
+test('a failed uninstall keeps ownership so stop restores the statusline', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await startHub();
+  const client = await connect();
+  const snap = await client.next('snapshot');
+  client.send({ type: 'settings', settings: { ...snap.settings, statuslineBridge: true } });
+  await vi.waitFor(async () => expect(await readFile(paths(home).statuslinePs1)).not.toEqual(original));
+  const uninstall = vi.spyOn(bridge, 'uninstallBridge').mockRejectedValueOnce(new Error('fixture locked file'));
+  client.send({ type: 'settings', settings: { ...snap.settings, statuslineBridge: false } });
+  await vi.waitFor(() => expect(uninstall).toHaveBeenCalledTimes(1));
+  await delay(20);
+  expect(await readFile(paths(home).statuslinePs1)).not.toEqual(original);
+  await hub!.stop();
+  expect(uninstall).toHaveBeenCalledTimes(2);
+  expect(await readFile(paths(home).statuslinePs1)).toEqual(original);
+});
+
+test('older requestIds must be safe integers', async () => {
+  const transcript = join(paths(home).claudeProjects, 'demo', 'main', 'subagents', 'agent-worker.jsonl');
+  await put(transcript, row('one') + row('two'));
+  await put(transcript.replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ agentType: 'coder', description: 'fixture' }));
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  for (const requestId of [Number.NaN, Infinity, 1.5, 2 ** 60]) {
+    client.send({ type: 'older', targetId, beforeSeq: 10, requestId } as ClientMsg);
+    const reply = await client.next('conv');
+    expect(reply.requestId).toBeUndefined();
+  }
+});
+
+test('clients are closed when rejected during stop, when send fails and on stop', async () => {
+  await startHub();
+  const kept = memoryClient();
+  hub!.attach(kept.client);
+  const broken = memoryClient();
+  broken.client.send = () => { throw new Error('fixture send failure'); };
+  hub!.attach(broken.client);
+  expect(broken.state.closed).toBe(1);
+  expect(hub!.clientCount()).toBe(1);
+  await hub!.stop();
+  expect(kept.state.closed).toBe(1);
+  const late = memoryClient();
+  hub!.attach(late.client);
+  expect(late.state.closed).toBe(1);
+  expect(hub!.clientCount()).toBe(0);
+});
+
+test('start aborted by its signal rejects and stop still completes', async () => {
+  const abort = new AbortController();
+  const created = new CoreHub({ home, dataDir });
+  hub = created;
+  abort.abort();
+  await expect(created.start(abort.signal)).rejects.toThrow();
+  await expect(created.stop()).resolves.toBeUndefined();
+});
+
+test('an install that finds a foreign owner is not reported as enabled', async () => {
+  vi.spyOn(bridge, 'installBridge').mockResolvedValue({ installed: false, owner: false });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await startHub();
+  const client = await connect();
+  const snap = await client.next('snapshot');
+  client.send({ type: 'settings', settings: { ...snap.settings, statuslineBridge: true } });
+  await client.next('settings');
+  expect((await client.next('settings')).settings.statuslineBridge).toBe(false);
+  expect(client.inbox.filter(m => m.type === 'settings' && m.settings.statuslineBridge)).toEqual([]);
+});

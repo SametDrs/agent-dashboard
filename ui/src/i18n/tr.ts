@@ -13,6 +13,7 @@ export const tr: Record<MessageKey, string> = {
 
   'card.longTool': ' · uzun araç çağrısı',
   'card.steps': '{project} · {n} adım',
+  'card.steps.one': '{project} · {n} adım',
   'card.openConversation': 'Konuşmayı aç · {title}',
   'card.openChanges': 'Değişiklikleri aç · {summary}',
   'card.heuristic': '≈ eşleşme',
@@ -21,6 +22,7 @@ export const tr: Record<MessageKey, string> = {
   'card.cache': 'Önbellek',
   'card.duration': 'Süre',
   'diff.files': '± {n} dosya',
+  'diff.files.one': '± {n} dosya',
   'diff.empty': 'değişiklik bilgisi yok',
 
   'grid.run': 'Çalışan',
@@ -49,8 +51,15 @@ export const tr: Record<MessageKey, string> = {
   'limits.sourceClaude': 'kaynak: doğrulanacak',
   'limits.sourceCodex': 'kaynak: ~/.codex/sessions',
   'limits.sourceAgy': 'kaynak: agy /usage',
+  'limits.agyIncomplete': 'Gemini kullanım limitleri eksik',
+
+  'event.agent.done': '{provider} · {task} bitti',
+  'event.agent.err': '{provider} · {task} hata verdi',
+  'event.agent.stuck': '{provider} · {task} takıldı',
+  'event.limit': '{window} kullanım %{pct}',
 
   'session.agents': '{n} ajan',
+  'session.agents.one': '{n} ajan',
   'session.none': 'alt ajan yok',
   'session.footer': 'bağlam {context} · başlangıç {start}',
   'session.input': '{tokens} giriş',
@@ -82,7 +91,7 @@ export const tr: Record<MessageKey, string> = {
   'terminal.more': 'devamını göster',
   'terminal.close': 'Kapat',
   'terminal.defaultSize': 'Varsayılan boyut',
-  'terminal.maximize': 'Tam ekran',
+  'terminal.maximize': 'Büyüt',
   'terminal.readonly': 'salt okunur',
 
   'settings.title': 'Ayarlar',
@@ -116,7 +125,7 @@ export const tr: Record<MessageKey, string> = {
   'settings.bridge': 'Claude statusline köprüsü',
   'settings.bridgeHint': 'Varsayılan olarak kapalı. Uygulamanın Claude kullanım limitlerini okumasını sağlar.',
   'bridge.title': 'Claude statusline köprüsü etkinleştirilsin mi?',
-  'bridge.body': 'Claude kullanım limitlerini bu uygulamaya bildirebilsin diye ~/.claude/statusline.ps1 dosyasına küçük, işaretli bir blok eklenir. Özgün dosya önce uygulamanın kullanıcı verisi dizinindeki data klasörüne statusline.ps1.bak olarak yedeklenir; köprüyü kapattığınızda veya uygulamayı kapattığınızda bayt bayt aynı şekilde geri yüklenir.',
+  'bridge.body': 'Claude kullanım limitlerini bu uygulamaya bildirebilsin diye ~/.claude/statusline.ps1 dosyasına küçük, işaretli bir blok eklenir. Köprü çıktısını ~/.claude/agent-dashboard/statusline/ altına yazar. Özgün dosya önce uygulamanın kullanıcı verisi dizinindeki data klasörüne statusline.ps1.bak olarak yedeklenir; köprüyü kapattığınızda veya uygulamayı kapattığınızda bayt bayt aynı şekilde geri yüklenir.',
   'bridge.enable': 'Köprüyü etkinleştir',
   'bridge.cancel': 'İptal',
 

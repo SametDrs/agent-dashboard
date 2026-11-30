@@ -21,7 +21,13 @@ export function paths(home: string = os.homedir()): Paths {
   };
 }
 
-/** Per-user data dir: %APPDATA%/<APP_NAME>. Callers that run inside the app get it from HubOptions instead. */
+/**
+ * Data dir the app uses: <userData>/data, where userData is AGENT_DASHBOARD_USER_DATA or %APPDATA%/<APP_NAME>
+ * (see app/main/index.ts). Standalone callers (unbridge script, zero-arg installBridge) use this so they
+ * find the same backup the app wrote.
+ */
 export function defaultDataDir(home: string = os.homedir()): string {
-  return path.join(process.env.APPDATA ?? path.join(home, 'AppData', 'Roaming'), APP_NAME);
+  const userData = process.env['AGENT_DASHBOARD_USER_DATA']
+    || path.join(process.env['APPDATA'] || path.join(home, 'AppData', 'Roaming'), APP_NAME);
+  return path.join(userData, 'data');
 }

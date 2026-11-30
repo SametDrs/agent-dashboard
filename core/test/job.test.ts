@@ -76,10 +76,14 @@ it.runIf(win)('assign to a dead pid throws with an error code', async () => {
   track(child);
   await once(child, 'exit');
   const job = newJob();
-  expect(() => job.assign(child.pid!)).toThrow(/error \d+/i);
+  expect(() => job.assign(child.pid!)).toThrow(/error [1-9]\d*/i);
 });
 
 it.runIf(!win)('non-win32 returns a no-op job', () => {
   const job = createProcessJob();
   expect(() => { job.assign(1); job.terminate(); job.close(); }).not.toThrow();
+});
+
+it.runIf(win)('many jobs can be created (bindings are reused)', () => {
+  for (let i = 0; i < 3; i++) newJob().close();
 });

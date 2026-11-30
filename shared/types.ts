@@ -35,11 +35,19 @@ export interface ServerSettings {
   language: 'en' | 'tr'; statuslineBridge: boolean;
 }
 export type EventKind = 'done' | 'err' | 'stuck' | 'limit';
+export type LimitKey = 'claude.fiveHour' | 'claude.weekly' | 'codex.fiveHour' | 'codex.weekly'
+  | 'agy.geminiFiveHour' | 'agy.geminiWeekly' | 'agy.argonWeekly';
+/** Language-neutral toast text. Core JSON-encodes it into the event `msg`; the renderer translates it. */
+export type EventText =
+  | { k: 'agent'; provider: Provider; task: string; status: 'done' | 'err' | 'stuck' }
+  | { k: 'limit'; window: LimitKey; pct: number };
+/** Stable value of `Limits.agy.error` when the /usage output lacks the Gemini windows. */
+export const AGY_INCOMPLETE = 'agy:incomplete';
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings }
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
-  | { type: 'event'; kind: EventKind; msg: string; agentId: string | null }
+  | { type: 'event'; kind: EventKind; msg: string /* JSON of EventText */; agentId: string | null }
   // reset: replace the held lines (subscribe, transcript replaced, lines changed in place);
   // older: prepend a page requested with 'older'; neither: append lines after the last seq.
   | { type: 'conv'; targetId: string; lines: ConvLine[]; older: boolean; reset: boolean; hasMore: boolean; requestId?: number }

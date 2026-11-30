@@ -2,6 +2,16 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 1 end: branch review and fixes
+
+- Commit: see git log: fix: phase 1 review findings. Writers: coder-critical (Sonnet, lifecycle/IPC/security), coder (Sonnet, routine). Reviewers: phase review by reviewer-critical + Neon high + Hydrogen xhigh; fix diff cross-reviewed by Neon high (6 findings, all fixed; re-review: 6/6 FIXED, no new defects).
+- Tests: vitest 260 passed, 2 skipped (29 files); `tsc --noEmit` clean; `npm run build` ok; `npm run e2e` 7 passed (several runs).
+- Lifecycle: core waits for a `{type:'start'}` control after `job.assign` succeeds (fail closed: kill + error if assign fails). Main sends `core-disconnected` on core exit and hands a fresh port after restart (no page reload). `connect()` only for a ready core. One serialized bridge recovery runs after crash, forced kill and every shutdown. Quit during first start aborts it.
+- Security: renderer dev URL only unpackaged + localhost; navigation/redirect/webview blocked; all permissions denied; CSP adds object-src/base-uri/form-action 'none'. AD_E2E hooks and AGENT_DASHBOARD_USER_DATA only when unpackaged.
+- Bridge: setting saved as on only after install succeeds and this hub owns it; owner cleared only after uninstall succeeds.
+- Core sends no UI text: events carry JSON `EventText`, translated in `ui/src/i18n/eventText.ts` (validated, falls back to raw text).
+- Other: single `defaultDataDir()` (`<userData>/data`) for app and unbridge; db/settings validation; Settings can clear projectsRoot; Escape closes only the bridge confirm; jobWin32 BOOL as int32 + GetLastError.
+
 ## 2026-11-30 — Phase 1 Task 10: agy resume probe
 
 - Commit: see git log: docs: agy resume probe results. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.

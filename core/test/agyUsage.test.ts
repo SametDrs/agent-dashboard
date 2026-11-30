@@ -140,6 +140,6 @@ test('missing Gemini lines clear their windows and report an error', async () =>
     geminiWeekly: null,
     argonWeekly: null,
     updatedAt: 1000,
-    error: expect.any(String),
+    error: 'agy:incomplete',
   });
 });

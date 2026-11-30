@@ -5,6 +5,7 @@ import { send } from '../coreStore';
 import { providerName } from './SessionGrid';
 import { useT } from '../i18n';
 import type { T } from '../i18n';
+import { agyErrorMessage } from '../i18n/eventText';
 
 const minuteMs = 60_000;
 
@@ -90,7 +91,7 @@ export function LimitCards({ limits, now, threshold, agyIntervalMin, connected, 
         source={`${t('limits.sourceCodex')}${codexCurrent && codexAge !== null ? t('limits.live') : staleLabel(codexAge, !codexCurrent, t)}`} />
       <LimitCard provider="agy" subtitle="Antigravity" now={now} threshold={threshold}
         rows={ [[t('limits.geminiFive'), agy.geminiFiveHour], [t('limits.geminiWeek'), agy.geminiWeekly], [t('limits.argonWeek'), agy.argonWeekly]] }
-        sourceTitle={agy.error ?? undefined}
+        sourceTitle={agy.error === null ? undefined : agyErrorMessage(agy.error, t)}
         source={<>{t('limits.sourceAgy')}{agyStale ? staleLabel(agyAge, true, t) : agyAge !== null && t('limits.ago', { m: agyAge })}{' '}
           <button type="button" aria-label={t('limits.refresh')} disabled={!connected} onClick={() => send({ type: 'refreshAgy' })}
             style={{ background: 'none', border: 0, color: 'inherit', cursor: 'pointer' }}>⟳</button></>} />

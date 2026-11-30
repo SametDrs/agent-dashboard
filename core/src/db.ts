@@ -18,8 +18,8 @@ export function openAppDb(dataDir: string): AppDb {
   mkdirSync(dataDir, { recursive: true });
   const db = new DatabaseSync(path.join(dataDir, 'app.db'));
   try {
-    db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA busy_timeout = 5000');
+    db.exec('PRAGMA journal_mode = WAL');
     const version = () => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
     for (let v = version(); v < migrations.length; v = version()) {
       db.exec('BEGIN IMMEDIATE');
@@ -30,7 +30,7 @@ export function openAppDb(dataDir: string): AppDb {
         }
         db.exec('COMMIT');
       } catch (error) {
-        db.exec('ROLLBACK');
+        try { db.exec('ROLLBACK'); } catch { /* keep the original error */ }
         throw error;
       }
     }
@@ -38,8 +38,15 @@ export function openAppDb(dataDir: string): AppDb {
     db.close();
     throw error;
   }
-  const get = db.prepare('SELECT value FROM settings WHERE key = ?');
-  const set = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  let get: ReturnType<DatabaseSync['prepare']>;
+  let set: ReturnType<DatabaseSync['prepare']>;
+  try {
+    get = db.prepare('SELECT value FROM settings WHERE key = ?');
+    set = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   return {
     getSetting: key => (get.get(key) as { value: string } | undefined)?.value,
     setSetting: (key, json) => { set.run(key, json); },

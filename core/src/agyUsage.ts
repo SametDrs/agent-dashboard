@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { AGY_INCOMPLETE } from '../../shared/types';
 import type { Limits } from '../../shared/types';
 
 type AgyLimits = Limits['agy'];
@@ -112,7 +113,7 @@ export class AgyUsagePoller {
     this.publish({
       ...windows,
       updatedAt: complete ? (this.options.now ?? Date.now)() : this.limits.updatedAt,
-      error: complete ? null : 'Gemini kullanım limitleri eksik',
+      error: complete ? null : AGY_INCOMPLETE,
     });
   }
 

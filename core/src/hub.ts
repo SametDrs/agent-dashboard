@@ -6,6 +6,7 @@ import { installBridge, uninstallBridge } from './bridge/statusline';
 import { DailyTokens } from './daily';
 import { openAppDb, type AppDb } from './db';
 import { paths, type Paths } from './paths';
+import { bridgeBackupPath } from './process/recoverBridge';
 import { loadSettings, parseSettings, saveSettings } from './settings';
 import { Store } from './store';
 import { DashboardWatcher, localDay } from './watcher';
@@ -14,6 +15,8 @@ export interface CoreClient {
   send(msg: ServerMsg): void;
   onMessage(cb: (msg: unknown) => void): void;
   onClose(cb: () => void): void;
+  /** Releases the transport; must not throw for an already closed client. */
+  close(): void;
 }
 export interface HubOptions { home: string; dataDir: string }
 
@@ -41,6 +44,8 @@ export class CoreHub {
   private readonly subscriptions = new Map<CoreClient, Map<string, number>>();
   private ready = false;
   private owner = false;
+  /** The bridge state the user asked for; settings.statuslineBridge turns true only once installed. */
+  private bridgeWanted = false;
   private db: AppDb | undefined;
   private daily: DailyTokens | undefined;
   private watcher: DashboardWatcher | undefined;
@@ -59,7 +64,7 @@ export class CoreHub {
     this.home = path.resolve(opts.home);
     this.dataDir = opts.dataDir;
     this.roots = paths(this.home);
-    this.backup = path.join(this.dataDir, 'statusline.ps1.bak');
+    this.backup = bridgeBackupPath(this.dataDir);
     this.store = new Store(() => this.daily?.last7(localDay(Date.now())) ?? []);
   }
 
@@ -69,7 +74,7 @@ export class CoreHub {
   }
 
   attach(client: CoreClient): void {
-    if (this.stopping) return;
+    if (this.stopping) { this.close(client); return; }
     const cursors = new Map<string, number>();
     this.subscriptions.set(client, cursors);
     client.onClose(() => { this.subscriptions.delete(client); });
@@ -92,7 +97,23 @@ export class CoreHub {
 
   private send(client: CoreClient, message: ServerMsg) {
     try { client.send(message); }
-    catch { this.subscriptions.delete(client); }
+    catch {
+      this.subscriptions.delete(client);
+      this.close(client);
+    }
+  }
+
+  private close(client: CoreClient) {
+    try { client.close(); } catch { /* already closed */ }
+  }
+
+  /** Persists and broadcasts settings. */
+  private applySettings(next: ServerSettings) {
+    saveSettings(this.db!, next);
+    this.settings = next;
+    this.store.applySettings(next);
+    this.store.tick(Date.now());
+    this.configure();
   }
 
   private page(client: CoreClient, targetId: string, lines: ConvLine[], beforeSeq?: number, requestId?: number) {
@@ -133,15 +154,36 @@ export class CoreHub {
     this.poller?.setAgyRunning(this.watcher?.agyRunning(settings.stuckMinutes) ?? false);
   }
 
-  /** Bridge changes run one at a time so enable/disable/stop never interleave. */
+  /**
+   * Bridge changes run one at a time so enable/disable/stop never interleave. The desired
+   * state is read inside the queued op, so a queued op always acts on the latest request.
+   */
   private syncBridge() {
-    const want = this.settings?.statuslineBridge === true && !this.stopping;
     this.bridgeOps = this.bridgeOps.then(async () => {
-      if (want && !this.owner) {
-        this.owner = (await installBridge(this.roots.statuslinePs1, this.roots.claudeStatuslineDir, this.backup)).owner;
-      } else if (!want && this.owner) {
-        this.owner = false;
+      if (this.stopping) return; // dispose() restores the bridge itself.
+      if (this.bridgeWanted) {
+        if (!this.owner) {
+          let error: unknown;
+          try {
+            this.owner = (await installBridge(this.roots.statuslinePs1, this.roots.claudeStatuslineDir, this.backup)).owner;
+            // A live foreign lock (another instance, `npm run unbridge`): nothing was installed.
+            if (!this.owner) error = new Error('the statusline bridge is owned by another process');
+          } catch (caught) { error = caught; }
+          if (error !== undefined) {
+            console.error('statusline bridge:', error);
+            this.bridgeWanted = false;
+            // Re-broadcast so a UI that optimistically showed the switch on shows it off.
+            if (!this.stopping) this.applySettings({ ...this.settings!, statuslineBridge: false });
+            return;
+          }
+        }
+        if (this.owner && this.bridgeWanted && !this.stopping && !this.settings!.statuslineBridge) {
+          this.applySettings({ ...this.settings!, statuslineBridge: true });
+        }
+      } else if (!this.bridgeWanted && this.owner) {
         await uninstallBridge(this.roots.statuslinePs1, this.backup);
+        // Only now: if the restore failed, ownership stays so dispose() retries it.
+        this.owner = false;
       }
     }).catch(error => { console.error('statusline bridge:', error); });
   }
@@ -152,11 +194,9 @@ export class CoreHub {
       void this.poller?.refresh().catch(error => console.error('agy:', error));
     } else if (msg.type === 'settings' && 'settings' in msg) {
       const next = parseSettings(msg.settings, 'reject');
-      saveSettings(this.db!, next);
-      this.settings = next;
-      this.store.applySettings(next);
-      this.store.tick(Date.now());
-      this.configure();
+      this.bridgeWanted = next.statuslineBridge;
+      // Enabling is persisted only after installBridge succeeds (see syncBridge); disabling at once.
+      this.applySettings({ ...next, statuslineBridge: next.statuslineBridge && this.settings!.statuslineBridge });
       this.syncBridge();
     } else if ('targetId' in msg && typeof msg.targetId === 'string') {
       const id = msg.targetId;
@@ -171,7 +211,7 @@ export class CoreHub {
       } else if (msg.type === 'older' && 'beforeSeq' in msg &&
           typeof msg.beforeSeq === 'number' && Number.isSafeInteger(msg.beforeSeq)) {
         this.page(client, id, target?.model.conv() ?? [], msg.beforeSeq,
-          'requestId' in msg && typeof msg.requestId === 'number' ? msg.requestId : undefined);
+          'requestId' in msg && Number.isSafeInteger(msg.requestId) ? msg.requestId as number : undefined);
       }
     }
   }
@@ -181,6 +221,7 @@ export class CoreHub {
     mkdirSync(this.dataDir, { recursive: true });
     this.db = openAppDb(this.dataDir);
     this.settings = loadSettings(this.db);
+    this.bridgeWanted = this.settings.statuslineBridge;
     this.store.applySettings(this.settings);
     this.daily = new DailyTokens(path.join(this.dataDir, 'daily-tokens.json'));
     this.watcher = new DashboardWatcher(this.roots, this.home, this.store, this.daily, this.stream);
@@ -221,6 +262,7 @@ export class CoreHub {
     await attempt(() => this.watcher?.close());
     await attempt(() => this.daily?.save());
     await attempt(() => this.db?.close());
+    for (const client of [...this.subscriptions.keys()]) this.close(client);
     this.subscriptions.clear();
     if (errors.length) throw new AggregateError(errors, 'CoreHub shutdown failed');
   }

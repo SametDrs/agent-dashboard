@@ -98,8 +98,8 @@ export function createCoreStore(transport: Transport) {
     if (message.type === 'conv' || message.type === 'diff') {
       if (message.type === 'conv') {
         if (message.reset) forgetOlder(message.targetId);
-        else if (message.older && message.requestId !== undefined) {
-          if (pendingOlder.get(message.requestId) !== message.targetId) return;
+        else if (message.older) {
+          if (message.requestId === undefined || pendingOlder.get(message.requestId) !== message.targetId) return;
           pendingOlder.delete(message.requestId);
         }
       }
@@ -112,9 +112,10 @@ export function createCoreStore(transport: Transport) {
   }
 
   function handleConnection(connected: boolean) {
-    if (connected) return; // Wait for the snapshot; it marks the state connected.
+    // A new port: nothing from the old one can still be answered.
     forgetOlder();
-    publish({ ...state, connected: false });
+    if (connected) return; // Wait for the snapshot; it marks the state connected.
+    if (state.connected) publish({ ...state, connected: false });
   }
 
   return {
@@ -129,15 +130,15 @@ export function createCoreStore(transport: Transport) {
       return () => {
         subscribers.delete(notify);
         if (subscribers.size) return;
+        // State is kept: the transport buffers messages while nobody listens, so a
+        // later subscriber continues from here instead of waiting for a new snapshot.
         detach?.();
         detach = undefined;
-        forgetOlder();
-        state = initialDashState;
       };
     },
     send(message: ClientMsg) {
       if (message.type === 'older' && message.requestId !== undefined) pendingOlder.set(message.requestId, message.targetId);
-      else if (message.type === 'unsubscribe') forgetOlder(message.targetId);
+      else if (message.type === 'unsubscribe' || message.type === 'subscribe') forgetOlder(message.targetId);
       transport.send(message);
     },
     onEvent(notify: (event: DashEvent, state: DashState) => void) {
@@ -151,9 +152,12 @@ export function createCoreStore(transport: Transport) {
   };
 }
 
+// Without the preload bridge the UI stays disconnected instead of crashing.
+const offline: Transport = { send() {}, onMessage: () => () => {}, onConnection: () => () => {} };
+
 let store: CoreStore | undefined;
 function appStore() {
-  return store ??= createCoreStore(window.core);
+  return store ??= createCoreStore(window.core ?? offline);
 }
 
 export const send = (message: ClientMsg) => appStore().send(message);

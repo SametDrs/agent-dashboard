@@ -1,44 +1,64 @@
-import { app, type BrowserWindow } from 'electron';
+import { app, dialog, type BrowserWindow } from 'electron';
 import path from 'node:path';
 import { APP_NAME } from '../../shared/appInfo';
 import { startCore, type CoreHandle } from './coreProcess';
-import { createWindow } from './window';
+import { connectWindow, createWindow, notifyDisconnected } from './window';
 
 app.setName(APP_NAME);
-// AGENT_DASHBOARD_USER_DATA lets tests and smoke checks use a throwaway profile.
-app.setPath('userData', process.env['AGENT_DASHBOARD_USER_DATA'] || path.join(app.getPath('appData'), APP_NAME));
+// AGENT_DASHBOARD_USER_DATA lets tests and smoke checks use a throwaway profile (unpackaged builds only).
+const userDataOverride = app.isPackaged ? undefined : process.env['AGENT_DASHBOARD_USER_DATA'];
+app.setPath('userData', userDataOverride || path.join(app.getPath('appData'), APP_NAME));
 
 let core: CoreHandle | undefined;
+let starting: Promise<CoreHandle | undefined> | undefined;
 let win: BrowserWindow | undefined;
 let quitting = false;
+/** Aborting stops a core that is still starting (before-quit during startup). */
+const startAbort = new AbortController();
+
+const liveWindow = () => (win && !win.isDestroyed() ? win : undefined);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (win?.isMinimized()) win.restore();
-    win?.focus();
+    const w = liveWindow();
+    if (!w) return;
+    if (w.isMinimized()) w.restore();
+    w.focus();
   });
   app.on('before-quit', e => {
     if (quitting) return;
     quitting = true;
     e.preventDefault();
-    void (core?.shutdown() ?? Promise.resolve())
+    startAbort.abort();
+    // A core still starting is stopped via startAbort; `starting` settles once it is down.
+    void (starting ?? Promise.resolve(core))
+      .then(handle => handle?.shutdown())
       .catch(error => console.error('shutdown failed:', error))
       // Quit normally (quitting is set, so before-quit returns early): app.exit(0) intermittently hung the process on Windows.
       .finally(() => app.quit());
   });
   app.on('window-all-closed', () => app.quit());
   void app.whenReady().then(async () => {
-    try {
-      // A restarted core has no ports from before; reloading hands the window a fresh one.
-      core = await startCore(path.join(app.getPath('userData'), 'data'), () => win?.webContents.reload());
-    } catch (error) {
+    // before-quit shuts down whatever `starting` resolves to, so it must be set before any later quit.
+    if (quitting) return;
+    starting = startCore(path.join(app.getPath('userData'), 'data'), {
+      // A restarted core has no ports from before: hand the window a fresh one.
+      onRestarted: () => { const w = liveWindow(); if (w) connectWindow(w, () => core); },
+      onDisconnected: () => notifyDisconnected(liveWindow()),
+    }, startAbort.signal).catch(error => {
       console.error('core failed to start:', error);
-      app.exit(1);
-      return;
-    }
+      if (!quitting) {
+        dialog.showErrorBox('Core failed to start', error instanceof Error ? error.message : String(error));
+        app.exit(1);
+      }
+      return undefined;
+    });
+    core = await starting;
+    if (!core || quitting) return;
     console.log('core ready');
     win = createWindow(() => core);
+    win.on('closed', () => { win = undefined; });
   });
 }

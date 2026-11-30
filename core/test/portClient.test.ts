@@ -52,3 +52,12 @@ describe('portClient', () => {
     expect(() => port.emit('message', { data: 1 })).not.toThrow();
   });
 });
+
+describe('portClient close', () => {
+  it('close() closes the port', () => {
+    const port = Object.assign(new FakePort(), { closed: 0, close() { this.closed++; } });
+    const client = portClient(port as unknown as PortLike);
+    client.close();
+    expect(port.closed).toBe(1);
+  });
+});

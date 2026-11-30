@@ -80,3 +80,28 @@ test('turning the bridge off sends statuslineBridge:false without confirmation',
   expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(send).toHaveBeenCalledWith({ type: 'settings', settings: { ...snapshot, statuslineBridge: false } });
 });
+
+test('an emptied projects root is committed to clear the filter', () => {
+  render(<Settings {...props} settings={snapshot} />);
+  editRoot('   ');
+  expect(send).toHaveBeenCalledWith({ type: 'settings', settings: { ...snapshot, projectsRoot: '' } });
+});
+
+test('Escape with the bridge confirmation open closes only the confirmation', () => {
+  const onEscape = vi.fn();
+  document.addEventListener('keydown', onEscape);
+  render(<Settings {...props} settings={snapshot} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Claude statusline bridge' }));
+  fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
+  document.removeEventListener('keydown', onEscape);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(onEscape).not.toHaveBeenCalled();
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('the bridge confirmation mentions where the bridge writes', () => {
+  render(<Settings {...props} settings={snapshot} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Claude statusline bridge' }));
+  expect(screen.getByRole('alertdialog').textContent).toContain('~/.claude/agent-dashboard/statusline/');
+});

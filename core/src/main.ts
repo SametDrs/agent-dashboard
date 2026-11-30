@@ -1,5 +1,5 @@
 import os from 'node:os';
-import type { CoreControl, CoreStatus } from '../../shared/coreControl';
+import { parseCoreControl, type CoreStatus } from '../../shared/coreControl';
 import { CoreHub } from './hub';
 import { portClient, type PortLike } from './portClient';
 
@@ -14,37 +14,59 @@ function arg(name: string): string | undefined {
   return process.argv.find(a => a.startsWith(prefix))?.slice(prefix.length);
 }
 
-function parseControl(data: unknown): CoreControl | undefined {
-  if (!data || typeof data !== 'object' || !('type' in data)) return undefined;
-  return data.type === 'connect' || data.type === 'shutdown' ? { type: data.type } : undefined;
-}
-
-async function run() {
+function run() {
   const parent = (process as unknown as { parentPort?: ParentPort }).parentPort;
   if (!parent) throw new Error('core must run as an Electron utilityProcess (no parentPort)');
   const dataDir = arg('data-dir');
   if (!dataDir) throw new Error('missing --data-dir=<path>');
   const hub = new CoreHub({ home: arg('home') || os.homedir(), dataDir });
-  await hub.start();
+  const abort = new AbortController();
+  let started = false;
+  let stopping = false;
+
+  const post = (msg: CoreStatus) => {
+    try { parent.postMessage(msg); } catch (error) { console.error('core: cannot reach main:', error); }
+  };
+  const shutdown = () => {
+    if (stopping) return;
+    stopping = true;
+    abort.abort();
+    void hub.stop()
+      .catch(error => console.error('core shutdown:', error))
+      .finally(() => { post({ type: 'stopped' }); process.exit(0); });
+  };
+
+  // Registered before anything starts, so a shutdown during start is never missed.
   parent.on('message', e => {
     try {
-      const control = parseControl(e.data);
-      if (control?.type === 'connect') {
+      const control = parseCoreControl(e.data);
+      if (control?.type === 'start') {
+        if (started || stopping) return;
+        started = true;
+        hub.start(abort.signal).then(
+          () => { if (!stopping) post({ type: 'ready' }); },
+          error => {
+            if (stopping) return; // aborted by shutdown; shutdown() exits.
+            console.error('core failed to start:', error);
+            process.exit(1);
+          });
+      } else if (control?.type === 'connect') {
         const port = e.ports?.[0];
-        if (port) hub.attach(portClient(port));
+        if (!port) return;
+        if (stopping) port.close();
+        else hub.attach(portClient(port));
       } else if (control?.type === 'shutdown') {
-        void hub.stop()
-          .catch(error => console.error('core shutdown:', error))
-          .finally(() => { parent.postMessage({ type: 'stopped' }); process.exit(0); });
+        shutdown();
       }
     } catch (error) {
       console.error('core control:', error);
     }
   });
-  parent.postMessage({ type: 'ready' });
 }
 
-run().catch(error => {
+try {
+  run();
+} catch (error) {
   console.error('core failed to start:', error);
   process.exit(1);
-});
+}

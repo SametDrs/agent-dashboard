@@ -6,6 +6,6 @@ declare global {
     onMessage(cb: (msg: ServerMsg) => void): () => void;
     onConnection(cb: (connected: boolean) => void): () => void;
   }
-  interface Window { core: CoreBridge }
+  interface Window { core?: CoreBridge }
 }
 export {};

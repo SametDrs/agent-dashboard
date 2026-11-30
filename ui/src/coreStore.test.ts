@@ -135,3 +135,71 @@ test('an older reply arriving after a reset is dropped; a matching one is delive
   t.receive(older(99, 1));
   expect(seen).toHaveBeenCalledTimes(2);
 });
+
+test('the last unsubscribe keeps state; a re-subscribe still applies deltas', () => {
+  const t = fakeTransport();
+  const store = createCoreStore(t.transport);
+  const stop = store.subscribe(() => {});
+  t.receive(snapshot);
+  stop();
+  expect(t.messageCbs.size).toBe(0);
+  expect(store.getSnapshot()).toMatchObject({ connected: true, agents: [agent] });
+  store.subscribe(() => {});
+  t.receive({ type: 'agent', agent: { ...agent, steps: 3 } });
+  expect(store.getSnapshot().agents[0].steps).toBe(3);
+});
+
+test('connection(true) after false waits for a snapshot and forgets pending older requests', () => {
+  const t = fakeTransport();
+  const store = createCoreStore(t.transport);
+  store.subscribe(() => {});
+  const seen = vi.fn();
+  store.onTerminal(seen);
+  t.receive(snapshot);
+  store.send({ type: 'older', targetId: 'a', beforeSeq: 10, requestId: 1 });
+  t.connection(false);
+  t.connection(true);
+  t.receive({ type: 'agent', agent: { ...agent, steps: 9 } });
+  expect(store.getSnapshot()).toMatchObject({ connected: false });
+  expect(store.getSnapshot().agents[0].steps).toBe(1);
+  t.receive(snapshot);
+  expect(store.getSnapshot().connected).toBe(true);
+  t.receive({ type: 'conv', targetId: 'a', lines: [line(1)], older: true, reset: false, hasMore: true, requestId: 1 });
+  expect(seen).not.toHaveBeenCalled();
+});
+
+test('a repeated connection(false) does not notify again', () => {
+  const t = fakeTransport();
+  const store = createCoreStore(t.transport);
+  const notify = vi.fn();
+  store.subscribe(notify);
+  t.receive(snapshot);
+  t.connection(false);
+  const calls = notify.mock.calls.length;
+  t.connection(false);
+  expect(notify).toHaveBeenCalledTimes(calls);
+});
+
+test('subscribe forgets pending older requests for that target', () => {
+  const t = fakeTransport();
+  const store = createCoreStore(t.transport);
+  store.subscribe(() => {});
+  const seen = vi.fn();
+  store.onTerminal(seen);
+  t.receive(snapshot);
+  store.send({ type: 'older', targetId: 'a', beforeSeq: 10, requestId: 4 });
+  store.send({ type: 'subscribe', targetId: 'a' });
+  t.receive({ type: 'conv', targetId: 'a', lines: [line(1)], older: true, reset: false, hasMore: true, requestId: 4 });
+  expect(seen).not.toHaveBeenCalled();
+});
+
+test('an older reply without a requestId is dropped', () => {
+  const t = fakeTransport();
+  const store = createCoreStore(t.transport);
+  store.subscribe(() => {});
+  const seen = vi.fn();
+  store.onTerminal(seen);
+  t.receive(snapshot);
+  t.receive({ type: 'conv', targetId: 'a', lines: [line(1)], older: true, reset: false, hasMore: true });
+  expect(seen).not.toHaveBeenCalled();
+});

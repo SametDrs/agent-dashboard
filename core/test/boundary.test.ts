@@ -10,10 +10,23 @@ function walk(dir: string): string[] {
   });
 }
 
+// from '…', side-effect import '…', import('…') and require('…') of electron or an app/ ui/ path.
+const forbidden = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"`](?:electron(?:\/[^'"`]*)?|(?:[^'"`]*\/)?(?:app|ui)(?:\/[^'"`]*)?)['"`]/;
+
+test('forbidden pattern catches every import form', () => {
+  for (const code of [
+    "import x from 'electron'", "import 'electron'", "import('electron')", "require('electron')",
+    "import x from '../app/main'", "import '../ui/x'", "await import('../../ui/y')", "require('../app/z')",
+  ]) expect(forbidden.test(code), code).toBe(true);
+  for (const code of ["import x from './util/app-thing'", "import { a } from 'node:path'"]) {
+    expect(forbidden.test(code), code).toBe(false);
+  }
+});
+
 test('core does not import electron, app or ui', () => {
   const src = path.resolve(__dirname, '../src');
   const files = walk(src);
   expect(files.length).toBeGreaterThan(0);
-  const bad = files.filter(file => /from ['"](electron|.*\/(app|ui)\/)/.test(readFileSync(file, 'utf8')));
+  const bad = files.filter(file => forbidden.test(readFileSync(file, 'utf8')));
   expect(bad).toEqual([]);
 });

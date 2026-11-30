@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type {
-  Agent, AgentStatus, DailyTokens, Limits, LimitWindow, ServerMsg, ServerSettings, Session,
+  Agent, AgentStatus, DailyTokens, EventText, LimitKey, Limits, LimitWindow, ServerMsg, ServerSettings, Session,
 } from '../../shared/types';
 import { DEFAULT_SETTINGS, parseSettings } from './settings';
 
@@ -14,7 +14,7 @@ type EventMessage = Extract<ServerMsg, { type: 'event' }>;
 
 const minuteMs = 60_000;
 const sessionIdleMs = 10 * minuteMs;
-const statusText = { done: 'bitti', err: 'hata verdi', stuck: 'takıldı' };
+const encode = (text: EventText) => JSON.stringify(text);
 
 function sessionAt(session: Session, mtime: number, now: number): Session {
   const active = now - mtime < sessionIdleMs;
@@ -23,15 +23,15 @@ function sessionAt(session: Session, mtime: number, now: number): Session {
   return { ...session, active, endedAt };
 }
 
-function limitWindows(limits: Limits): [string, LimitWindow | null][] {
+function limitWindows(limits: Limits): [LimitKey, LimitWindow | null][] {
   return [
-    ['Claude · 5 saatlik', limits.claude.fiveHour],
-    ['Claude · haftalık', limits.claude.weekly],
-    ['Codex · 5 saatlik', limits.codex.fiveHour],
-    ['Codex · haftalık', limits.codex.weekly],
-    ['agy · Gemini 5 saatlik', limits.agy.geminiFiveHour],
-    ['agy · Gemini haftalık', limits.agy.geminiWeekly],
-    ['agy · Argon haftalık', limits.agy.argonWeekly],
+    ['claude.fiveHour', limits.claude.fiveHour],
+    ['claude.weekly', limits.claude.weekly],
+    ['codex.fiveHour', limits.codex.fiveHour],
+    ['codex.weekly', limits.codex.weekly],
+    ['agy.geminiFiveHour', limits.agy.geminiFiveHour],
+    ['agy.geminiWeekly', limits.agy.geminiWeekly],
+    ['agy.argonWeekly', limits.agy.argonWeekly],
   ];
 }
 
@@ -139,7 +139,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
 
     const { status, provider, task, id } = agent;
     if ((previous === 'run' || previous === 'stuck') && status !== previous && status !== 'run') {
-      this.emit('msg', { type: 'event', kind: status, msg: `${provider} · ${task} ${statusText[status]}`, agentId: id });
+      this.emit('msg', { type: 'event', kind: status, msg: encode({ k: 'agent', provider, task, status }), agentId: id });
     }
   }
 
@@ -151,7 +151,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
       } else if (!this.aboveLimit.has(label)) {
         this.aboveLimit.add(label);
         if (notify) {
-          events.push({ type: 'event', kind: 'limit', msg: `${label} kullanım %${window.usedPct}`, agentId: null });
+          events.push({ type: 'event', kind: 'limit', msg: encode({ k: 'limit', window: label, pct: window.usedPct }), agentId: null });
         }
       }
     }

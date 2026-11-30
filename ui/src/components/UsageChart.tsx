@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { DailyTokens } from '@shared/types';
 import { providerName } from './SessionGrid';
 import { useT } from '../i18n';
@@ -27,7 +27,8 @@ function roundedBar(x: number, y: number, base: number) {
 
 export function UsageChart({ daily, now }: { daily: DailyTokens[]; now: number }) {
   const t = useT();
-  const dayLabel = new Intl.DateTimeFormat(t('locale'), { day: 'numeric', month: 'short' });
+  const locale = t('locale');
+  const dayLabel = useMemo(() => new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' }), [locale]);
   const [tableView, setTableView] = useState(false);
   const [hover, setHover] = useState<{ index: number; x: number; y: number } | null>(null);
   const box = useRef<HTMLElement>(null);

@@ -56,7 +56,7 @@ export function Sidebar({ active, selected, connected, onPick, onSettings }: Sid
     <aside className="side">
       <div className="brand">
         <b>{APP_NAME}</b>
-        <span className="live-pill" style={connected ? undefined : { color: 'var(--dim)' }}>
+        <span className="live-pill" role="img" aria-label={connected ? t('sidebar.connected') : t('sidebar.disconnected')} style={connected ? undefined : { color: 'var(--dim)' }}>
           <i style={connected ? undefined : { background: 'var(--dim)', animation: 'none' }} />
         </span>
       </div>

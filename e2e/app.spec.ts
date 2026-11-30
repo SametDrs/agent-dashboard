@@ -11,8 +11,12 @@ interface Launched { app: ElectronApplication; page: Page; home: string; userDat
 const dirs: string[] = [];
 const apps: ElectronApplication[] = [];
 
-function env(home: string, userData: string) {
-  return { ...process.env, AD_E2E: '1', AD_E2E_HOME: home, AGENT_DASHBOARD_USER_DATA: userData } as Record<string, string>;
+function env(home: string, userData: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) if (value !== undefined) out[key] = value;
+  // The suite runs the built app; a dev server URL from the parent shell must not leak in.
+  delete out['ELECTRON_RENDERER_URL'];
+  return { ...out, AD_E2E: '1', AD_E2E_HOME: home, AGENT_DASHBOARD_USER_DATA: userData };
 }
 
 async function launch(home: string): Promise<Launched> {
@@ -21,9 +25,14 @@ async function launch(home: string): Promise<Launched> {
   const app = await electron.launch({ args: [mainEntry], env: env(home, userData) });
   apps.push(app);
   const errors: string[] = [];
+  // Attached before the first window resolves, so synchronous startup errors are caught too.
+  const watch = (page: Page) => {
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(String(e)));
+  };
+  app.on('window', watch);
+  for (const existing of app.windows()) watch(existing);
   const page = await app.firstWindow();
-  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-  page.on('pageerror', e => errors.push(String(e)));
   return { app, page, home, userData, errors };
 }
 
@@ -89,16 +98,33 @@ test('reload keeps the same core pid and shows a snapshot again', async () => {
 });
 
 test('killing core restarts it and the window reconnects', async () => {
-  const { app, page } = await launch(await makeFixtureHome());
+  const { app, page, errors } = await launch(await makeFixtureHome());
   const pid = await waitCorePid(app);
   await expect(page.locator('.card')).toHaveCount(3);
+  await expect(page.locator('.ws')).toHaveText('connected');
+  // Record every status text the page shows; the page must reconnect without a reload.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __wsSeen: string[] }).__wsSeen = seen;
+    document.body.dataset['beforeCrash'] = '1';
+    const record = () => {
+      const text = document.querySelector('.ws')?.textContent ?? '';
+      if (seen.at(-1) !== text) seen.push(text);
+    };
+    record();
+    new MutationObserver(record).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
   process.kill(pid);
   await expect.poll(async () => { const p = await corePid(app); return p !== undefined && p !== pid; }).toBe(true);
   const next = (await corePid(app))!;
   await expect.poll(() => alive(pid)).toBe(false);
   expect(alive(next)).toBe(true);
-  await expect(page.locator('.ws')).toHaveText(/connected/i);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __wsSeen: string[] }).__wsSeen))
+    .toEqual(['connected', 'disconnected', 'connected']);
+  await expect(page.locator('.ws')).toHaveText('connected');
+  await expect(page.locator('body[data-before-crash]')).toHaveCount(1);
   await expect(page.locator('.card')).toHaveCount(3);
+  expect(errors).toEqual([]);
 });
 
 test('closing the app leaves no core process', async () => {

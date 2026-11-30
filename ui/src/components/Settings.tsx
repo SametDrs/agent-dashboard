@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { EventKind, ServerSettings } from '@shared/types';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import { beep, type SoundSettings } from '../sound';
@@ -47,17 +47,18 @@ interface SettingInputProps {
   min?: number;
   max?: number;
   step?: 'any';
+  allowEmpty?: boolean;
   onCommit: (input: HTMLInputElement) => void;
 }
 
-function SettingInput({ id, label, value, disabled, min, max, step, onCommit }: SettingInputProps) {
+function SettingInput({ id, label, value, disabled, min, max, step, allowEmpty, onCommit }: SettingInputProps) {
   const [draft, setDraft] = useState<string | null>(null);
   return (
     <input id={id} aria-label={label} className={min === undefined ? 'num project-root' : 'num'}
       type={min === undefined ? 'text' : 'number'} min={min} max={max} step={step} disabled={disabled}
       value={draft ?? value} onChange={event => setDraft(event.currentTarget.value)}
       onBlur={event => {
-        if (draft !== null && event.currentTarget.value.trim() && event.currentTarget.validity.valid) onCommit(event.currentTarget);
+        if (draft !== null && (event.currentTarget.value.trim() || allowEmpty) && event.currentTarget.validity.valid) onCommit(event.currentTarget);
         setDraft(null);
       }}
       onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
@@ -76,7 +77,7 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
   const [current, setCurrent] = useState(settings);
   const [confirmBridge, setConfirmBridge] = useState(false);
   const serverDisabled = !settings || !connected;
-  const fields = current ?? { ...DEFAULT_SETTINGS, projectsRoot: '' };
+  const fields = current ?? DEFAULT_SETTINGS;
 
   useLayoutEffect(() => {
     latestSettings.current = settings;
@@ -91,6 +92,19 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
   }, [settings, connected]);
 
   useLayoutEffect(() => () => clearTimeout(echoTimer.current), []);
+
+  // Escape closes only the confirmation, never the Settings dialog behind it.
+  useEffect(() => {
+    if (!confirmBridge) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setConfirmBridge(false);
+    }
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [confirmBridge]);
 
   function update(update: Partial<ServerSettings>) {
     if (serverDisabled || !settings) return;
@@ -162,7 +176,7 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
           </button>
           <div className="opt">
             <label htmlFor="projectsroot">{t('settings.projectsRoot')}</label>
-            <SettingInput id="projectsroot" label={t('settings.projectsRoot')} value={fields.projectsRoot} disabled={serverDisabled}
+            <SettingInput id="projectsroot" label={t('settings.projectsRoot')} value={fields.projectsRoot} disabled={serverDisabled} allowEmpty
               onCommit={input => update({ projectsRoot: input.value.trim() })} />
           </div>
           <h5>{t('settings.thresholds')}</h5>

@@ -7,6 +7,7 @@ export interface PortLike {
   on(ev: 'message', cb: (e: { data: unknown }) => void): void;
   on(ev: 'close', cb: () => void): void;
   start(): void;
+  close(): void;
 }
 
 /** Adapts a MessagePort to a CoreClient. The port starts when the first message listener is set. */
@@ -21,5 +22,6 @@ export function portClient(port: PortLike): CoreClient {
       if (!started) { started = true; port.start(); }
     },
     onClose(cb) { port.on('close', () => cb()); },
+    close() { port.close(); },
   };
 }

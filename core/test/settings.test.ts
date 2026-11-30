@@ -56,3 +56,18 @@ test('saves and replaces settings', () => {
   saveSettings(db, second);
   expect(loadSettings(db)).toEqual(second);
 });
+
+test('trims projectsRoot and treats whitespace-only as no filter', () => {
+  expect(parseSettings({ ...DEFAULT_SETTINGS, projectsRoot: '  /x/y  ' }, 'reject').projectsRoot).toBe('/x/y');
+  expect(parseSettings({ ...DEFAULT_SETTINGS, projectsRoot: '   ' }, 'reject').projectsRoot).toBe('');
+});
+
+test('rejects array settings', () => {
+  expect(() => parseSettings([], 'reject')).toThrow('Invalid setting');
+  expect(parseSettings(Object.assign([], DEFAULT_SETTINGS), 'default')).toEqual(DEFAULT_SETTINGS);
+});
+
+test.each([['stuckMinutes', 2 ** 53], ['stuckMinutes', 1e9], ['agyIntervalMin', 1e9], ['agyIntervalMin', Infinity]])(
+  'rejects out-of-range %s=%s', (key, value) => {
+    expect(() => parseSettings({ ...DEFAULT_SETTINGS, [key]: value }, 'reject')).toThrow(`Invalid setting: ${key}`);
+  });

@@ -1,38 +1,108 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ClientMsg, ServerMsg } from '../../shared/types';
 
+const maxQueued = 100;
+const maxPending = 10_000;
+
 let port: MessagePort | undefined;
 const messageListeners = new Set<(msg: ServerMsg) => void>();
 const connectionListeners = new Set<(connected: boolean) => void>();
+/** Client messages sent before a port exists. */
 const queue: ClientMsg[] = [];
+/** Server messages that arrived while nobody listened (e.g. the snapshot before React subscribed). */
+const pending: ServerMsg[] = [];
+let flushScheduled = false;
 
-function setConnected(connected: boolean) {
-  for (const cb of [...connectionListeners]) cb(connected);
+function call<T>(cb: (value: T) => void, value: T) {
+  try { cb(value); } catch (error) { console.error('core listener failed:', error); }
 }
 
-// The page gets a fresh port after every load; the sandboxed preload receives it from main.
+function setConnected(connected: boolean) {
+  for (const cb of [...connectionListeners]) call(cb, connected);
+}
+
+function flush() {
+  flushScheduled = false;
+  while (pending.length && messageListeners.size) {
+    const msg = pending.shift()!;
+    for (const cb of [...messageListeners]) call(cb, msg);
+  }
+}
+
+function deliver(msg: ServerMsg) {
+  // Keep order: while older messages wait, new ones queue behind them.
+  if (!messageListeners.size || pending.length) {
+    if (pending.length < maxPending) pending.push(msg);
+    else console.error('core: dropping a message, nobody is listening');
+    if (messageListeners.size) scheduleFlush();
+    return;
+  }
+  for (const cb of [...messageListeners]) call(cb, msg);
+}
+
+function scheduleFlush() {
+  if (flushScheduled) return;
+  flushScheduled = true;
+  queueMicrotask(flush);
+}
+
+function closePort() {
+  if (!port) return;
+  const old = port;
+  port = undefined;
+  old.onmessage = null;
+  try { old.close(); } catch { /* already closed */ }
+}
+
+function isClientMsg(msg: unknown): msg is ClientMsg {
+  return !!msg && typeof msg === 'object' && typeof (msg as { type?: unknown }).type === 'string';
+}
+
+function requireFunction(cb: unknown): asserts cb is (...args: never[]) => void {
+  if (typeof cb !== 'function') throw new TypeError('callback must be a function');
+}
+
+// The page gets a fresh port after every load or core restart; the sandboxed preload receives it from main.
 ipcRenderer.on('core-port', e => {
-  port?.close();
   const next = e.ports[0];
+  if (!next) return;
+  closePort();
+  pending.length = 0; // anything buffered came from the previous core
   port = next;
-  next.onmessage = ev => { for (const cb of [...messageListeners]) cb(ev.data as ServerMsg); };
-  next.start();
-  for (const msg of queue.splice(0)) next.postMessage(msg);
+  next.onmessage = ev => deliver(ev.data as ServerMsg);
+  for (const msg of queue.splice(0)) {
+    try { next.postMessage(msg); } catch (error) { console.error('core: queued message dropped:', error); }
+  }
   setConnected(true);
 });
 
+// The core crashed; a restarted core comes with a new 'core-port'.
+ipcRenderer.on('core-disconnected', () => {
+  closePort();
+  pending.length = 0;
+  setConnected(false);
+});
+
+// Close our end promptly instead of waiting for GC, so core releases this client.
+window.addEventListener('pagehide', () => closePort());
+
 contextBridge.exposeInMainWorld('core', {
   send(msg: ClientMsg) {
+    if (!isClientMsg(msg)) throw new TypeError('invalid core message');
     if (port) port.postMessage(msg);
-    else if (queue.length < 100) queue.push(msg);
+    else if (queue.length < maxQueued) queue.push(msg);
   },
   onMessage(cb: (msg: ServerMsg) => void) {
+    requireFunction(cb);
     messageListeners.add(cb);
+    if (pending.length) scheduleFlush();
     return () => { messageListeners.delete(cb); };
   },
   onConnection(cb: (connected: boolean) => void) {
+    requireFunction(cb);
     connectionListeners.add(cb);
-    if (port) cb(true);
+    // Always report the current state, so a late subscriber also learns about a disconnect.
+    call(cb, port !== undefined);
     return () => { connectionListeners.delete(cb); };
   },
 });

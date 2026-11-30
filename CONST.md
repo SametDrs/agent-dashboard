@@ -52,4 +52,7 @@ New dependencies are pinned exactly (no `^`).
 - agy resume (verified 2026-11-30, agy 1.5.20): `agy acp` reports `loadSession: true` and `session/load` restores history, so spec 9a.3 step 1 is the primary resume path. Fallback: `agy --conversation <id> --input-format stream-json --output-format stream-json` (no `-p`; input `{"event":"user","message":{"role":"user","content":[{"type":"text","text":"..."}]}}`). ACP sessionId = agy conversation id. See `docs/superpowers/research/2026-11-30-agy-resume-probe.md`.
 - agy usage percentages are REMAINING, not used. A 1970 reset means null. A missing Argon line means null.
 - Statusline bridge: install only after explicit user confirmation; uninstall only if this instance owns it; restore byte-identically.
+- Core start handshake: main forks core, assigns it to the Job Object, then sends `{type:'start'}`; core runs `hub.start()` only after that. Main tells the renderer `core-disconnected` when core exits and gives a new port after a restart.
+- App data dir: `<userData>/data`, userData = `%APPDATA%/<APP_NAME>` (or `AGENT_DASHBOARD_USER_DATA`, honoured only unpackaged). `defaultDataDir()` in `core/src/paths.ts` is the single resolver.
+- Core never sends display text: event `msg` is JSON `EventText` (`shared/types.ts`), translated by the renderer.
 - The app never makes network requests to providers itself; the CLIs do.
