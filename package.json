@@ -3,10 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "out/main/index.js",
   "scripts": {
     "test": "vitest run",
-    "build": "vite build",
-    "unbridge": "tsx core/scripts/unbridge.ts"
+    "build": "electron-vite build",
+    "unbridge": "tsx core/scripts/unbridge.ts",
+    "dev": "electron-vite dev",
+    "start": "electron-vite preview"
   },
   "dependencies": {
     "chokidar": "^4.0.3",
@@ -21,10 +24,12 @@
     "@types/react": "^18.3.32",
     "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^4.7.0",
+    "electron": "45.5.0",
+    "electron-vite": "6.0.0",
     "jsdom": "^31.0.1",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
-    "vite": "^5.4.21",
-    "vitest": "^2.1.9"
+    "vite": "7.3.8",
+    "vitest": "3.2.7"
   }
 }

@@ -2,7 +2,7 @@
 
 ## Now
 
-- Phase 1 Tasks 1-4 done. Next: Task 5 in `docs/superpowers/plans/2026-11-30-v2-phase1-skeleton.md`.
+- Phase 1 Tasks 1-5 done. Next: Task 6 in `docs/superpowers/plans/2026-11-30-v2-phase1-skeleton.md`.
 - Task order: 1, 2, 3, 4, 5, 6, 8, 7, 9, 10.
 - Blockers: none.
 
@@ -12,7 +12,7 @@
 - [x] 2 `CoreHub` + SQLite `app.db` settings (replaces HTTP/WS server)
 - [x] 3 Windows Job Object (kill on close)
 - [x] 4 Core utilityProcess entry + MessagePort client
-- [ ] 5 Electron main, sandboxed preload, core lifecycle
+- [x] 5 Electron main, sandboxed preload, core lifecycle
 - [ ] 6 Renderer transport over `window.core`
 - [ ] 8 i18n (English default, Turkish)
 - [ ] 7 Opt-in statusline bridge in Settings

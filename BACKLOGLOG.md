@@ -2,6 +2,16 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 1 Task 5: Electron main, sandboxed preload and core lifecycle
+
+- Commit: see git log: feat(app): Electron main, sandboxed preload and core lifecycle. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.
+- Tests: 212 passed, 2 skipped (26 files); `tsc --noEmit` clean; `npm run build` produces out/main/index.js, out/main/core.js, out/preload/index.cjs, out/renderer/index.html.
+- Core startup verified: built app launched with a temp userData (AGENT_DASHBOARD_USER_DATA), main logged `core ready`, no ERR_UNKNOWN_BUILTIN_MODULE, `data/app.db` (+wal/shm) created, so node:sqlite works in the Electron 45 utilityProcess. Window/port wiring not exercised (UI still on WebSocket until Task 6).
+- Pins: electron 45.5.0, electron-vite 6.0.0, vite 7.3.8 (electron-vite 6 needs vite >=6; was ^5.4.21), vitest 3.2.7 (was 2.1.x, which needed vite ^5); plain `npm install` works, `npm ls vite` shows one version. CONST.md stack table updated (Vite, vitest) and a contract line added for the electron postinstall. Electron's postinstall is blocked by npm install-scripts policy: run `node node_modules/electron/install.js` once after install.
+- vite.config.ts removed (replaced by electron.vite.config.ts); react plugin kept in vitest.config.ts (tsc clean with the single vite 7).
+- ui/index.html: CSP added, Google Fonts link removed (remote content, blocked by CSP), lang=en. Fonts fall back to system fonts until bundled.
+- Added env var AGENT_DASHBOARD_USER_DATA to override userData for smoke runs.
+
 ## 2026-11-30 — Phase 1 Task 4: core utilityProcess entry and MessagePort client
 
 - Commit: see git log: feat(core): utilityProcess entry and MessagePort client. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.

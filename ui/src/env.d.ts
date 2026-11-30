@@ -1,0 +1,11 @@
+import type { ClientMsg, ServerMsg } from '../../shared/types';
+
+declare global {
+  interface CoreBridge {
+    send(msg: ClientMsg): void;
+    onMessage(cb: (msg: ServerMsg) => void): () => void;
+    onConnection(cb: (connected: boolean) => void): () => void;
+  }
+  interface Window { core: CoreBridge }
+}
+export {};

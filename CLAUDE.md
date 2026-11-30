@@ -12,7 +12,7 @@ Desktop app (Electron + TypeScript) to run Claude Code, Codex and Antigravity (`
 
 ## Project map
 
-Layout after phase 1 Task 1 (`app/` is created in Task 5).
+Layout after phase 1 Task 5.
 
 - `core/src/` — headless core
   - `hub.ts` — `CoreHub` + `CoreClient`: transport-agnostic message hub (no sockets)
@@ -27,8 +27,10 @@ Layout after phase 1 Task 1 (`app/` is created in Task 5).
 - `core/test/` — vitest suites and synthetic fixtures; `boundary.test.ts` guards that core never imports electron, `app/` or `ui/`
 - `core/scripts/unbridge.ts` — restores the statusline from backup
 - `ui/src/` — React 18 renderer: `App.tsx`, `ws.ts` (state store), `components/`, `sound.ts`, `mascots`, `styles.css`
-- `app/` — Electron main + preload (not created yet)
-- `shared/` — `types.ts` (protocol types: `ServerMsg`, `ClientMsg`, settings), `appInfo.ts` (`APP_NAME`)
+- `app/main/` — Electron main: `index.ts` (single instance, quit flow), `coreProcess.ts` (utilityProcess + Job Object, one restart), `window.ts` (sandboxed window, new MessageChannel per load)
+- `app/preload/index.ts` — builds to CJS `out/preload/index.cjs`; exposes `window.core`
+- `electron.vite.config.ts` — builds main, `core.js`, preload and renderer into `out/`
+- `shared/` — `coreControl.ts` (main↔core control messages), `types.ts` (protocol types: `ServerMsg`, `ClientMsg`, settings), `appInfo.ts` (`APP_NAME`)
 - `referans/mockup.html` — visual reference: colors, fonts, mascot style
 - `docs/superpowers/` — specs, plans, research (may be Turkish); product docs and the README are English
 
@@ -36,7 +38,8 @@ Layout after phase 1 Task 1 (`app/` is created in Task 5).
 
 - Test: `npx vitest run` (one file: `npx vitest run <path>`)
 - Typecheck: `npx tsc -p tsconfig.json --noEmit`
-- Build: `npm run build`
+- Build: `npm run build` (electron-vite → `out/`); run built app: `npm start`; dev: `npm run dev`
+- Smoke profile: set `AGENT_DASHBOARD_USER_DATA=<dir>` to avoid touching the real userData
 
 ## Rules
 

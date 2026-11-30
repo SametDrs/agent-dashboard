@@ -23,8 +23,8 @@ New dependencies are pinned exactly (no `^`).
 | Node (dev machine) | 24.21.0 |
 | TypeScript | 5.9.x |
 | React / React DOM | 18.3.x |
-| Vite | 5.4.x |
-| vitest | 2.1.x |
+| Vite | 7.3.8 (exact; electron-vite 6 needs >=6) |
+| vitest | 3.2.7 (exact; single vite 7 copy) |
 | Electron | 45.5.0 (phase 1) |
 | electron-vite | 6.0.0 (phase 1) |
 | koffi (Job Object) | 3.3.8 (phase 1) |
@@ -46,6 +46,7 @@ New dependencies are pinned exactly (no `^`).
 ## Contracts and gotchas
 
 - `node:sqlite` is imported only via `util/sqlite.ts` (`createRequire`), because vitest/Vite strip the `node:` prefix.
+- Electron postinstall is blocked by npm's install-scripts policy: after `npm install`, run `node node_modules/electron/install.js` once (downloads the binary).
 - Run `agy -p "/usage"` through PowerShell or `execFile`, never Git Bash (path mangling).
 - agy usage percentages are REMAINING, not used. A 1970 reset means null. A missing Argon line means null.
 - Statusline bridge: install only after explicit user confirmation; uninstall only if this instance owns it; restore byte-identically.
