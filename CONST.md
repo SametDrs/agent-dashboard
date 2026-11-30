@@ -31,6 +31,7 @@ New dependencies are pinned exactly (no `^`).
 | @playwright/test | 1.65.1 (phase 1) |
 | @agentclientprotocol/sdk | 2.12.0 (exact, devDependency until phase 3; stable v1 import, PROTOCOL_VERSION 1) |
 | chokidar | 4.0.x |
+| zod | 4.6.7 (exact; phase 2 protocol and client-message validation) |
 
 ## Architecture
 

@@ -4,7 +4,7 @@
 
 - Phase 1 done: Tasks 1-10, phase-end review and its fixes are committed; `v2` is fast-forwarded to `main`.
 - Phase 2 plan written: `docs/superpowers/plans/2026-11-30-v2-phase2-claude-control.md`.
-- Phase 2 Task 1 done (probe, 10 redacted fixtures, research doc). Next: phase 2 Task 2 (protocol schemas + NDJSON reader); follow the fixtures, not the plan, where they differ (see research doc, Deviations).
+- Phase 2 Tasks 1-2 done (probe + fixtures; zod protocol schemas + NDJSON reader). Next: phase 2 Task 3 (ProviderAdapter + Claude adapter); follow the fixtures and the research doc deviations (needs `--permission-prompt-tool stdio`).
 - Blockers: none.
 
 ## Phase 1 tasks
@@ -23,7 +23,7 @@
 ## Phase 2 tasks (Claude control)
 
 - [x] 1 Probe Claude stream-json protocol, redacted fixtures, research doc
-- [ ] 2 Protocol schemas (zod) + NDJSON line reader
+- [x] 2 Protocol schemas (zod) + NDJSON line reader
 - [ ] 3 `ProviderAdapter` + Claude adapter + binary resolver + fake CLI
 - [ ] 4 Controlled-session store in `app.db` (migration 1)
 - [ ] 5 `SessionManager` + hub protocol + `claudePath` setting

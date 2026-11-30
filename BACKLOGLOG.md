@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 2 Task 2: Claude protocol schemas and NDJSON reader
+
+- Commit: see git log. Writer: coder. Reviewer: manager DONE WHEN. Tests: 273 passed, 2 skipped (31 files); `tsc --noEmit` clean.
+- Added `core/src/providers/ndjson.ts`, `core/src/providers/claude/protocol.ts`, `core/test/ndjson.test.ts`, `core/test/claudeProtocol.test.ts`; `zod` 4.6.7 exact.
+- Known types: system init/status/hook_started/hook_response, assistant, user, stream_event, result, control_request, control_response, rate_limit_event. Deliberately unknown: system/thinking_tokens, system/permission_denied, other subtypes. Encoders are tested against every recorded `in` line of the fixtures.
+
 ## 2026-11-30 — Phase 2 Task 1: Claude stream-json probe and redacted fixtures
 
 - Commit: see git log (docs: claude stream-json probe and redacted fixtures). Writer: coder. Reviewer: manager DONE WHEN.

@@ -21,6 +21,7 @@ Layout after phase 1 Task 5.
   - `db.ts` — `openAppDb`: SQLite `app.db` (settings table, `user_version` migrations)
   - `process/` — `job.ts` (`ProcessJob`, `createProcessJob`), `jobWin32.ts` (koffi kill-on-close Job Object, lazy-loaded)
   - `watcher.ts`, `store.ts`, `linking.ts`, `daily.ts`, `settings.ts` (persists via `AppDb`), `paths.ts`, `agyUsage.ts`
+  - `providers/` — `ndjson.ts` (UTF-8-safe line reader), `claude/protocol.ts` (zod schemas, `parseClaudeOut`, stdin encoders)
   - `readers/` — `claude`, `codex`, `agy`, `model`, `statusline`
   - `bridge/statusline.ts` — opt-in Claude statusline bridge (install, uninstall, byte-identical restore)
   - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`
