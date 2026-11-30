@@ -136,3 +136,49 @@ test('app renders Turkish when settings.language is tr', () => {
   expect(screen.queryByText('All sessions')).toBeNull();
   expect(document.documentElement.lang).toBe('tr');
 });
+
+function controlledWith(id: string, title: string, pending: { id: string; createdAt: number }[]) {
+  return {
+    id, provider: 'claude', nativeId: `n-${id}`, cwd: '/w', title, model: null, resolvedModel: null, effort: null,
+    permissionMode: 'ask', status: 'waiting', live: true, models: [], efforts: [], costUsd: null, createdAt: 1, endedAt: null,
+    pending: pending.map(p => ({ ...p, sessionId: id, tool: 'Bash', kind: 'tool', summary: `run ${p.id}`, detail: '', canAllowSession: false })),
+  } as const;
+}
+
+test('pending badge counts approvals across sessions, shows over Settings and opens the oldest', () => {
+  vi.mocked(useCore).mockReturnValue({
+    ...initialDashState, settings, connected: true, controlled: [
+      controlledWith('c1', 'Newer', [{ id: 'p2', createdAt: 50 }, { id: 'p3', createdAt: 60 }]),
+      controlledWith('c2', 'Older', [{ id: 'p1', createdAt: 10 }]),
+    ] as never,
+  });
+  render(<App />);
+  fireEvent.keyDown(document, { key: ',' });
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  const badge = screen.getByRole('button', { name: '3 pending approvals' });
+  fireEvent.click(badge);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('region', { name: 'Older' })).toBeTruthy();
+  expect(screen.getByText('run p1')).toBeTruthy();
+});
+
+test('no badge without pending approvals', () => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, settings, connected: true, controlled: [controlledWith('c1', 'T', [])] as never });
+  render(<App />);
+  expect(screen.queryByRole('button', { name: /pending approval/ })).toBeNull();
+  expect(document.title).not.toMatch(/^\(/);
+});
+
+test('document.title shows the count', () => {
+  document.title = 'Agent Dashboard';
+  const base = document.title;
+  vi.mocked(useCore).mockReturnValue({
+    ...initialDashState, settings, connected: true,
+    controlled: [controlledWith('c1', 'T', [{ id: 'p1', createdAt: 1 }, { id: 'p2', createdAt: 2 }])] as never,
+  });
+  const { unmount } = render(<App />);
+  expect(document.title).toBe(`(2) ${base}`);
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, settings, connected: true, controlled: [controlledWith('c1', 'T', [])] as never });
+  unmount();
+  expect(document.title).toBe(base);
+});

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { send, useCore } from '../coreStore';
 import { useT } from '../i18n';
+import { ApprovalCard } from './ApprovalCard';
 import { ChatItems } from './ChatItems';
 import { Composer, currentModel } from './Composer';
 import { projectName } from './SessionGrid';
@@ -68,8 +69,10 @@ export function ChatView({ sessionId, onSettings }: { sessionId: string; onSetti
         <ChatItems items={items} />
         {delta && <div className="msg assistant delta">{delta}</div>}
       </div>
-      {/* Task 7: pending approval cards (session.pending) render here, above the composer. */}
-      <div className="chat-approvals" data-slot="approvals" />
+      {/* Pinned above the composer, outside the scroll area, so a pending approval cannot scroll away. */}
+      <div className="chat-approvals" data-slot="approvals" aria-label={t('chat.approvals')}>
+        {session.pending.map(approval => <ApprovalCard key={approval.id} approval={approval} />)}
+      </div>
       <Composer session={session} onSettings={onSettings} />
     </section>
   );

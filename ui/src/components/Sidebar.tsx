@@ -59,6 +59,13 @@ function ControlledItem({ session, selected, onPick }: { session: ControlledSess
   );
 }
 
+/** Fixed above the modal backdrop (see .pendbadge), so it stays visible in Settings and every other view. */
+export function PendingBadge({ count, onOpen }: { count: number; onOpen: () => void }) {
+  const t = useT();
+  if (count <= 0) return null;
+  return <button type="button" className="pendbadge" aria-label={t('sidebar.pending', { n: count })} onClick={onOpen}>⚠ {count}</button>;
+}
+
 export function Sidebar({ active, selected, connected, onPick, onSettings, controlled = [], selectedChat = null, onPickChat, onNew }: SidebarProps) {
   const t = useT();
   const [collapsed, setCollapsed] = useState(() => new Set<string>());

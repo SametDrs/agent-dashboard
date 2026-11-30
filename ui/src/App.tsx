@@ -11,11 +11,11 @@ import type { SessionEntry } from './components/SessionGrid';
 import { ChatView } from './components/ChatView';
 import { NewSession } from './components/NewSession';
 import { Settings } from './components/Settings';
-import { Sidebar } from './components/Sidebar';
+import { PendingBadge, Sidebar } from './components/Sidebar';
 import { Terminal, type TerminalTab, type TerminalTarget } from './components/Terminal';
 import { UsageModal } from './components/UsageModal';
 import { Mascot } from './mascots';
-import { loadSoundSettings, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
+import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
 import { onEvent, useCore } from './coreStore';
 import { LanguageContext, useT } from './i18n';
 import type { T } from './i18n';
@@ -187,8 +187,33 @@ function AppBody() {
     [controlled],
   );
   const pickReader = (id: string | null) => { setChatId(null); setSelectedId(id); };
+  // Pending approvals of all controlled sessions, oldest first.
+  const pendingAll = useMemo(
+    () => controlled.flatMap(item => item.pending.map(approval => ({ ...approval, sessionId: item.id }))).sort((a, b) => a.createdAt - b.createdAt),
+    [controlled],
+  );
+  const pendingCount = pendingAll.length;
   const closeDialog = () => setDialog(null);
   const openSettings = () => setDialog({ type: 'settings' });
+
+  // Title prefix "(N) " while approvals wait; the base title is whatever the page had on mount.
+  useEffect(() => {
+    const base = document.title;
+    document.title = pendingCount > 0 ? `(${pendingCount}) ${base}` : base;
+    return () => { document.title = base; };
+  }, [pendingCount]);
+
+  // Approval sound: once per batch of ids this renderer has not seen. The ids already pending in the first
+  // snapshot after page load are only remembered (a reload must not replay the sound).
+  const seenApprovals = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!connected) return;
+    const ids = pendingAll.map(approval => approval.id);
+    if (!seenApprovals.current) { seenApprovals.current = new Set(ids); return; }
+    const fresh = ids.filter(id => !seenApprovals.current!.has(id));
+    fresh.forEach(id => seenApprovals.current!.add(id));
+    if (fresh.length) playApprovalSound(soundRef.current);
+  }, [pendingAll, connected]);
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -265,6 +290,7 @@ function AppBody() {
       {dialog?.type === 'new' && <NewSession connected={connected} onClose={closeDialog} onSettings={openSettings}
         onCreated={id => { setChatId(id); closeDialog(); }} />}
       {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
+      <PendingBadge count={pendingCount} onOpen={() => { setChatId(pendingAll[0].sessionId); closeDialog(); }} />
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
   );

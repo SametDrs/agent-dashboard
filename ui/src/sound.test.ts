@@ -42,3 +42,13 @@ test('schedules the first beep after the audio context resumes', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+test('approval sound honors mute and volume and is not tied to event toggles', async () => {
+  const { playApprovalSound } = await import('./sound');
+  const play = vi.fn();
+  playApprovalSound({ ...DEFAULT_SOUND, snd: false }, play);
+  expect(play).not.toHaveBeenCalled();
+  playApprovalSound({ ...DEFAULT_SOUND, vol: 30, ev: { done: false, err: false, stuck: false, limit: false } }, play);
+  expect(play).toHaveBeenCalledOnce();
+  expect(play.mock.calls[0][1]).toBe(30);
+});

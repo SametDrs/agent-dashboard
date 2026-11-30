@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 2 Task 7: Approval cards and the pending badge
+
+- Commit: not committed yet (manager commits). Writer: coder. Reviewer: manager DONE WHEN.
+- Added `ui/src/components/ApprovalCard.tsx` (+ test). `ChatView` renders one card per `session.pending` in the `chat-approvals` slot, a sibling of the scroll area. `PendingBadge` (in `Sidebar.tsx`) is rendered by `App` as a `position: fixed` button with z-index above the modal backdrop, because the sidebar sits under the backdrop and would be hidden in Settings. It shows the total over all controlled sessions; click opens the oldest pending session's chat and closes any dialog. `document.title` gets `(N) ` in front of the title the page had on mount. `playApprovalSound` + `APPROVAL_TONE` in `sound.ts` (`beep` now goes through `playTone`); it honors the master switch and volume, not the per-event toggles.
+- Sound rule: ids pending in the first snapshot after page load are only remembered (a reload does not replay the sound); later unseen ids play the tone once per batch.
+- Cards: tool = summary, collapsible detail (unified diff colored with the DiffView classes, plain text), Allow / Allow for this session (only if `canAllowSession`) / Deny with optional reason. Plan = plan text, Approve plan / Keep planning. Question = radios (checkboxes if `multiSelect`) + "Other" text per question; answers keyed by the question text, multi-select joined with ", " (the adapter echoes `answers` into `updatedInput`). Unreadable question JSON leaves only Deny. Buttons stay disabled after a click until the card is removed; a failed reply or timeout re-enables them and shows the error.
+- Tests: full `npx vitest run` 400 passed, 2 skipped, twice in a row; `tsc --noEmit` clean; `npm run build` ok; `npm run e2e` 7 passed.
+
 ## 2026-11-30 — Phase 2 Task 6: Renderer — new session, chat view, composer
 
 - Commit: not committed yet (writer: coder, manager commits). Reviewer: manager DONE WHEN.

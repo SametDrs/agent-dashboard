@@ -3,7 +3,7 @@ import type { FileDiff } from '@shared/types';
 import { activateOnKey } from './SessionGrid';
 import { useT } from '../i18n';
 
-function diffLineClass(line: string) {
+export function diffLineClass(line: string) {
   if (/^(?:@@|diff --git |index |--- |\+\+\+ )/.test(line)) return 'h';
   if (line.startsWith('+')) return 'a';
   if (line.startsWith('-')) return 'd';

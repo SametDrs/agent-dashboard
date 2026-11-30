@@ -7,6 +7,9 @@ export const TONES = {
   limit: [[740, 0], [740, .12], [740, .24]],
 } as const;
 
+/** Not an EventKind: approvals have no toggle of their own, only the master switch and volume. */
+export const APPROVAL_TONE = [[587, 0], [784, .1], [587, .2]] as const;
+
 export interface SoundSettings {
   snd: boolean;
   vol: number;
@@ -53,13 +56,17 @@ export function unlockAudio() {
   } catch { /* Leave the dashboard usable when audio is unavailable. */ }
 }
 
-export async function beep(kind: EventKind, volume: number) {
+export function beep(kind: EventKind, volume: number) {
+  return playTone(TONES[kind], volume);
+}
+
+export async function playTone(tone: readonly (readonly [number, number])[], volume: number) {
   const context = audio;
   if (!context || volume === 0) return;
   try {
     if (context.state === 'suspended') await context.resume();
     const start = context.currentTime;
-    for (const [frequency, offset] of TONES[kind]) {
+    for (const [frequency, offset] of tone) {
       const oscillator = context.createOscillator();
       const gain = context.createGain();
       const time = start + offset;
@@ -73,6 +80,10 @@ export async function beep(kind: EventKind, volume: number) {
       oscillator.stop(time + .15);
     }
   } catch { /* Playback can fail if the browser suspends or closes audio. */ }
+}
+
+export function playApprovalSound(settings: SoundSettings, play: typeof playTone = playTone) {
+  if (settings.snd) play(APPROVAL_TONE, settings.vol);
 }
 
 export function playEventSound(kind: EventKind, settings: SoundSettings, running: boolean, play = beep) {

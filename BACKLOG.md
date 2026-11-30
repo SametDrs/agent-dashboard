@@ -5,7 +5,7 @@
 - Phase 1 done: Tasks 1-10, phase-end review and its fixes are committed; `v2` is fast-forwarded to `main`.
 - Phase 2 plan written: `docs/superpowers/plans/2026-11-30-v2-phase2-claude-control.md`.
 - Phase 2 Tasks 1-4 done (probe + fixtures; zod protocol schemas + NDJSON reader; `ProviderAdapter` + Claude adapter + binary resolver + fake CLI). Task 3 passed a Neon high diff review (all findings fixed). Task 4: controlled-session store in `app.db`. Task 5: `SessionManager` + hub protocol + `claudePath` setting (written by coder-critical; Neon high diff review, all findings fixed). Next: phase 2 Task 6 (renderer: new session dialog, chat view, composer).
-- Phase 2 Task 6 done (renderer: new session dialog, chat view, composer, folder picker, `claudePath` setting). Next: Task 7 (approval cards in the `chat-approvals` slot of `ChatView`, pending badge, approval sound).
+- Phase 2 Task 6 done (renderer: new session dialog, chat view, composer, folder picker, `claudePath` setting). Task 7 done (approval cards, pending badge, title prefix, approval sound). Next: Task 8 (e2e control flow with a fake Claude, resume after restart).
 - Blockers: none.
 
 ## Phase 1 tasks
@@ -29,7 +29,7 @@
 - [x] 4 Controlled-session store in `app.db` (migration 1)
 - [x] 5 `SessionManager` + hub protocol + `claudePath` setting
 - [x] 6 Renderer: new session dialog, chat view, composer, folder picker
-- [ ] 7 Approval cards + pending badge + approval sound
+- [x] 7 Approval cards + pending badge + approval sound
 - [ ] 8 E2E with fake claude (stream, approve, reload, stop, resume, no orphan)
 
 ## Deferred from phase 2
