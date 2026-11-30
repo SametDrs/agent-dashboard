@@ -7,6 +7,7 @@ export default defineConfig({
   resolve: { alias: { '@shared': fileURLToPath(new URL('./shared', import.meta.url)) } },
   test: {
     environment: 'node',
+    exclude: ['**/node_modules/**', 'out/**', 'e2e/**'],
     environmentMatchGlobs: [['ui/**/*.test.tsx', 'jsdom']],
   },
 });

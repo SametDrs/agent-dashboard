@@ -30,7 +30,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => app.quit());
   void app.whenReady().then(async () => {
     try {
-      core = await startCore(path.join(app.getPath('userData'), 'data'));
+      // A restarted core has no ports from before; reloading hands the window a fresh one.
+      core = await startCore(path.join(app.getPath('userData'), 'data'), () => win?.webContents.reload());
     } catch (error) {
       console.error('core failed to start:', error);
       app.exit(1);

@@ -48,6 +48,15 @@ test('dashboard shortcuts ignore modifiers and open modal dialogs', () => {
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+test('an empty projects folder means no filter', () => {
+  const sample = session('Sample', 'D:/anywhere/else');
+  vi.mocked(useCore).mockReturnValue({
+    ...initialDashState, sessions: [sample], agents: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: '' },
+  });
+  const { container } = render(<App />);
+  expect(within(container.querySelector('#grid')!).getByText('Sample')).toBeTruthy();
+});
+
 test.each([
   ['C:/work/projects/tool', true],
   ['C:/work/projects', true],

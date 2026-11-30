@@ -2,6 +2,15 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 1 Task 9: Electron e2e smoke suite
+
+- Commit: see git log: test: electron e2e smoke suite. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.
+- Tests: `npm run e2e` 7 passed; vitest 227 passed, 2 skipped (27 files); `tsc --noEmit` clean (now includes `e2e/`).
+- New: `e2e/app.spec.ts`, `e2e/fixtureHome.ts`, `playwright.config.ts`, @playwright/test 1.65.1 (exact), script `e2e`. vitest excludes `e2e/**`. Fixture home and userData are temp dirs (`AGENT_DASHBOARD_USER_DATA`, `--home`).
+- AD_E2E hooks (only when `AD_E2E === '1'`): `--home=${AD_E2E_HOME}` for core, `globalThis.__corePid`, `globalThis.__coreSnapshot()` (throwaway port client returning the first snapshot).
+- Product bugs fixed: (1) `ui/src/App.tsx` `sessionEntries` returned no sessions when `projectsRoot` was '' although '' means "no filter" (fresh machine showed an empty grid); unit test added. (2) After a core crash the restarted core had no port to the window, so it stayed disconnected; `startCore(dataDir, onRestarted)` now reloads the window after a restart.
+- Deviation: "three fixture sessions" are three cards (Claude, agy, Codex unmatched agent) plus the snapshot check (`claude:main`, `agy:cascade`, one Codex agent).
+
 ## 2026-11-30 — Phase 1 Task 7: opt-in statusline bridge in Settings
 
 - Commit: see git log: feat(ui): opt-in Claude statusline bridge with confirmation. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.

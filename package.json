@@ -9,7 +9,8 @@
     "build": "electron-vite build",
     "unbridge": "tsx core/scripts/unbridge.ts",
     "dev": "electron-vite dev",
-    "start": "electron-vite preview"
+    "start": "electron-vite preview",
+    "e2e": "electron-vite build && playwright test"
   },
   "dependencies": {
     "chokidar": "^4.0.3",
@@ -18,6 +19,7 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.11",

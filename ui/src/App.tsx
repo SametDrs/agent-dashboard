@@ -39,9 +39,10 @@ function normalizeDirectory(directory: string | null) {
 
 function sessionEntries(sessions: Session[], agents: Agent[], projectsRoot: string | null, unmatchedLabel: string) {
   const root = normalizeDirectory(projectsRoot);
-  if (!root) return [];
   const prefix = root.endsWith('/') ? root : root + '/';
+  // An empty projectsRoot means "no filter" (shared/types.ts).
   const isInsideProjects = (directory: string | null) => {
+    if (!root) return true;
     const path = normalizeDirectory(directory);
     return path === root || path.startsWith(prefix);
   };

@@ -26,6 +26,8 @@ Layout after phase 1 Task 5.
   - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`
 - `core/test/` — vitest suites and synthetic fixtures; `boundary.test.ts` guards that core never imports electron, `app/` or `ui/`
 - `core/scripts/unbridge.ts` — restores the statusline from backup
+- `e2e/` — Playwright + Electron smoke tests (`app.spec.ts`, `fixtureHome.ts`); config in `playwright.config.ts`; run by `npm run e2e`, excluded from vitest
+  - `AD_E2E=1` enables main-process test hooks (`AD_E2E_HOME`, `globalThis.__corePid`, `__coreSnapshot`)
 - `ui/src/` — React 18 renderer: `App.tsx`, `coreStore.ts` (state store over `window.core`), `i18n/` (en/tr dictionaries, `useT`), `components/`, `sound.ts`, `mascots`, `styles.css`
 - `app/main/` — Electron main: `index.ts` (single instance, quit flow), `coreProcess.ts` (utilityProcess + Job Object, one restart), `window.ts` (sandboxed window, new MessageChannel per load)
 - `app/preload/index.ts` — builds to CJS `out/preload/index.cjs`; exposes `window.core`
@@ -38,6 +40,7 @@ Layout after phase 1 Task 5.
 
 - Test: `npx vitest run` (one file: `npx vitest run <path>`)
 - Typecheck: `npx tsc -p tsconfig.json --noEmit`
+- E2E: `npm run e2e` (builds, then runs Playwright against `out/`)
 - Build: `npm run build` (electron-vite → `out/`); run built app: `npm start`; dev: `npm run dev`
 - Smoke profile: set `AGENT_DASHBOARD_USER_DATA=<dir>` to avoid touching the real userData
 
