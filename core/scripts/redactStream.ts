@@ -43,6 +43,15 @@ function deltaOf(o: { [k: string]: Json }): { delta: { [k: string]: Json }; fiel
     const p = m.params as { [k: string]: Json } | undefined
     if (p && typeof p.delta === 'string') return { delta: p, field: 'delta', index: `${m.method}:${String(p.itemId ?? '')}` }
   }
+  // agy ACP: `session/update` chunks carry `update.content.text`.
+  if (m && m.method === 'session/update') {
+    const p = m.params as { [k: string]: Json } | undefined
+    const u = p?.update as { [k: string]: Json } | undefined
+    const c = u?.content as { [k: string]: Json } | undefined
+    if (u && c && typeof c.text === 'string' && /_chunk$/.test(String(u.sessionUpdate))) {
+      return { delta: c, field: 'text', index: `${String(u.sessionUpdate)}:${String(p?.sessionId ?? '')}` }
+    }
+  }
   const ev = (o.msg as { [k: string]: Json } | undefined)?.event as { [k: string]: Json } | undefined
   if (!ev || ev.type !== 'content_block_delta') return null
   const delta = ev.delta as { [k: string]: Json } | undefined

@@ -7,7 +7,7 @@
 - Phase 2 Tasks 1-4 done (probe + fixtures; zod protocol schemas + NDJSON reader; `ProviderAdapter` + Claude adapter + binary resolver + fake CLI). Task 3 passed a Neon high diff review (all findings fixed). Task 4: controlled-session store in `app.db`. Task 5: `SessionManager` + hub protocol + `claudePath` setting (written by coder-critical; Neon high diff review, all findings fixed). Next: phase 2 Task 6 (renderer: new session dialog, chat view, composer).
 - Phase 2 Tasks 6-8 done (renderer, approval cards, e2e control flow).
 - Phase 2 done: branch review (reviewer-critical + Neon high) and two fix rounds committed, manual smoke with the real `claude` passed, `v2` fast-forwarded to `main`. Next: write the phase 3 plan (spec `docs/superpowers/specs/2026-11-30-agent-dashboard-v2-design.md`).
-- Phase 3 plan written (`docs/superpowers/plans/2026-11-30-v2-phase3-codex-agy-control.md`). Phase 3 Task 1 done (Codex app-server probe, pinned bindings, fixtures, research doc); Codex quota ran out after 1 turn, so the turn fixtures are synthetic. Next: phase 3 Task 2 (probe agy ACP control).
+- Phase 3 plan written (`docs/superpowers/plans/2026-11-30-v2-phase3-codex-agy-control.md`). Phase 3 Task 1 done (Codex app-server probe, pinned bindings, fixtures, research doc); Codex quota ran out after 1 turn, so the turn fixtures are synthetic. Phase 3 Task 2 done (agy ACP probe, fixtures `core/test/fixtures/agy-acp/`, research doc; 9 of 10 agy turns). Next: phase 3 Task 3 (provider-neutral core).
 - Blockers: Codex workspace out of credits (affects only re-recording).
 
 ## Phase 1 tasks
@@ -37,8 +37,8 @@
 ## Phase 3 tasks (Codex + agy control)
 
 - [x] 1 Probe Codex `app-server`, pinned bindings, fixtures
-- [ ] 2 Probe agy ACP control
-- [ ] 3-8 see the phase 3 plan
+- [x] 2 Probe agy ACP control
+- [ ] 3-8 see the phase 3 plan (next: 3)
 
 ## Deferred from phase 3
 

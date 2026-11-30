@@ -56,6 +56,20 @@ describe('redactDeltaRuns (Codex app-server deltas)', () => {
   })
 })
 
+describe('redactDeltaRuns (agy ACP chunks)', () => {
+  const chunk = (text: string): { [k: string]: Json } => ({
+    dir: 'out',
+    msg: { method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } },
+  })
+  it('redacts a temp-dir suffix split across agent_message_chunk text and keeps the chunk count', () => {
+    const lines = ['Temp/probe-agy-X', 'y12Zq/note.txt'].map(chunk)
+    redactDeltaRuns(lines, (x) => x.replace(/probe-agy-[A-Za-z0-9]{6}/g, 'demo'))
+    const out = lines.map((l) => (l.msg as any).params.update.content.text as string)
+    expect(out).toHaveLength(2)
+    expect(out.join('')).toBe('Temp/demo/note.txt')
+  })
+})
+
 describe('createUuidMapper', () => {
   it('keeps placeholders and continues numbering after existing ones', () => {
     const u = createUuidMapper('00000000-0000-4000-8000-000000000007')

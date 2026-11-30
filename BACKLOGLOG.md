@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 3 Task 2: agy ACP control probe and fixtures
+
+- Commit: not committed yet (manager commits). Writer: coder. Reviewer: manager DONE WHEN.
+- `core/scripts/probe-agy-acp.ts` (raw JSON-RPC, scenarios, `~/.gemini` stat-only snapshot helper); `redact-fixture.ts` gained the `agy` kind (drops auth lines, maps UUIDs and `call_*` ids), `redactStream.ts` joins `session/update` `*_chunk` text; fixed a control-character bug (`` written as backspace) in the `call_*` id regex of the provider mapping (Codex fixtures re-redacted: byte-identical); `core/test/agyFixturesPrivacy.test.ts` + a chunk test. 12 fixtures in `core/test/fixtures/agy-acp/`.
+- Real agy turns: 9 of 10 (model `gemini-3.8-flash-low`).
+- Plan contradictions (fixture wins): effort is supported (`thought_level` config option and model id suffix), not `unsupported`; model change works through both `session/set_model` and `session/set_config_option`; no `allow_always` option exists (only `allow_once`/`reject_once`), so `canAllowSession: false`; default mode does not prompt for writes inside the cwd, so the approval fixtures use a shell command; `session/resume` exists and skips the replay (use it for lazy resume, `session/load` as fallback); `--dangerously-skip-permissions` on `agy acp` equals bypass (0 requests); a pending permission is auto-resolved by `session/cancel` (prompt `cancelled`, tool `failed`), but the adapter should still answer it `cancelled`; set_mode `current_mode_update` notifications lag one step.
+- Tests: full `npx vitest run` 495 passed, 2 skipped; `tsc --noEmit` clean.
+
 ## 2026-11-30 — Phase 3 Task 1: Codex app-server probe, pinned bindings, fixtures
 
 - Commit: not committed yet (manager commits). Writer: coder. Reviewer: manager DONE WHEN.
