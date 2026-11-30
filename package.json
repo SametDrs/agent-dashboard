@@ -5,16 +5,13 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "dev:server": "tsx core/src/index.ts --dev-origins",
     "build": "vite build",
-    "start": "tsx core/src/index.ts",
     "unbridge": "tsx core/scripts/unbridge.ts"
   },
   "dependencies": {
     "chokidar": "^4.0.3",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "ws": "^8.23.0"
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",
@@ -22,7 +19,6 @@
     "@types/node": "^26.6.11",
     "@types/react": "^18.3.32",
     "@types/react-dom": "^18.3.7",
-    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^4.7.0",
     "jsdom": "^31.0.1",
     "tsx": "^4.23.15",

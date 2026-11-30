@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { paths } from '../paths';
+import { defaultDataDir, paths } from '../paths';
 
 const startMarker = '# >>> agent-dashboard (otomatik eklendi, dashboard kapanınca silinir)';
 const endMarker = '# <<< agent-dashboard';
@@ -300,8 +300,8 @@ export interface BridgeInstall {
  */
 export async function installBridge(...files: [] | [ps1: string, outDir: string, backup: string]): Promise<BridgeInstall> {
   if (files.length === 0) {
-    const { statuslinePs1, claudeStatuslineDir, dataDir } = paths();
-    return installBridge(statuslinePs1, claudeStatuslineDir, path.join(dataDir, 'statusline.ps1.bak'));
+    const { statuslinePs1, claudeStatuslineDir } = paths();
+    return installBridge(statuslinePs1, claudeStatuslineDir, path.join(defaultDataDir(), 'statusline.ps1.bak'));
   }
   const [ps1, outDir, backup] = files;
   const lock = backup + '.lock';

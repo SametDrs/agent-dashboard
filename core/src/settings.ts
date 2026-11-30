@@ -1,18 +1,13 @@
-import { randomUUID } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
 import { DEFAULT_SETTINGS as sharedDefaults } from '../../shared/types';
 import type { ServerSettings } from '../../shared/types';
+import type { AppDb } from './db';
 
-export const DEFAULT_SETTINGS: ServerSettings = { ...sharedDefaults, projectsRoot: join(homedir(), 'Desktop', 'projects') };
-
-const retryableRenameErrors = new Set(['EPERM', 'EBUSY', 'EACCES']);
-const renameWait = new Int32Array(new SharedArrayBuffer(4));
+export const DEFAULT_SETTINGS: ServerSettings = { ...sharedDefaults };
+const settingsKey = 'server';
 
 export function parseSettings(value: unknown, mode: 'default' | 'reject'): ServerSettings {
   const fields = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {};
-  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, projectsRoot } = fields;
+  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, projectsRoot, language, statuslineBridge } = fields;
   const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
     if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
     return DEFAULT_SETTINGS[key];
@@ -27,46 +22,25 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
       ? agyIntervalMin : invalid('agyIntervalMin'),
     agyOnlyWhenRunning: typeof agyOnlyWhenRunning === 'boolean'
       ? agyOnlyWhenRunning : invalid('agyOnlyWhenRunning'),
-    projectsRoot: typeof projectsRoot === 'string' && projectsRoot.trim().length > 0
-      ? projectsRoot : invalid('projectsRoot'),
+    // '' means "no filter".
+    projectsRoot: typeof projectsRoot === 'string' ? projectsRoot : invalid('projectsRoot'),
+    language: language === 'en' || language === 'tr' ? language : invalid('language'),
+    statuslineBridge: typeof statuslineBridge === 'boolean' ? statuslineBridge : invalid('statuslineBridge'),
   };
 }
 
-export function loadSettings(file: string): ServerSettings {
+export function loadSettings(db: AppDb): ServerSettings {
   let value: unknown;
   try {
-    value = JSON.parse(readFileSync(file, 'utf8'));
+    const raw = db.getSetting(settingsKey);
+    if (raw === undefined) return { ...DEFAULT_SETTINGS };
+    value = JSON.parse(raw);
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
-
   return parseSettings(value, 'default');
 }
 
-export function saveSettings(file: string, settings: ServerSettings): void {
-  const contents = JSON.stringify(settings, null, 2) + '\n';
-  const temp = `${file}.${randomUUID()}.tmp`;
-  mkdirSync(dirname(file), { recursive: true });
-  const fd = openSync(temp, 'wx');
-  try {
-    try {
-      writeFileSync(fd, contents, 'utf8');
-    } finally {
-      closeSync(fd);
-    }
-    for (let retries = 0; ; retries++) {
-      try {
-        renameSync(temp, file);
-        break;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (retries >= 3 || !code || !retryableRenameErrors.has(code)) throw error;
-        // Keep the retry delay synchronous for callers of saveSettings.
-        Atomics.wait(renameWait, 0, 0, 20);
-      }
-    }
-  } catch (error) {
-    rmSync(temp, { force: true });
-    throw error;
-  }
+export function saveSettings(db: AppDb, settings: ServerSettings): void {
+  db.setSetting(settingsKey, JSON.stringify(settings));
 }

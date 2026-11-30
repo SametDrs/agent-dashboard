@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 1 Task 2: transport-agnostic CoreHub
+
+- Commit: see git log: feat(core): transport-agnostic CoreHub replaces HTTP/WS server. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.
+- Tests: 203 passed, 1 skipped (24 files); `tsc --noEmit` clean.
+- New: `core/src/hub.ts` (`CoreHub`, `CoreClient`), `core/src/db.ts` (`openAppDb`, WAL, migration 1 = settings table). `settings.ts` now persists via `AppDb` (key `server`); `language` and `statuslineBridge` added, `projectsRoot: ''` = no filter. `paths()` lost `dataDir`; `defaultDataDir()` (`%APPDATA%/<APP_NAME>`) is used by the no-arg `installBridge` and `unbridge`.
+- Removed: `core/src/index.ts`, `core/test/server.test.ts` (static serving, WS origin, port, signal and `sameFile` tests dropped with the server), `ws` and `@types/ws`, `start`/`dev:server` scripts. `ui/src/ws.ts` still talks WebSocket until Task 6, so the UI is not connectable now.
+- Behaviour notes: the 65th distinct subscription is silently ignored (no way to close a `CoreClient`). Bridge installs when `statuslineBridge` is true (also if persisted true at start) and is serialized. `stop()` is idempotent and returns the same promise.
+
 ## 2026-11-30 — Phase 1 Task 1: restructure into core/ui/shared
 
 - Commit: see git log: refactor: move v1 into core/ui/shared layout and drop mini mode. Writer: coder (Sonnet). Reviewer: manager DONE WHEN.

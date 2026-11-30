@@ -1,10 +1,10 @@
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { APP_NAME } from '../../shared/appInfo';
 
 export interface Paths {
   claudeSessions: string; claudeProjects: string; claudeStatuslineDir: string; statuslinePs1: string;
-  codexSessions: string; agyConversations: string; agyHistory: string; dataDir: string;
+  codexSessions: string; agyConversations: string; agyHistory: string;
 }
 
 export function paths(home: string = os.homedir()): Paths {
@@ -18,6 +18,10 @@ export function paths(home: string = os.homedir()): Paths {
     codexSessions: path.join(home, '.codex', 'sessions'),
     agyConversations: path.join(agy, 'conversations'),
     agyHistory: path.join(agy, 'history.jsonl'),
-    dataDir: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'data'),
   };
+}
+
+/** Per-user data dir: %APPDATA%/<APP_NAME>. Callers that run inside the app get it from HubOptions instead. */
+export function defaultDataDir(home: string = os.homedir()): string {
+  return path.join(process.env.APPDATA ?? path.join(home, 'AppData', 'Roaming'), APP_NAME);
 }

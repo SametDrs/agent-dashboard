@@ -2,14 +2,14 @@
 
 ## Now
 
-- Phase 1 Task 1 done. Next: Task 2 in `docs/superpowers/plans/2026-11-30-v2-phase1-skeleton.md`.
+- Phase 1 Tasks 1-2 done. Next: Task 3 in `docs/superpowers/plans/2026-11-30-v2-phase1-skeleton.md`.
 - Task order: 1, 2, 3, 4, 5, 6, 8, 7, 9, 10.
 - Blockers: none.
 
 ## Phase 1 tasks
 
 - [x] 1 Restructure into `core/`, `ui/`, `shared/`, `app/`; drop mini mode
-- [ ] 2 `CoreHub` + SQLite `app.db` settings (replaces HTTP/WS server)
+- [x] 2 `CoreHub` + SQLite `app.db` settings (replaces HTTP/WS server)
 - [ ] 3 Windows Job Object (kill on close)
 - [ ] 4 Core utilityProcess entry + MessagePort client
 - [ ] 5 Electron main, sandboxed preload, core lifecycle

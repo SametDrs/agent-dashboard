@@ -15,8 +15,9 @@ Desktop app (Electron + TypeScript) to run Claude Code, Codex and Antigravity (`
 Layout after phase 1 Task 1 (`app/` is created in Task 5).
 
 - `core/src/` — headless core
-  - `index.ts` — v1 HTTP/WS server, replaced by `CoreHub` in phase 1 Task 2
-  - `watcher.ts`, `store.ts`, `linking.ts`, `daily.ts`, `settings.ts`, `paths.ts`, `agyUsage.ts`
+  - `hub.ts` — `CoreHub` + `CoreClient`: transport-agnostic message hub (no sockets)
+  - `db.ts` — `openAppDb`: SQLite `app.db` (settings table, `user_version` migrations)
+  - `watcher.ts`, `store.ts`, `linking.ts`, `daily.ts`, `settings.ts` (persists via `AppDb`), `paths.ts`, `agyUsage.ts`
   - `readers/` — `claude`, `codex`, `agy`, `model`, `statusline`
   - `bridge/statusline.ts` — opt-in Claude statusline bridge (install, uninstall, byte-identical restore)
   - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`
