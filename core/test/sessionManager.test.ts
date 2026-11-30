@@ -21,7 +21,7 @@ class FakeSession implements ProviderSession {
   /** The child exited but its exit event is not delivered yet: writes fail. */
   dead = false;
   private open = new Set<string>();
-  constructor(private readonly onEvent: (e: AdapterEvent) => void) {}
+  constructor(private readonly onEvent: (e: AdapterEvent) => void, readonly synchronousRestartCheck = true) {}
   emit(e: AdapterEvent) {
     if (e.type === 'exit') this.exited = true;
     if (e.type === 'turn.end') this.open.clear();
@@ -76,7 +76,7 @@ function fakeAdapter(o: FakeOptions = {}) {
     efforts: o.efforts ?? ['low', 'medium', 'high', 'xhigh', 'max'],
     capabilities,
     start(opts, onEvent) {
-      const session = new FakeSession(onEvent);
+      const session = new FakeSession(onEvent, adapter.provider === 'claude');
       if (capabilities.liveEffort) session.setEffort = async (effort: string) => { session.efforts.push(effort); };
       // A process that exited right after the spawn, its exit event not delivered yet.
       if (ctl.deadNext) session.dead = true;
@@ -101,13 +101,13 @@ type Source = ProviderAdapter | null | (() => ProviderAdapter | null);
 function makeManager(adapter: Source) {
   return makeManagerWith({ claude: adapter });
 }
-function makeManagerWith(adapters: Partial<Record<Provider, Source>>) {
+function makeManagerWith(adapters: Partial<Record<Provider, Source>>, log = (_msg: string) => {}) {
   const m = new SessionManager({
     repo, adapters: { claude: null, codex: null, agy: null, ...adapters }, now: () => ++clock,
     publish: s => { published.push(s); },
     chat: (sessionId, items) => { chats.push({ sessionId, items }); },
     delta: (sessionId, text) => { deltas.push({ sessionId, text }); },
-    log: () => {},
+    log,
   });
   managers.push(m);
   return m;
@@ -1512,4 +1512,376 @@ test('cli-not-found names the provider', async () => {
   expect(await wrong.create({ ...base, provider: 'agy', cwd })).toEqual({ ok: false, error: 'cli-not-found', detail: 'agy' });
   expect(repo.open()).toEqual([]);
   expect(m.providerOf('nope')).toBeNull();
+});
+
+const agyCaps: ProviderCapabilities = { ...CLAUDE_CAPS, chooseSessionId: false, liveEffort: true, allowSession: false };
+async function agySession(log?: (msg: string) => void) {
+  const f = fakeAdapter({ provider: 'agy', capabilities: agyCaps });
+  const m = makeManagerWith({ agy: f.adapter }, log);
+  const id = await created(m, { provider: 'agy' });
+  const s = f.last();
+  s.init('thread-1');
+  return { f, m, id, s };
+}
+
+test('busy restart-only mode rolls back before an older RPC or exit can intervene', async () => {
+  const { m, id, s } = await agySession();
+  m.send(id, 'go');
+  let planDone!: () => void;
+  s.setPermissionMode = mode => {
+    if (mode === 'bypass') throw new NeedsRestartError();
+    return new Promise(resolve => { planDone = resolve; });
+  };
+  const plan = m.setConfirmed(id, { permissionMode: 'plan' });
+  expect(await m.setConfirmed(id, { permissionMode: 'bypass' })).toEqual({ error: 'busy' });
+  expect(repo.open()[0].permissionMode).toBe('ask');
+  s.emit({ type: 'exit', code: 1, stderrTail: '' });
+  planDone();
+  expect(await plan).toBeNull();
+  expect(m.list()[0].permissionMode).toBe('ask');
+});
+
+test('a fresh start clears the abandoned thread before a pre-init crash', async () => {
+  const { f, m, id, s } = await agySession();
+  s.emit({ type: 'exit', code: 0, stderrTail: '' });
+  expect(m.send(id, 'new')).toBeNull();
+  expect(f.last().sent).toEqual(['new']);
+  f.last().emit({ type: 'exit', code: null, stderrTail: 'crashed' });
+  expect(repo.open()[0].nativeId).toBe('');
+  expect(m.list()[0].nativeId).toBe('');
+  expect(m.send(id, 'retry')).toBeNull();
+  expect(f.starts[2].opts).toMatchObject({ resume: false, sessionId: null });
+});
+
+test.each([false, true])('live effort is passed to a deferred start (queued prompt %s)', async queued => {
+  const { f, m, id, s } = await agySession();
+  const release = holdClose(s);
+  try {
+    expect(m.restart(id)).toBeNull();
+    if (queued) expect(m.send(id, 'queued')).toBeNull();
+    expect(await m.setConfirmed(id, { effort: 'high' })).toBeNull();
+    expect(m.list()[0]).toMatchObject({ live: true, status: queued ? 'running' : 'starting' });
+  } finally { release(); }
+  await vi.waitFor(() => expect(f.starts).toHaveLength(2));
+  expect(f.starts[1].opts.effort).toBe('high');
+  expect(f.last().sent).toEqual(queued ? ['queued'] : []);
+});
+
+test('a synchronous restart is visible to a subsequent set and send in the same stack', async () => {
+  const { f, m, id, s } = await agySession();
+  s.setPermissionMode = () => { throw new NeedsRestartError(); };
+  const changed = m.setConfirmed(id, { permissionMode: 'bypass' });
+  const effort = m.setConfirmed(id, { effort: 'high' });
+  expect(m.send(id, 'go')).toBeNull();
+  expect(s.sent).toEqual([]);
+  expect(s.efforts).toEqual([]);
+  expect(await changed).toBeNull();
+  expect(await effort).toBeNull();
+  await vi.waitFor(() => expect(f.last().sent).toEqual(['go']));
+  expect(f.starts[1].opts).toMatchObject({ effort: 'high', permissionMode: 'bypass' });
+});
+
+test.each(['throw', 'reject'])('restart by %s preserves a sibling failure before the queued send', async kind => {
+  const { f, m, id, s } = await agySession();
+  let failModel!: (e: Error) => void;
+  s.setModel = () => new Promise((_resolve, reject) => { failModel = reject; });
+  s.setPermissionMode = () => {
+    if (kind === 'throw') throw new NeedsRestartError();
+    return Promise.reject(new NeedsRestartError());
+  };
+  const change = m.setConfirmed(id, { model: 'bad', permissionMode: 'bypass' });
+  await Promise.resolve();
+  expect(m.send(id, 'next')).toBeNull();
+  failModel(new Error('model unavailable'));
+  expect(await change).toEqual({ detail: 'model unavailable' });
+  expect(s.sent).toEqual([]);
+  await vi.waitFor(() => expect(f.starts).toHaveLength(2));
+  expect(f.starts[1].opts).toMatchObject({ model: null, permissionMode: 'bypass' });
+  expect(repo.open()[0]).toMatchObject({ model: null, permissionMode: 'bypass' });
+  expect(f.last().sent).toEqual(['next']);
+});
+
+test('failed create releases usage and delta timers without publishing a deleted session', async () => {
+  vi.useFakeTimers();
+  const f = fakeAdapter();
+  f.adapter.start = (_opts, emit) => {
+    emit({ type: 'delta', text: 'partial' });
+    emit({ type: 'usage', totalTokens: 3, contextWindow: 100 });
+    throw new Error('start failed');
+  };
+  const m = makeManager(f.adapter);
+  expect(await m.create({ ...base, cwd })).toMatchObject({ ok: false, error: 'spawn-failed' });
+  await m.closeAll();
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.advanceTimersByTimeAsync(60);
+  expect(published).toEqual([]);
+});
+
+test.each([false, true])('cancelled approval ids can be reused (new process %s)', async restart => {
+  const { f, m, id, s } = await agySession();
+  s.ask('1', 'Write', {});
+  s.emit({ type: 'approval.cancelled', id: '1' });
+  if (restart) {
+    expect(m.restart(id)).toBeNull();
+    await vi.waitFor(() => expect(f.starts).toHaveLength(2));
+    expect(m.approve(id, '1', { decision: 'allow' })).toBeNull();
+    s.emit({ type: 'approval.cancelled', id: '1' });
+  }
+  f.last().ask('1', 'Write', {});
+  expect(m.approve(id, '1', { decision: 'allow' })).toBeNull();
+  expect(m.approve(id, '1', { decision: 'allow' })).toBeNull();
+  expect(f.last().responses).toHaveLength(1);
+  expect(items(id).filter(i => i.kind === 'approval')).toHaveLength(2);
+});
+
+test('empty init and an unsuccessful id write still allow silent adoption', async () => {
+  const { f, m, id, s } = await agySession();
+  s.emit({ type: 'exit', code: 0, stderrTail: '' });
+  expect(m.restart(id)).toBeNull();
+  f.last().init('');
+  vi.spyOn(repo, 'update').mockImplementationOnce(() => { throw new Error('disk busy'); });
+  f.last().init('thread-2');
+  f.last().init('thread-2');
+  expect(repo.open()[0].nativeId).toBe('thread-2');
+  expect(items(id).filter(i => i.kind === 'notice' && i.code === 'forked')).toEqual([]);
+});
+
+test('a loaded Codex session accepts fallback efforts until init replaces the list', async () => {
+  const f = fakeAdapter({ provider: 'codex', capabilities: { ...PICKS_ID, liveEffort: true } });
+  const first = makeManagerWith({ codex: f.adapter });
+  const id = await created(first, { provider: 'codex' });
+  f.last().init('thread-1');
+  await first.closeAll();
+  const m = makeManagerWith({ codex: f.adapter });
+  m.load();
+  expect(m.list()[0].efforts).toEqual(['low', 'medium', 'high', 'xhigh']);
+  expect(await m.setConfirmed(id, { effort: 'high' })).toBeNull();
+  expect(m.restart(id)).toBeNull();
+  expect(f.starts[1].opts.effort).toBe('high');
+  f.last().emit({ type: 'init', nativeId: 'thread-2', model: null, models: [], efforts: ['low'] });
+  expect(m.list()[0].efforts).toEqual(['low']);
+  expect(m.set(id, { effort: 'xhigh' })).toBe('invalid-input');
+});
+
+test('create with an effort on a provider with no levels is unsupported', async () => {
+  const f = fakeAdapter({ provider: 'agy', capabilities: agyCaps, efforts: [] });
+  const m = makeManagerWith({ agy: f.adapter });
+  expect(await m.create({ ...base, cwd, provider: 'agy', effort: 'high' })).toEqual({ ok: false, error: 'unsupported' });
+  expect(f.starts).toHaveLength(0);
+  expect(repo.open()).toEqual([]);
+});
+
+test('a model advertising no efforts rejects explicit effort including its previously stored value', async () => {
+  const { m, id, s } = await agySession();
+  expect(await m.setConfirmed(id, { effort: 'high' })).toBeNull();
+  s.emit({ type: 'init', nativeId: 'thread-1', model: null, models: [], efforts: [] });
+  for (const effort of ['low', 'high']) {
+    expect(await m.setConfirmed(id, { effort, model: 'other' })).toEqual({ error: 'unsupported' });
+  }
+  expect(s.models).toEqual([]);
+  expect(s.efforts).toEqual(['high']);
+});
+
+test('a provider without session approval leaves allowSession unanswered and pending', async () => {
+  const { m, id, s } = await agySession();
+  s.ask('1', 'Write', {}, true);
+  const before = items(id);
+  expect(m.approve(id, '1', { decision: 'allowSession' })).toBe('unsupported');
+  expect(s.responses).toEqual([]);
+  expect(items(id)).toEqual(before);
+  expect(m.list()[0].pending.map(p => p.id)).toEqual(['1']);
+  expect(m.approve(id, '1', { decision: 'deny' })).toBeNull();
+  expect(s.responses).toHaveLength(1);
+});
+
+test('load preserves the single detailed spawn failure on an id-less session', async () => {
+  const f = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const first = makeManagerWith({ codex: f.adapter });
+  const id = await created(first, { provider: 'codex' });
+  f.last().emit({ type: 'exit', code: null, stderrTail: 'start error' });
+  await first.closeAll();
+  const m = makeManagerWith({});
+  m.load();
+  expect(repo.open()).toEqual([]);
+  expect(strip(items(id))).toEqual([{ kind: 'notice', code: 'spawnFailed', detail: JSON.stringify({ code: null, stderr: 'start error' }) }]);
+});
+
+test('fire-and-forget set logs the busy error code', async () => {
+  const log = vi.fn();
+  const { m, id, s } = await agySession(log);
+  s.setPermissionMode = () => { throw new NeedsRestartError(); };
+  m.send(id, 'go');
+  m.set(id, { permissionMode: 'bypass' });
+  await vi.waitFor(() => expect(log).toHaveBeenCalledWith('set failed: busy'));
+});
+
+test('a rejected sibling cannot survive restart while an older change to its field is pending', async () => {
+  const { m, id, s } = await agySession();
+  let finishOld!: () => void;
+  s.setModel = model => {
+    if (model === 'bad') throw new Error('invalid model');
+    return new Promise(resolve => { finishOld = resolve; });
+  };
+  s.setPermissionMode = () => { throw new NeedsRestartError(); };
+  const old = m.setConfirmed(id, { model: 'pending' });
+  const batch = m.setConfirmed(id, { model: 'bad', permissionMode: 'bypass' });
+  expect(await batch).toEqual({ detail: 'invalid model' });
+  expect(repo.open()[0].model).toBeNull();
+  finishOld();
+  expect(await old).toBeNull();
+  expect(repo.open()[0].model).toBeNull();
+});
+
+test('an exit emitted by one setter prevents dispatch of sibling setters to that process', async () => {
+  const { m, id, s } = await agySession();
+  s.setModel = async () => { s.emit({ type: 'exit', code: 1, stderrTail: '' }); };
+  await m.setConfirmed(id, { model: 'next', effort: 'high' });
+  expect(s.efforts).toEqual([]);
+  expect(m.list()[0].live).toBe(false);
+});
+
+test('a synchronous exit while answering a reused approval id records a single resolution', async () => {
+  const { m, id, s } = await agySession();
+  s.ask('1', 'Write', {});
+  s.emit({ type: 'approval.cancelled', id: '1' });
+  s.ask('1', 'Write', {});
+  const respond = s.respond.bind(s);
+  s.respond = (key, answer) => {
+    const written = respond(key, answer);
+    s.emit({ type: 'exit', code: 1, stderrTail: '' });
+    return written;
+  };
+  expect(m.approve(id, '1', { decision: 'allow' })).toBeNull();
+  expect(m.approve(id, '1', { decision: 'deny' })).toBeNull();
+  expect(s.responses).toHaveLength(1);
+  expect(items(id).filter(i => i.kind === 'approval').map(i => i.decision)).toEqual(['cancelled', 'allow']);
+});
+
+test('shutdown closes a retiring process once even with an unanswered sibling and queued send', async () => {
+  const { f, m, id, s } = await agySession();
+  let fail!: (error: Error) => void;
+  s.setModel = () => new Promise((_resolve, reject) => { fail = reject; });
+  s.setPermissionMode = () => { throw new NeedsRestartError(); };
+  const change = m.setConfirmed(id, { model: 'pending', permissionMode: 'bypass' });
+  expect(m.send(id, 'queued')).toBeNull();
+  await m.closeAll();
+  fail(new Error('closed'));
+  await change;
+  expect(s.closed).toBe(1);
+  expect(f.starts).toHaveLength(1);
+  expect(s.sent).toEqual([]);
+  expect(strip(items(id)).at(-1)).toMatchObject({ kind: 'user', undelivered: true });
+});
+
+test('a promised restart decision precedes back-to-back settings and prompt writes', async () => {
+  const { f, m, id, s } = await agySession();
+  let decide!: (error: Error) => void;
+  s.setPermissionMode = () => new Promise((_resolve, reject) => { decide = reject; });
+  const mode = m.setConfirmed(id, { permissionMode: 'bypass' });
+  const effort = m.setConfirmed(id, { effort: 'high' });
+  expect(m.send(id, 'go')).toBeNull();
+  expect(s.sent).toEqual([]);
+  expect(s.efforts).toEqual([]);
+  decide(new NeedsRestartError());
+  expect(await mode).toBeNull();
+  expect(await effort).toBeNull();
+  await vi.waitFor(() => expect(f.last().sent).toEqual(['go']));
+  expect(f.starts[1].opts).toMatchObject({ permissionMode: 'bypass', effort: 'high' });
+});
+
+test('a prompt waiting for an idle live setting can be interrupted before delivery', async () => {
+  const { m, id, s } = await agySession();
+  let done!: () => void;
+  s.setModel = () => new Promise(resolve => { done = resolve; });
+  const change = m.setConfirmed(id, { model: 'next' });
+  m.send(id, 'queued');
+  expect(m.list()[0].status).toBe('running');
+  expect(await m.interruptConfirmed(id)).toBeNull();
+  done();
+  expect(await change).toBeNull();
+  expect(s.sent).toEqual([]);
+  expect(s.interrupts).toBe(0);
+  expect(strip(items(id))).toEqual([{ kind: 'user', text: 'queued', undelivered: true }]);
+});
+
+test('a queued prompt that exits inside send is recorded once and leaves the exit status', async () => {
+  const { m, id, s } = await agySession();
+  let done!: () => void;
+  s.setModel = () => new Promise(resolve => { done = resolve; });
+  s.send = text => {
+    s.sent.push(text);
+    s.emit({ type: 'exit', code: 1, stderrTail: 'after write' });
+    return true;
+  };
+  const changed = m.setConfirmed(id, { model: 'next' });
+  expect(m.send(id, 'queued')).toBeNull();
+  done();
+  expect(await changed).toBeNull();
+  expect(m.list()[0]).toMatchObject({ status: 'error', live: false });
+  expect(strip(items(id)).filter(i => i.kind === 'user')).toEqual([{ kind: 'user', text: 'queued' }]);
+});
+
+test('a failed queued write leaves the remaining commands able to finish', async () => {
+  const { m, id, s } = await agySession();
+  let done!: () => void;
+  s.setModel = () => new Promise(resolve => { done = resolve; });
+  const changed = m.setConfirmed(id, { model: 'next' });
+  s.send = () => { throw new Error('write failed'); };
+  expect(m.send(id, 'queued')).toBeNull();
+  const effort = m.setConfirmed(id, { effort: 'high' });
+  done();
+  expect(await changed).toBeNull();
+  expect(await effort).toBeNull();
+  expect(strip(items(id))).toEqual([{ kind: 'user', text: 'queued', undelivered: true }]);
+});
+
+test('Claude can send immediately while a live model RPC is outstanding', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  const s = f.last();
+  s.init(id);
+  let done!: () => void;
+  s.setModel = () => new Promise(resolve => { done = resolve; });
+  const changed = m.setConfirmed(id, { model: 'next' });
+  expect(m.send(id, 'go')).toBeNull();
+  expect(s.sent).toEqual(['go']);
+  done();
+  expect(await changed).toBeNull();
+});
+
+test('shutdown rolls back and refuses an unresolved sibling of a restart before closing the database', async () => {
+  const { m, id, s } = await agySession();
+  let fail!: (error: Error) => void;
+  s.setModel = () => new Promise((_resolve, reject) => { fail = reject; });
+  s.setPermissionMode = () => { throw new NeedsRestartError(); };
+  const result = m.setConfirmed(id, { model: 'unconfirmed', permissionMode: 'bypass' });
+  await m.closeAll();
+  expect(repo.open()[0]).toMatchObject({ model: null, permissionMode: 'bypass' });
+  expect(await result).toEqual({ error: 'ended' });
+  fail(new Error('closed'));
+});
+
+test('load keeps a detailed spawn failure when an interrupted retry left an undelivered prompt', async () => {
+  const f = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  let release!: () => void;
+  f.adapter.start = (_opts, emit) => {
+    const proc = new FakeSession(emit);
+    proc.close = () => new Promise(resolve => { release = resolve; });
+    emit({ type: 'exit', code: null, stderrTail: 'failed' });
+    return proc;
+  };
+  const first = makeManagerWith({ codex: f.adapter });
+  const id = await created(first, { provider: 'codex' });
+  try {
+    expect(first.send(id, 'retry')).toBeNull();
+    expect(await first.interruptConfirmed(id)).toBeNull();
+  } finally { release(); }
+  await first.closeAll();
+  const m = makeManagerWith({});
+  m.load();
+  expect(strip(items(id))).toEqual([
+    { kind: 'notice', code: 'spawnFailed', detail: JSON.stringify({ code: null, stderr: 'failed' }) },
+    { kind: 'user', text: 'retry', undelivered: true },
+  ]);
 });

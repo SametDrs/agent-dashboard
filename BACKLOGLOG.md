@@ -2,6 +2,27 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-11-30 — Phase 3 Task 3 review fixes
+
+Reviewer Neon high. Fixer Codex gpt-6.2-astra xhigh. Changes are in the working tree.
+
+| Finding | Outcome |
+|---|---|
+| Busy restart with an older RPC pending | Fixed. The manager restores the confirmed field in SQLite and memory before replying busy. A failed rollback reports the storage error. |
+| Abandoned native ID | Fixed. A fresh provider-selected start clears the stored ID before the process can accept a prompt. |
+| Effort during a deferred start | Fixed. The pending process receives the selected live effort in its start options and keeps its queued prompt. |
+| Restart ordering and mixed-field failure | Fixed. Synchronous throws take effect in the caller's stack. An idle asynchronous decision orders later independent settings and prompts. A replacement waits for sibling field results and failed fields revert. |
+| Failed-create usage timer | Fixed. A failed create cancels usage and delta timers. Usage callbacks check the process generation and shutdown state. |
+| Reused approval IDs | Fixed. Cancellation history belongs to the process and a new request takes ownership of its ID. |
+| Premature native ID adoption | Fixed. The empty stored ID marks pending adoption. Empty init events and failed writes permit a retry. |
+| Codex effort fallback | Fixed. Loaded sessions offer low, medium, high and xhigh until init supplies the model's list. |
+| Effort unavailable | Fixed. Create and set return unsupported for an empty list and invalid-input for an unlisted value on a non-empty list. |
+| Unsupported session approval | Fixed. The request stays pending and the adapter receives no response. Claude retains its per-request downgrade. |
+| Duplicate spawn failure | Fixed. Recovery preserves the detailed failure across reload, including when an interrupted retry left undelivered prompts. |
+| Set failure diagnostics | Fixed. Fire-and-forget set logs the returned error code. |
+
+The first regression run failed 17 new cases covering all 12 findings and passed all 73 existing manager tests. Hostile review also exercised sibling rejection during shutdown, exit during setter dispatch and approval, interrupted prompts, and failed queued writes. Final results were 101 manager tests passed, 570 tests passed and 3 skipped across 45 files, and TypeScript passed with zero diagnostics.
+
 ## 2026-11-30 — Phase 3 Task 4 — JSON-RPC peer, binary resolvers and fake CLI
 
 - Writer: Codex gpt-6.2-astra xhigh. Hostile self-review completed. Changes are in the working tree.

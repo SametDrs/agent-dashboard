@@ -84,6 +84,8 @@ export class NeedsRestartError extends Error {
  * its effort by closing the session and lazily resuming it with a new `--effort`.
  */
 export interface ProviderSession {
+  /** True when a live setter's restart decision is always known synchronously, before it returns a promise. */
+  readonly synchronousRestartCheck?: boolean
   /**
    * Sends a user message. false = not written: the process exited (its `exit` event may still be pending,
    * e.g. while a grandchild holds the pipes) or stdin is closed.

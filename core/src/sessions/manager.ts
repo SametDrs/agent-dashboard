@@ -49,6 +49,22 @@ type Confirmable = 'model' | 'permissionMode' | 'effort';
 /** Runtime counters when an interrupt was requested. */
 interface InterruptSnap { queued: number; sent: number; ended: number; aborted: number }
 
+interface SetBatch {
+  gen: number;
+  seq: Record<Confirmable, number>;
+  retired: boolean;
+  rejected: Set<Confirmable>;
+  pending: Set<Confirmable>;
+  requestRestart(): void;
+}
+
+interface SetRetirement {
+  wait?: Promise<CtlFailure | null>;
+  cancel(): void;
+}
+
+type QueuedControl = { text: string } | { req: SetRequest; reply: (failure: CtlFailure | null) => void };
+
 interface Runtime {
   rec: SessionRecord;
   status: CtlStatus;
@@ -62,6 +78,8 @@ interface Runtime {
   initSeen: boolean;
   /** Messages sent while a deferred start waits; written (and recorded) once the process exists. */
   outbox: string[];
+  /** Commands behind an idle live setting whose adapter may still request a restart. */
+  controls: QueuedControl[];
   /** Prompts written to the CLI whose `result` has not arrived yet (queued ones included). */
   turns: number;
   /** Monotonic (never reset): prompts written, `result`s read, interrupted `result`s read. */
@@ -87,6 +105,8 @@ interface Runtime {
   modeReports: number;
   /** close() of the previous process; a resume starts only after it resolved. */
   closing: Promise<void> | null;
+  /** Ends a retiring process immediately if shutdown/end interrupts a multi-field set. */
+  finishClose: (() => void) | null;
   pending: PendingApproval[];
   /** Ids of approvals the CLI cancelled itself (bounded, insertion order). */
   cancelled: Set<string>;
@@ -94,8 +114,6 @@ interface Runtime {
   efforts: string[];
   /** The adapter's capabilities once resolved, else the provider's known ones. */
   capabilities: ProviderCapabilities;
-  /** The next `init` reports the id of a new native session (started with `sessionId: null`): adopt it silently. */
-  adoptId: boolean;
   tokens: number | null;
   contextWindow: number | null;
   /** Coalesces `usage` publishes (DELTA_MS); any other publish carries the values and clears it. */
@@ -113,6 +131,12 @@ function isDirectory(cwd: string): boolean {
   const absolute = process.platform === 'win32' ? WIN_ABSOLUTE.test(cwd) : path.isAbsolute(cwd);
   if (!absolute) return false;
   try { return statSync(cwd).isDirectory(); } catch { return false; }
+}
+
+function validateEffort(effort: string | null | undefined, efforts: readonly string[]): CtlError | null {
+  if (effort == null) return null;
+  if (!efforts.length) return 'unsupported';
+  return efforts.includes(effort) ? null : 'invalid-input';
 }
 
 /** A non-negative finite number, else null. */
@@ -255,7 +279,12 @@ export class SessionManager {
           this.log(`end without native id failed: ${message(error)}`);
           continue;
         }
-        this.safe('notice', () => this.append(rt, { kind: 'notice', code: 'spawnFailed' }));
+        this.safe('notice', () => {
+          const last = this.latestItem(rec.id, i => i.kind !== 'user' || !i.undelivered);
+          if (last?.kind !== 'notice' || last.code !== 'spawnFailed') {
+            this.append(rt, { kind: 'notice', code: 'spawnFailed' });
+          }
+        });
         continue;
       }
       this.sessions.set(rec.id, rt);
@@ -282,7 +311,8 @@ export class SessionManager {
     if (!adapter) return { ok: false, error: 'cli-not-found', detail: req.provider };
     const caps = adapter.capabilities;
     if (!caps.permissionModes.includes(req.permissionMode)) return { ok: false, error: 'unsupported' };
-    if (req.effort !== null && !adapter.efforts.includes(req.effort)) return { ok: false, error: 'invalid-input' };
+    const effortError = validateEffort(req.effort, adapter.efforts);
+    if (effortError) return { ok: false, error: effortError };
     const id = randomUUID();
     const now = this.now();
     // Without chooseSessionId the CLI picks the id: '' until the first `init` reports it.
@@ -295,7 +325,6 @@ export class SessionManager {
     const rt = this.runtime(rec, 'starting');
     rt.efforts = [...adapter.efforts];
     rt.capabilities = copyCapabilities(caps);
-    rt.adoptId = !caps.chooseSessionId;
     rt.conversation = false; // nothing reached the CLI yet
     // The record exists before start(): an adapter may emit events (even exit) synchronously.
     try {
@@ -317,6 +346,9 @@ export class SessionManager {
       );
     } catch (error) {
       rt.gen++;
+      if (rt.usageTimer) clearTimeout(rt.usageTimer);
+      if (rt.deltaTimer) clearTimeout(rt.deltaTimer);
+      rt.usageTimer = rt.deltaTimer = null;
       this.sessions.delete(id);
       try { this.opts.repo.remove(id); } catch (e) { this.log(`remove failed: ${message(e)}`); }
       return { ok: false, error: 'spawn-failed', detail: message(error) };
@@ -331,6 +363,11 @@ export class SessionManager {
     if (!rt) return 'unknown-session';
     if (rt.status === 'ended') return 'ended';
     if (this.closed) return 'spawn-failed';
+    if (rt.controls.length || this.awaitingIdleSet(rt)) {
+      rt.controls.push({ text });
+      this.publish(rt);
+      return null;
+    }
     // While a turn runs the message is still written: the CLI queues it.
     if (!rt.live) {
       const error = this.resume(rt);
@@ -340,7 +377,8 @@ export class SessionManager {
       }
     }
     try {
-      if (rt.proc && !this.write(rt, rt.proc, text)) {
+      let proc = rt.proc;
+      if (proc && !this.write(rt, proc, text)) {
         // The process exited but its exit event is still pending: replace it, the prompt waits in the outbox.
         // A failure records nothing: the client keeps the text for a retry (as when the first resume fails).
         this.detach(rt);
@@ -349,16 +387,19 @@ export class SessionManager {
           rt.status = 'error';
           return error;
         }
-        if (rt.proc && !this.write(rt, rt.proc, text)) {
+        proc = rt.proc;
+        if (proc && !this.write(rt, proc, text)) {
           // The replacement is gone as well.
           this.detach(rt);
           rt.status = 'error';
           return 'spawn-failed';
         }
       }
-      if (rt.status !== 'waiting') rt.status = 'running';
-      // Without a process the prompt is written and recorded (after the 'resumed' notice) once it exists.
-      if (!rt.proc) rt.outbox.push(text);
+      // A synchronous exit inside send owns the final status. Its accepted prompt was already recorded.
+      if (rt.live && rt.proc === proc) {
+        if (rt.status !== 'waiting') rt.status = 'running';
+        if (!proc) rt.outbox.push(text);
+      }
       if (!rt.titled) {
         const title = clip(text.trim().replace(/\s+/g, ' '), TITLE_LEN);
         if (title) {
@@ -376,10 +417,15 @@ export class SessionManager {
 
   /** Writes a prompt to the CLI; on success counts the turn and records the user item. */
   private write(rt: Runtime, proc: ProviderSession, text: string): boolean {
+    const gen = rt.gen;
     if (!proc.send(text)) return false;
-    rt.turns++;
-    rt.sentCount++;
-    rt.conversation = true;
+    if (rt.gen === gen) {
+      rt.turns++;
+      rt.sentCount++;
+      rt.conversation = true;
+    } else if (!rt.live) {
+      rt.conversation = null; // the delivered item below is authoritative on the next resume
+    }
     this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text) }));
     return true;
   }
@@ -397,13 +443,23 @@ export class SessionManager {
     const p = rt.pending.find(x => x.id === approvalId);
     // The CLI withdrew it: refused, nothing is written. Other unknown or answered ids are ignored.
     if (!p) return rt.cancelled.has(approvalId) ? 'invalid-input' : null;
+    if (answer.decision === 'allowSession' && !rt.capabilities.allowSession) return 'unsupported';
     if (answer.decision === 'answer' && p.kind !== 'question') return 'invalid-input';
     // A question is answered or denied; a bare allow would send no answers.
     if ((answer.decision === 'allow' || answer.decision === 'allowSession') && p.kind === 'question') return 'invalid-input';
     // Without session suggestions the adapter answers allowSession as a plain allow: record what was sent.
     const effective: ApprovalAnswer = answer.decision === 'allowSession' && !p.canAllowSession ? { ...answer, decision: 'allow' } : answer;
-    const ok = rt.proc ? rt.proc.respond(p.id, effective) : false;
+    // Claim the request first. A synchronous exit or cancellation during respond must not record it again.
+    const gen = rt.gen;
+    const endedCount = rt.endedCount;
     rt.pending = rt.pending.filter(x => x !== p);
+    let ok: boolean;
+    try {
+      ok = rt.proc?.respond(p.id, effective) ?? false;
+    } catch (error) {
+      if (rt.gen === gen && rt.endedCount === endedCount && !rt.pending.some(x => x.id === p.id)) rt.pending.push(p);
+      throw error;
+    }
     if (rt.pending.length === 0 && rt.status === 'waiting') rt.status = 'running';
     try {
       // false: the CLI no longer waits for it (answered elsewhere or dropped); it cannot be answered any more.
@@ -438,6 +494,12 @@ export class SessionManager {
     const rt = this.sessions.get(sessionId);
     if (!rt) return { error: 'unknown-session' };
     if (rt.status === 'ended' || this.closed) return { error: 'ended' };
+    if (rt.controls.some(c => 'text' in c)) {
+      const prompts = rt.controls.filter(c => 'text' in c);
+      rt.controls = rt.controls.filter(c => !('text' in c));
+      for (const { text } of prompts) this.undelivered(rt, text);
+      this.publish(rt);
+    }
     if (rt.status !== 'running' && rt.status !== 'waiting') return { wait: Promise.resolve(null) };
     if (rt.proc) {
       const gen = rt.gen;
@@ -486,14 +548,13 @@ export class SessionManager {
   }
 
   /**
-   * Persists the change first (a database error throws and changes nothing), then applies it: an effort change
-   * closes the process (the next send resumes with the new --effort); model/mode go to the live process.
-   * A change the CLI rejects reverts to the last confirmed value; only `setConfirmed` reports it.
+   * Persists each change before applying it to the process. Logs failures from live control requests.
+   * Use setConfirmed to await the adapter's decision and receive the failure directly.
    */
   set(sessionId: string, req: SetRequest): CtlError | null {
     const r = this.applySet(sessionId, req);
     if ('error' in r) return r.error;
-    void r.wait.then(f => { if (f) this.log(`set failed: ${f.detail ?? ''}`); });
+    void r.wait.then(f => { if (f) this.log(`set failed: ${f.error ?? f.detail}`); });
     return null;
   }
 
@@ -512,12 +573,20 @@ export class SessionManager {
     const modelChange = req.model !== undefined && req.model !== rt.rec.model;
     const modeChange = req.permissionMode !== undefined && req.permissionMode !== rt.rec.permissionMode;
     if (modeChange && !caps.permissionModes.includes(req.permissionMode!)) return { error: 'unsupported' };
-    if (effortChange && !rt.efforts.includes(req.effort!)) return { error: 'invalid-input' };
+    const effortError = validateEffort(req.effort, rt.efforts);
+    if (effortError) return { error: effortError };
     // A change the process cannot take live closes it (the next send resumes with the new value): never mid-turn.
     const proc = rt.live && rt.proc ? rt.proc : null;
-    const liveEffort = caps.liveEffort && typeof proc?.setEffort === 'function';
+    const liveEffort = caps.liveEffort && (!proc || typeof proc.setEffort === 'function');
     const restart = (effortChange && !liveEffort) || (modelChange && !caps.liveModel) || (modeChange && !caps.livePermissionMode);
     if (restart && (rt.status === 'running' || rt.status === 'waiting')) return { error: 'busy' };
+    // Changes to the same field may supersede one another using setSeq. Independent changes and
+    // prompts issue in arrival order once an idle process has decided whether it can stay attached.
+    const supersedes = (modelChange && rt.inFlight.model > 0) || (modeChange && rt.inFlight.permissionMode > 0) ||
+      (effortChange && rt.inFlight.effort > 0);
+    if (rt.controls.length || (!supersedes && this.awaitingIdleSet(rt))) {
+      return { wait: new Promise(reply => rt.controls.push({ req: { ...req }, reply })) };
+    }
     const patch: SessionPatch = {};
     if (effortChange) patch.effort = req.effort;
     if (modelChange) patch.model = req.model;
@@ -528,7 +597,41 @@ export class SessionManager {
     }
     patch.updatedAt = this.now();
     this.opts.repo.update(rt.rec.id, patch); // throws: nothing changed
+    // Claim all changed fields before any setter can re-enter the manager.
+    if (modelChange) rt.setSeq.model++;
+    if (modeChange) rt.setSeq.permissionMode++;
+    if (effortChange) rt.setSeq.effort++;
+    const gen = rt.gen;
     const waits: Promise<CtlFailure | null>[] = [];
+    let wait: Promise<CtlFailure | null> | undefined;
+    let needsRestart = false;
+    let finishEarly: ((failure: CtlFailure) => void) | undefined;
+    // Dispatch all fields before retiring the process, including fields after a synchronous throw.
+    // A queued start must read its options after the other fields have confirmed or rolled back.
+    const batch: SetBatch = {
+      gen, seq: { ...rt.setSeq }, retired: false, rejected: new Set(), pending: new Set(),
+      requestRestart: () => {
+        needsRestart = true;
+        if (!wait || rt.gen !== gen) return;
+        batch.retired = true;
+        this.detach(rt, {
+          wait: batch.pending.size ? wait : undefined,
+          cancel: () => {
+            for (const key of batch.pending) {
+              if (batch.seq[key] === rt.setSeq[key]) this.reconcile(rt, key, true);
+            }
+            finishEarly?.({ error: 'ended' });
+          },
+        });
+        if (rt.status === 'starting') rt.status = 'idle';
+        // Detach abandoned older RPCs. A sibling failure may have deferred its rollback behind one.
+        for (const key of batch.rejected) {
+          if (batch.seq[key] === rt.setSeq[key]) this.reconcile(rt, key);
+        }
+        this.drainControls(rt);
+        this.publish(rt);
+      },
+    };
     try {
       Object.assign(rt.rec, patch);
       if (patch.model !== undefined) rt.resolvedModel = null; // unknown until the next init
@@ -537,19 +640,26 @@ export class SessionManager {
         this.detach(rt);
         if (rt.status === 'starting') rt.status = 'idle';
       }
-      const live = rt.live && rt.proc ? rt.proc : null;
-      if (live && patch.model !== undefined) waits.push(this.confirm(rt, 'model', patch.model, () => live.setModel(patch.model!)));
+      const live = rt.proc;
+      if (live && patch.model !== undefined) waits.push(this.confirm(rt, batch, 'model', patch.model, () => live.setModel(patch.model!)));
       if (live && patch.permissionMode !== undefined) {
-        waits.push(this.confirm(rt, 'permissionMode', patch.permissionMode, () => live.setPermissionMode(patch.permissionMode!)));
+        waits.push(this.confirm(rt, batch, 'permissionMode', patch.permissionMode, () => live.setPermissionMode(patch.permissionMode!)));
       }
-      if (live && patch.effort !== undefined && live.setEffort) {
-        const setEffort = live.setEffort.bind(live);
-        waits.push(this.confirm(rt, 'effort', patch.effort, () => setEffort(patch.effort!)));
+      if (live?.setEffort && patch.effort !== undefined) {
+        waits.push(this.confirm(rt, batch, 'effort', patch.effort, () => live.setEffort!(patch.effort!)));
       }
+      wait = Promise.all(waits).then(rs => {
+        if (rt.gen === gen && !this.awaitingIdleSet(rt)) this.drainControls(rt);
+        return rs.find(r => r?.detail !== undefined) ?? rs.find(r => r !== null) ?? null;
+      });
+      if (waits.length > 1 && batch.pending.size) {
+        wait = Promise.race([wait, new Promise<CtlFailure>(resolve => { finishEarly = resolve; })]);
+      }
+      if (needsRestart) batch.requestRestart();
     } finally {
       this.publish(rt);
     }
-    return { wait: Promise.all(waits).then(rs => rs.find(r => r !== null) ?? null) };
+    return { wait };
   }
 
   /**
@@ -558,60 +668,84 @@ export class SessionManager {
    * wins. Only the newest change reports its rejection; an older one is superseded.
    */
   private confirm<K extends Confirmable>(
-    rt: Runtime, key: K, wanted: Runtime['confirmed'][K], call: () => Promise<void>,
+    rt: Runtime, batch: SetBatch, key: K, wanted: Runtime['confirmed'][K], call: () => Promise<void>,
   ): Promise<CtlFailure | null> {
-    const gen = rt.gen;
-    const seq = ++rt.setSeq[key];
+    const { gen } = batch;
+    const seq = batch.seq[key];
+    if (rt.gen !== gen || rt.setSeq[key] !== seq) return Promise.resolve(null);
     const reports = rt.modeReports;
     rt.inFlight[key]++;
-    // A newer process (or none) has its own state: nothing of this change applies to it.
-    const current = () => rt.gen === gen && !this.closed && rt.status !== 'ended';
-    let p: Promise<void>;
-    try { p = call(); } catch (error) { p = Promise.reject(error); }
-    return p.then(
-      () => {
-        if (!current()) return null;
-        rt.inFlight[key] = Math.max(0, rt.inFlight[key] - 1);
-        // The adapter reports an applied mode as a `mode` event in wire order (already in `confirmed`); the
-        // requested value is taken only when no mode was reported since the request.
-        const reported = key === 'permissionMode' && rt.modeReports !== reports;
-        if (!reported && seq > rt.confirmedSeq[key]) {
-          rt.confirmed[key] = wanted;
-          rt.confirmedSeq[key] = seq;
+    batch.pending.add(key);
+    // Only siblings of the set that retired the process may still settle. Its replacement waits for
+    // this batch, and an intervening offline set takes ownership of its field by advancing setSeq.
+    const current = () => !this.closed && rt.status !== 'ended' &&
+      (rt.gen === gen || (batch.retired && seq === rt.setSeq[key]));
+    const settled = () => {
+      batch.pending.delete(key);
+      if (rt.gen === gen) rt.inFlight[key]--;
+    };
+    const rejected = (error: unknown): CtlFailure | null => {
+      settled();
+      if (!current()) return null;
+      const latest = seq === rt.setSeq[key];
+      if (latest && error instanceof NeedsRestartError) {
+        if (!batch.retired && (rt.status === 'running' || rt.status === 'waiting')) {
+          return this.reconcile(rt, key, true) ?? { error: 'busy' };
         }
-        this.reconcile(rt, key);
+        rt.confirmed[key] = wanted;
+        rt.confirmedSeq[key] = seq;
+        batch.requestRestart();
         return null;
-      },
-      (error: unknown) => {
-        this.log(`set ${key} failed: ${message(error)}`);
-        if (!current()) return null;
-        rt.inFlight[key] = Math.max(0, rt.inFlight[key] - 1);
-        if (error instanceof NeedsRestartError && seq === rt.setSeq[key]) {
-          // Only a new process can take it: mid-turn it is refused (reverted); otherwise the value is kept and
-          // the process closed, the next send resumes with it.
-          if (rt.status === 'running' || rt.status === 'waiting') {
-            this.reconcile(rt, key);
-            return { error: 'busy' };
-          }
-          rt.confirmed[key] = wanted;
-          rt.confirmedSeq[key] = seq;
-          try {
-            this.detach(rt);
-            if (rt.status === 'starting') rt.status = 'idle';
-          } finally {
-            this.publish(rt);
-          }
-          return null;
+      }
+      if (latest) batch.rejected.add(key);
+      this.log(`set ${key} failed: ${message(error)}`);
+      this.reconcile(rt, key);
+      return latest ? { detail: message(error) } : null;
+    };
+    let p: Promise<void>;
+    try { p = call(); } catch (error) { return Promise.resolve(rejected(error)); }
+    return p.then(() => {
+      settled();
+      if (!current()) return null;
+      // A mode reported in wire order, including a later CLI change, wins over this promise.
+      const reported = key === 'permissionMode' && rt.modeReports !== reports;
+      if (!reported && seq > rt.confirmedSeq[key]) {
+        rt.confirmed[key] = wanted;
+        rt.confirmedSeq[key] = seq;
+      }
+      this.reconcile(rt, key);
+      return null;
+    }, rejected);
+  }
+
+  private awaitingIdleSet(rt: Runtime): boolean {
+    return !!rt.proc && !rt.proc.synchronousRestartCheck && (rt.status === 'idle' || rt.status === 'starting') &&
+      (rt.inFlight.model > 0 || rt.inFlight.permissionMode > 0 || rt.inFlight.effort > 0);
+  }
+
+  private drainControls(rt: Runtime, cancelled?: CtlError) {
+    if (!rt.controls.length) return;
+    const queued = rt.controls;
+    rt.controls = [];
+    for (const command of queued) {
+      if ('text' in command) {
+        try {
+          if (!cancelled && !this.send(rt.rec.id, command.text)) continue;
+        } catch (error) {
+          this.log(`queued send failed: ${message(error)}`);
         }
-        this.reconcile(rt, key);
-        return seq === rt.setSeq[key] ? { detail: message(error) } : null;
-      },
-    );
+        this.undelivered(rt, command.text);
+      } else if (cancelled) {
+        command.reply({ error: cancelled });
+      } else {
+        void this.setConfirmed(rt.rec.id, command.req).then(command.reply, error => command.reply({ detail: message(error) }));
+      }
+    }
   }
 
   /** With no live change of `key` in flight, makes the record (and the database) match `confirmed`. */
-  private reconcile(rt: Runtime, key: Confirmable) {
-    if (rt.inFlight[key] > 0 || rt.rec[key] === rt.confirmed[key]) return;
+  private reconcile(rt: Runtime, key: Confirmable, force = false): CtlFailure | null {
+    if ((!force && rt.inFlight[key] > 0) || rt.rec[key] === rt.confirmed[key]) return null;
     const patch: SessionPatch = key === 'model' ? { model: rt.confirmed.model }
       : key === 'effort' ? { effort: rt.confirmed.effort } : { permissionMode: rt.confirmed.permissionMode };
     try {
@@ -619,8 +753,10 @@ export class SessionManager {
       Object.assign(rt.rec, patch);
     } catch (error) {
       this.log(`update ${key} failed: ${message(error)}`);
+      return { detail: message(error) };
     }
-    this.publish(rt);
+    if (!this.closed) this.publish(rt);
+    return null;
   }
 
   end(sessionId: string): CtlError | null {
@@ -630,6 +766,7 @@ export class SessionManager {
     const now = this.now();
     this.opts.repo.update(rt.rec.id, { endedAt: now, updatedAt: now }); // throws: nothing changed
     rt.status = 'ended';
+    rt.finishClose?.();
     rt.rec.endedAt = now;
     rt.rec.updatedAt = now;
     try {
@@ -669,6 +806,7 @@ export class SessionManager {
   async closeAll(): Promise<void> {
     this.closed = true;
     for (const rt of this.sessions.values()) {
+      rt.finishClose?.();
       if (rt.usageTimer) clearTimeout(rt.usageTimer);
       rt.usageTimer = null;
       if (!rt.live) continue;
@@ -683,13 +821,13 @@ export class SessionManager {
 
   private runtime(rec: SessionRecord, status: CtlStatus): Runtime {
     return {
-      rec, status, live: false, proc: null, resolvedModel: null, gen: 0, initSeen: false, outbox: [], closing: null, pending: [],
+      rec, status, live: false, proc: null, resolvedModel: null, gen: 0, initSeen: false, outbox: [], controls: [], closing: null, finishClose: null, pending: [],
       turns: 0, sentCount: 0, endedCount: 0, abortedCount: 0, abortExpected: null,
       conversation: null, confirmed: { model: rec.model, permissionMode: rec.permissionMode, effort: rec.effort },
       inFlight: { model: 0, permissionMode: 0, effort: 0 }, setSeq: { model: 0, permissionMode: 0, effort: 0 },
       confirmedSeq: { model: 0, permissionMode: 0, effort: 0 }, modeReports: 0, cancelled: new Set(),
       models: [], efforts: [...KNOWN_EFFORTS[rec.provider]], capabilities: copyCapabilities(PROVIDER_CAPABILITIES[rec.provider]),
-      adoptId: false, tokens: null, contextWindow: null, usageTimer: null, costUsd: null, lastSeq: -1,
+      tokens: null, contextWindow: null, usageTimer: null, costUsd: null, lastSeq: -1,
       titled: rec.title !== defaultTitle(rec.cwd), deltaText: '', deltaTimer: null,
     };
   }
@@ -716,7 +854,8 @@ export class SessionManager {
     return {
       id: r.id, provider: r.provider, nativeId: r.nativeId, cwd: r.cwd, title: r.title, model: r.model,
       resolvedModel: rt.resolvedModel, effort: r.effort,
-      permissionMode: r.permissionMode, status: rt.status, live: rt.live,
+      permissionMode: r.permissionMode, status: (rt.status === 'idle' || rt.status === 'starting') && rt.controls.some(c => 'text' in c)
+        ? 'running' : rt.status, live: rt.live,
       models: rt.models.map(m => ({ ...m })), efforts: [...rt.efforts], pending: rt.pending.map(copyPending),
       capabilities: copyCapabilities(rt.capabilities), tokens: rt.tokens, contextWindow: rt.contextWindow,
       costUsd: rt.costUsd, createdAt: r.createdAt, endedAt: r.endedAt,
@@ -764,7 +903,7 @@ export class SessionManager {
   }
 
   /** Detaches the current process (its later events are ignored) and closes it. Status is the caller's. */
-  private detach(rt: Runtime) {
+  private detach(rt: Runtime, retiring?: SetRetirement) {
     rt.gen++;
     const proc = rt.proc;
     rt.proc = null;
@@ -772,7 +911,8 @@ export class SessionManager {
     rt.turns = 0;
     rt.inFlight = { model: 0, permissionMode: 0, effort: 0 };
     // Close first: a failing database write below must never leak the child process.
-    if (proc) this.trackClose(rt, proc);
+    if (proc) this.trackClose(rt, proc, retiring);
+    if (!retiring) this.drainControls(rt, this.closed || rt.status === 'ended' ? 'ended' : 'spawn-failed');
     this.dropOutbox(rt);
     try { this.cancelPending(rt); } catch (error) { this.log(`cancel approvals failed: ${message(error)}`); }
     if (rt.deltaText !== '' || rt.deltaTimer !== null) this.resetDelta(rt, 'always');
@@ -792,14 +932,29 @@ export class SessionManager {
     return false;
   }
 
-  private trackClose(rt: Runtime, proc: ProviderSession) {
-    let closing: Promise<void>;
-    try {
-      closing = proc.close().catch(error => this.log(`close failed: ${message(error)}`));
-    } catch (error) {
-      this.log(`close failed: ${message(error)}`);
-      return;
-    }
+  private trackClose(rt: Runtime, proc: ProviderSession, retiring?: SetRetirement) {
+    const close = () => {
+      try { return proc.close().catch(error => this.log(`close failed: ${message(error)}`)); }
+      catch (error) { this.log(`close failed: ${message(error)}`); }
+    };
+    // Closing the transport would reject healthy sibling RPCs. Let them finish first, unless the
+    // session is ended or the manager shuts down. In either case the child is closed exactly once.
+    const wait = retiring?.wait;
+    const closing = wait ? new Promise<void>(resolve => {
+      const finish = (forced: boolean) => {
+        if (rt.finishClose !== cancel) return;
+        rt.finishClose = null;
+        try {
+          if (forced) retiring.cancel();
+        } finally {
+          resolve(close());
+        }
+      };
+      const cancel = () => finish(true);
+      rt.finishClose = cancel;
+      void wait.then(() => finish(false), () => finish(false));
+    }) : close();
+    if (!closing) return; // a synchronous close failure leaves nothing to wait for
     const tracked: Promise<void> = closing.then(() => {
       this.closings.delete(tracked);
       if (rt.closing === tracked) rt.closing = null;
@@ -815,8 +970,21 @@ export class SessionManager {
   private dropOutbox(rt: Runtime) {
     const dropped = rt.outbox;
     rt.outbox = [];
-    for (const text of dropped) {
-      this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text), undelivered: true }));
+    for (const text of dropped) this.undelivered(rt, text);
+  }
+
+  private undelivered(rt: Runtime, text: string) {
+    this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text), undelivered: true }));
+  }
+
+  /** Searches history newest first. Dropped prompts can span multiple pages. */
+  private latestItem(id: string, matches: (item: ChatItem) => boolean): ChatItem | undefined {
+    let before: number | null = null;
+    for (;;) {
+      const page = this.opts.repo.page(id, before, CHAT_PAGE);
+      const found = page.items.findLast(matches);
+      if (found || !page.hasMore || !page.items.length) return found;
+      before = page.items[0].seq;
     }
   }
 
@@ -826,13 +994,7 @@ export class SessionManager {
     // A Claude id differing from ours came from a fork: a conversation exists.
     if (rt.capabilities.chooseSessionId && rt.rec.nativeId !== rt.rec.id) return (rt.conversation = true);
     try {
-      let before: number | null = null;
-      for (;;) {
-        const { items, hasMore } = this.opts.repo.page(rt.rec.id, before, CHAT_PAGE);
-        if (items.some(i => i.kind === 'user' && i.undelivered !== true)) return (rt.conversation = true);
-        if (!hasMore || items.length === 0) return (rt.conversation = false);
-        before = Math.min(...items.map(i => i.seq));
-      }
+      return (rt.conversation = !!this.latestItem(rt.rec.id, i => i.kind === 'user' && !i.undelivered));
     } catch (error) {
       this.log(`history lookup failed: ${message(error)}`);
       return true; // a resume of a missing session fails visibly; a fresh start would lose the conversation
@@ -862,11 +1024,16 @@ export class SessionManager {
       const choose = rt.capabilities.chooseSessionId;
       const resume = (choose || r.nativeId !== '') && this.conversationStarted(rt);
       const sessionId = choose || resume ? r.nativeId : null;
-      rt.adoptId = sessionId === null;
-      // A new native session has no conversation until a prompt reaches it (write() sets it).
-      if (sessionId === null) rt.conversation = false;
       let proc: ProviderSession;
       try {
+        if (sessionId === null) {
+          // A prompt can reach this process before init. A crash must never resume the abandoned thread.
+          if (r.nativeId !== '') this.opts.repo.update(r.id, { nativeId: '' });
+          r.nativeId = '';
+          rt.conversation = false;
+        }
+        // start() can synchronously emit requests and cancellations for the new process.
+        rt.cancelled.clear();
         proc = adapter.start(
           { cwd: r.cwd, model: r.model, effort: r.effort, permissionMode: r.permissionMode, sessionId, resume },
           e => this.onEvent(rt, gen, e),
@@ -928,23 +1095,17 @@ export class SessionManager {
         if (e.models.length > 0) rt.models = e.models.map(m => ({ ...m }));
         if (e.efforts) rt.efforts = [...e.efforts];
         if (rt.status === 'starting') rt.status = 'idle';
-        const adopt = rt.adoptId || rt.rec.nativeId === '';
-        rt.adoptId = false;
         try {
           if (e.nativeId === '') {
             this.log('init without a native id');
-          } else if (adopt) {
-            // A new native session (started without an id): its id is ours to keep, not a fork.
-            if (e.nativeId !== rt.rec.nativeId) {
-              this.opts.repo.update(rt.rec.id, { nativeId: e.nativeId });
-              rt.rec.nativeId = e.nativeId;
-            }
           } else if (e.nativeId !== rt.rec.nativeId) {
-            // --resume copied a session that was running elsewhere: follow the new id.
-            rt.rec.nativeId = e.nativeId;
-            rt.conversation = true;
+            const fork = rt.rec.nativeId !== '';
             this.opts.repo.update(rt.rec.id, { nativeId: e.nativeId });
-            this.append(rt, { kind: 'notice', code: 'forked' });
+            rt.rec.nativeId = e.nativeId;
+            if (fork) {
+              rt.conversation = true;
+              this.append(rt, { kind: 'notice', code: 'forked' });
+            }
           }
         } finally {
           this.publish(rt);
@@ -982,6 +1143,7 @@ export class SessionManager {
         return;
       case 'approval.request': {
         if (rt.pending.some(p => p.id === e.ask.id)) return;
+        rt.cancelled.delete(e.ask.id);
         rt.pending.push(this.pendingFrom(rt, e.ask));
         rt.status = 'waiting';
         this.publish(rt);
@@ -1015,6 +1177,7 @@ export class SessionManager {
         rt.inFlight = { model: 0, permissionMode: 0, effort: 0 };
         rt.status = inTurn || e.code !== 0 ? 'error' : 'idle';
         try {
+          this.drainControls(rt, 'spawn-failed');
           this.safe('drop outbox', () => this.dropOutbox(rt));
           this.safe('cancel approvals', () => this.cancelPending(rt));
           this.resetDelta(rt, 'ifAny');
@@ -1049,6 +1212,7 @@ export class SessionManager {
         rt.contextWindow = finiteOrNull(e.contextWindow);
         if (rt.usageTimer) return;
         rt.usageTimer = setTimeout(() => {
+          if (rt.gen !== gen || this.closed) return;
           rt.usageTimer = null;
           this.publish(rt);
         }, DELTA_MS);

@@ -622,6 +622,7 @@ function startSession(
   }
 
   return {
+    synchronousRestartCheck: true,
     send(text) {
       if (exited) return false
       return write(encodeUserMessage(text))

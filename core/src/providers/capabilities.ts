@@ -22,7 +22,7 @@ export const PROVIDER_CAPABILITIES: Readonly<Record<Provider, Readonly<ProviderC
 /** Efforts known without a resolved adapter. Codex reports them per model at init. agy: `thought_level` values. */
 export const KNOWN_EFFORTS: Readonly<Record<Provider, readonly string[]>> = {
   claude: CLAUDE_EFFORTS,
-  codex: [],
+  codex: ['low', 'medium', 'high', 'xhigh'],
   agy: ['low', 'medium', 'high', 'xhigh'],
 }
 
