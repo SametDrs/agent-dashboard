@@ -1,0 +1,14 @@
+{"dir":"note","text":"SYNTHETIC: stream text and wait for cancellation with one permission pending."}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":1,"method":"initialize"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":2,"method":"session/new"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":2,"result":{"sessionId":"test-session"}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":3,"method":"session/set_model"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":3,"result":{}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":4,"method":"session/prompt"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"test-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Work"}}}}}
+{"dir":"out","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"test-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ing"}}}}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":"permission","method":"session/request_permission","params":{"sessionId":"test-session","toolCall":{"toolCallId":"test-command","kind":"execute","title":"echo example"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":"permission","result":{"outcome":{"outcome":"cancelled"}}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","method":"session/cancel"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":4,"result":{"stopReason":"cancelled"}}}

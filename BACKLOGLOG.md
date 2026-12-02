@@ -2,6 +2,15 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-02 — Phase 3 Task 8: e2e Codex and agy control with fake CLIs
+
+- Commit: see git log: test: e2e codex and agy control with fake CLIs. Writer: Codex Sol high. Reviewer: the manager's checks only (test-only diff).
+- `e2e/control-multi.spec.ts` has 11 cases. For each of Codex and agy: stream, allow + badge, Stop with a pending approval, restart resume (the first session request is `thread/resume` or `session/load` with the same id, and no chat items are duplicated), and no orphan process. It also checks that Codex is disabled when its CLI is missing.
+- New synthetic fixtures in `e2e/fixtures/`: `codex-resume`, `codex-stop`, `agy-load`, `agy-stop`.
+- `npm run e2e`: 24 passed on 3 runs in a row.
+  - Before Task 8, `app.spec.ts` "window opens..." timed out once at 60 s on the first run, then passed alone and on all 3 runs. It may be cold-start flakiness.
+- Electron does not start inside the Codex `workspace-write` sandbox (startup error `0x80000003`). The manager runs Playwright.
+
 ## 2026-12-02 — Phase 3 Tasks 5-7 (Codex adapter, agy adapter, control UI)
 
 - Built in parallel worktrees from `390128b` and merged into `v2` as `p3-t5`, `p3-t6` and `p3-t7`. The `core/src/hub.ts` `adapterFor` conflict was resolved by hand.

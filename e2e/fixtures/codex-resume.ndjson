@@ -1,0 +1,13 @@
+{"dir":"note","text":"SYNTHETIC: resume the anonymized new-thread fixture's ID, then answer one new turn."}
+{"dir":"in","msg":{"id":1,"method":"initialize"}}
+{"dir":"out","msg":{"id":1,"result":{"userAgent":"synthetic-codex/0.172.0"}}}
+{"dir":"in","msg":{"method":"initialized"}}
+{"dir":"in","msg":{"id":2,"method":"model/list"}}
+{"dir":"out","msg":{"id":2,"result":{"data":[]}}}
+{"dir":"in","msg":{"id":3,"method":"thread/resume"}}
+{"dir":"out","msg":{"id":3,"result":{"thread":{"id":"00000000-0000-4000-8000-000000000002","turns":[]},"model":"test-model"}}}
+{"dir":"in","msg":{"id":4,"method":"turn/start"}}
+{"dir":"out","msg":{"id":4,"result":{"turn":{"id":"test-resumed-turn"}}}}
+{"dir":"out","msg":{"method":"item/agentMessage/delta","params":{"threadId":"00000000-0000-4000-8000-000000000002","turnId":"test-resumed-turn","delta":"again"}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"00000000-0000-4000-8000-000000000002","turnId":"test-resumed-turn","item":{"type":"agentMessage","id":"test-reply","text":"again"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"threadId":"00000000-0000-4000-8000-000000000002","turn":{"id":"test-resumed-turn","status":"completed","durationMs":null}}}}

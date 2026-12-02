@@ -1,0 +1,12 @@
+{"dir":"note","text":"SYNTHETIC: a load-only agent replays the prior prompt and reply before accepting a new turn."}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":1,"method":"initialize"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":2,"method":"session/load"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}}}}
+{"dir":"out","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":2,"result":{"sessionId":"00000000-0000-4000-8000-000000000001"}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":3,"method":"session/set_model"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":3,"result":{}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":4,"method":"session/prompt"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"again"}}}}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}}

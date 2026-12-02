@@ -1,0 +1,17 @@
+{"dir":"note","text":"SYNTHETIC: stream text and wait on one approval until the active turn is interrupted."}
+{"dir":"in","msg":{"id":1,"method":"initialize"}}
+{"dir":"out","msg":{"id":1,"result":{"userAgent":"synthetic-codex/0.172.0"}}}
+{"dir":"in","msg":{"method":"initialized"}}
+{"dir":"in","msg":{"id":2,"method":"model/list"}}
+{"dir":"out","msg":{"id":2,"result":{"data":[]}}}
+{"dir":"in","msg":{"id":3,"method":"thread/start"}}
+{"dir":"out","msg":{"id":3,"result":{"thread":{"id":"test-thread"},"model":"test-model"}}}
+{"dir":"in","msg":{"id":4,"method":"turn/start"}}
+{"dir":"out","msg":{"id":4,"result":{"turn":{"id":"test-turn"}}}}
+{"dir":"out","msg":{"method":"item/agentMessage/delta","params":{"threadId":"test-thread","turnId":"test-turn","delta":"Work"}}}
+{"dir":"out","msg":{"method":"item/agentMessage/delta","params":{"threadId":"test-thread","turnId":"test-turn","delta":"ing"}}}
+{"dir":"out","msg":{"id":0,"method":"item/commandExecution/requestApproval","params":{"threadId":"test-thread","turnId":"test-turn","itemId":"test-command","command":"echo example"}}}
+{"dir":"in","msg":{"id":0,"result":{"decision":"cancel"}}}
+{"dir":"in","msg":{"id":5,"method":"turn/interrupt"}}
+{"dir":"out","msg":{"id":5,"result":{}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"threadId":"test-thread","turn":{"id":"test-turn","status":"interrupted","durationMs":null}}}}
