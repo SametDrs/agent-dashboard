@@ -4,25 +4,25 @@ import ts from 'typescript'
 import { expect, it } from 'vitest'
 
 const sdk = '@agentclientprotocol/sdk'
-const isSdk = (node: ts.Node | undefined) => node && ts.isStringLiteralLike(node)
-  && (node.text === sdk || node.text.startsWith(sdk + '/'))
+// Any string literal or template fragment naming the SDK scope is a runtime reference, unless it
+// is the specifier of an `import type` / `export type` declaration. This catches
+// require, require.resolve, createRequire(...)(...), module.require, aliases via
+// a constant and split literals such as '@agentclientprotocol/' + 'sdk'.
+const namesSdk = (node: ts.Node) =>
+  (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) && node.text.includes('@agentclientprotocol')
 
-function moduleToCheck(node: ts.Node): ts.Node | undefined {
-  if (ts.isImportDeclaration(node) && !node.importClause?.isTypeOnly) return node.moduleSpecifier
-  if (ts.isExportDeclaration(node) && !node.isTypeOnly) return node.moduleSpecifier
-  if (ts.isExternalModuleReference(node)) return node.expression
-  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) return node.argument.literal
-  if (ts.isCallExpression(node)) {
-    const fn = node.expression
-    if (fn.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(fn) && fn.text === 'require')) return node.arguments[0]
-  }
+function isTypeOnlySpecifier(node: ts.Node): boolean {
+  const parent = node.parent
+  if (ts.isImportDeclaration(parent)) return parent.moduleSpecifier === node && Boolean(parent.importClause?.isTypeOnly)
+  if (ts.isExportDeclaration(parent)) return parent.moduleSpecifier === node && parent.isTypeOnly
+  return false
 }
 
 function forbiddenImports(source: string, file: string): string[] {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest)
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
   const hits: string[] = []
   function visit(node: ts.Node): void {
-    if (isSdk(moduleToCheck(node))) {
+    if (namesSdk(node) && !isTypeOnlySpecifier(node)) {
       hits.push(file + ':' + (tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1))
     }
     ts.forEachChild(node, visit)
@@ -35,9 +35,20 @@ it('detects SDK references that bypass import type', () => {
   for (const use of [
     "import * as acp from 'SDK'", "import 'SDK'", "import { type Client } from 'SDK'",
     "export * from 'SDK/v1'", "import acp = require('SDK')", "await import('SDK')", "require('SDK')",
-    "type T = import('SDK').Client",
+    "type T = import('SDK').Client", "require.resolve('SDK')", "createRequire(import.meta.url)('SDK')",
+    "const load = createRequire(import.meta.url); load('SDK')", "module.require('SDK')",
+    "const name = 'SDK'; require(name)", "require(`SDK`)", "require('@agentclientprotocol/' + 'sdk')",
   ]) expect(forbiddenImports(use.replace('SDK', sdk), 'sample.ts'), use).toHaveLength(1)
   expect(forbiddenImports(`import type { Client } from '${sdk}'; // require('${sdk}')`, 'sample.ts')).toEqual([])
+  expect(forbiddenImports(`export type { Client } from '${sdk}/v1'`, 'sample.ts')).toEqual([])
+})
+
+it.each([
+  "require(`@agentclientprotocol/${'sdk'}`)",
+  "require(`${prefix}@agentclientprotocol/${'sdk'}`)",
+  "require(`${prefix}@agentclientprotocol/sdk`)",
+])('detects SDK references in template fragments: %s', (source) => {
+  expect(forbiddenImports(source, 'sample.ts')).toEqual(['sample.ts:1'])
 })
 
 it('every import of @agentclientprotocol/sdk under core/src is import type', () => {

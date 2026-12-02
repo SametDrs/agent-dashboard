@@ -9,37 +9,10 @@
 - Phase 2 done: branch review (reviewer-critical + Neon high) and two fix rounds committed, manual smoke with the real `claude` passed, `v2` fast-forwarded to `main`. Next: write the phase 3 plan (spec `docs/superpowers/specs/2026-11-30-agent-dashboard-v2-design.md`).
 - Phase 3 plan written (`docs/superpowers/plans/2026-11-30-v2-phase3-codex-agy-control.md`). Phase 3 Task 1 done (Codex app-server probe, pinned bindings, fixtures, research doc); Codex quota ran out after 1 turn, so the turn fixtures are synthetic. Phase 3 Task 2 done (agy ACP probe, fixtures `core/test/fixtures/agy-acp/`, research doc; 9 of 10 agy turns). Next: phase 3 Task 3 (provider-neutral core).
 - Phase 3 Task 3 done (provider-neutral core: `ProviderCapabilities`, `NeedsRestartError`, `cli-not-found`/`unsupported`, `providers` snapshot/message, native_id '' rule, `codexPath`/`agyPath`, Claude `approval.cancelled` + normalized questions).
-- Phase 3 Task 4 done in the working tree (JSON-RPC peer, Codex and agy binary resolvers, fixture-replay CLI). Next is phase 3 Task 5 (Codex adapter).
-- Paused 2026-12-01. Task 3 review fixes are committed (`6f0d85a`) and so is Task 4 (`7dd8cc2`). The Codex workspace ran out of credits during the Task 3 fixes; the work was finished and the tests were green. The user is switching the Codex account.
-- Routing from now on (user rule, 2026-11-30, tri-orchestration skill):
-  - main coding on Codex (Astra/Sol)
-  - reviews and simple work on agy (Neon/Hydrogen)
-  - no Claude models for development
-- Resume with:
-  1. Fix the Task 4 Neon high review findings below. Codex writes, then the manager re-verifies.
-  2. Task 5 (Codex adapter), then Tasks 6-8 and the phase end.
+- Phase 3 Task 4 done (`7dd8cc2`), and its review findings are fixed. The fixes went through two Neon high review rounds and are committed with this update. Next is phase 3 Task 5 (Codex adapter), then Tasks 6-8 and the phase end.
+- Routing (user, 2026-12-02): Codex is back in rotation, but Astra runs at medium effort at most. Codex (Sol) does the main coding, agy (Neon/Hydrogen) does reviews and simple work, and Claude subagents handle critical work.
 - Codex and agy capabilities stay provisional until Tasks 5-6. Task 7 updates the provider name in the exited and spawn-failure notices.
-- Task 4 review findings (Neon high, 2026-12-01), not fixed yet:
-  - high: `core/src/providers/jsonrpc.ts` `deliver()`/`answer()` run handlers synchronously, while a response resolves in a microtask.
-    - So a notification or request that follows a response in the same chunk reaches its handler before `await peer.request()` resumes.
-    - Examples: agy `session/load` response + live `session/update`; Codex `turn/start` response + `turn/started` or an approval request.
-    - `core/test/jsonrpc.test.ts:71` masks it with `await done`.
-  - high: `core/src/providers/resolveBinary.ts` `findVendorExe` uses `Dirent.isDirectory()`/`isFile()`. These are false for symlinks and NTFS junctions (pnpm, Volta, `npm link`), so Codex is not found.
-  - med: `jsonrpc.ts` `request()` always arms a 30 s timeout and has no way to turn it off.
-    - agy `session/prompt` spans a whole turn, including approval waits.
-    - `timeoutMs: 0` rejects at once.
-    - Values above 2^31-1 fire after 1 ms.
-  - med: `resolveBinary.ts` picks the first `vendor/*/bin/codex.exe` without checking `process.arch` (arm64 vs x64).
-  - med?: `core/test/helpers/fakeJsonRpc.mjs` imports `../../src/providers/ndjson.ts` directly. On a Node without type stripping this fails, and it may print an ExperimentalWarning to stderr. Check before the Task 8 e2e.
-  - low:
-    - `answer()` does not log a handler throw.
-    - An awaited handler result `'unsupported'` turns into -32601.
-    - The fake's `matches()` accepts an error reply where the fixture expects a result.
-    - On stdin EOF the fake skips trailing `exit` steps, and `--exit-after 0` still writes one line.
-    - `acpTypeOnly.test.ts` misses `require.resolve` and `createRequire`.
-    - The `--exit-after 1` test in `jsonrpc.test.ts` has no `child.stdin` error listener (EPIPE flake).
-    - The deep-nesting test overflows `JSON.parse` before it reaches `replyId`.
-- Blockers: Codex workspace out of credits (affects only re-recording).
+- Blockers: none.
 
 ## Phase 1 tasks
 
@@ -74,6 +47,10 @@
 - [ ] 5-8 see the phase 3 plan (next: 5)
 
 ## Deferred from phase 3
+
+- `RpcPeer` (`core/src/providers/jsonrpc.ts`) has no backpressure. Each settled response costs one `setImmediate` turn, so a CLI that sends responses faster than that grows the inbox without limit.
+- The post-response pause in `RpcPeer` only covers the caller's microtask continuation. If a caller does more async I/O after `await peer.request()` before it registers its state, later messages can still reach their handlers first. Adapters must register state synchronously after the await.
+- The circular-junction test in `resolveBinary.test.ts` falls back to a simulated realpath when the OS refuses to create a junction (sandbox). It covers real junctions only where creating them is allowed.
 
 - Re-record Codex turn fixtures with a real account once credits are back: `new-thread`, `command-approval-accept`, `command-approval-decline`, `file-change-approval`, `accept-for-session`, `interrupt`, `resume` (all marked `"synthetic": true`; generator `core/scripts/synth-codex-fixtures.ts`), and add `user-input` if `item/tool/requestUserInput` can be provoked. Unverified until then: which approval requests 0.172 sends (v2 vs legacy), `serverRequest/resolved` timing, `turn/interrupt` result and final status, steer response, `thread/settings/updated`, `acceptForSession` persistence. Run `PROBE_MODEL=gpt-6-luna PROBE_EFFORT=low npx tsx core/scripts/probe-codex-app-server.ts <rawDir> <scenario>`, then `redact-fixture.ts <rawDir> <dir> codex`.
 

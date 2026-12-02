@@ -1,7 +1,32 @@
 // Replays a Codex app-server or agy ACP transcript. Stdin may arrive ahead of
 // the recording. CLI request ids belong to a separate namespace from client ids.
 import { readFileSync } from 'node:fs'
-import { createLineReader } from '../../src/providers/ndjson.ts'
+import { StringDecoder } from 'node:string_decoder'
+
+// Plain JS on purpose: importing core's ndjson.ts would need Node type stripping,
+// which older Node or Electron-as-Node runtimes lack (or warn about on stderr).
+function createLineReader(onLine) {
+  const decoder = new StringDecoder('utf8')
+  let buf = ''
+  const emit = raw => {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+    if (line.length > 0) onLine(line)
+  }
+  return {
+    push(chunk) {
+      buf += decoder.write(chunk)
+      let i
+      while ((i = buf.indexOf('\n')) >= 0) {
+        emit(buf.slice(0, i))
+        buf = buf.slice(i + 1)
+      }
+    },
+    end() {
+      emit(buf + decoder.end())
+      buf = ''
+    },
+  }
+}
 
 const argv = process.argv.slice(2)
 const flag = name => {
@@ -13,14 +38,24 @@ if (!fixture) {
   process.stderr.write('fakeJsonRpc: --fixture missing\n')
   process.exit(2)
 }
-const exitAfter = Number(flag('--exit-after') ?? Infinity)
+let exitAfter = Infinity
+if (argv.includes('--exit-after')) {
+  const value = flag('--exit-after')?.trim()
+  exitAfter = value ? Number(value) : NaN
+  if (!Number.isFinite(exitAfter)) {
+    process.stderr.write('fakeJsonRpc: --exit-after requires a finite number\n')
+    process.exit(2)
+  }
+}
 const garbage = argv.includes('--garbage')
 
 function matches(expected, got) {
   if (expected.method !== undefined) {
     return got.method === expected.method && (got.id === undefined) === (expected.id === undefined)
   }
-  return got.method === undefined && got.id === expected.id && ('result' in got || 'error' in got)
+  // A reply matches only with the same kind: result for result, error for error.
+  return got.method === undefined && got.id === expected.id
+    && ('result' in got) === ('result' in expected) && ('error' in got) === ('error' in expected)
 }
 
 async function main() {
@@ -50,14 +85,24 @@ async function main() {
 
   const write = (stream, line) => new Promise((resolve, reject) =>
     stream.write(line + '\n', err => err ? reject(err) : resolve()))
+  const fail = async () => {
+    await write(process.stderr, 'boom')
+    process.exit(3)
+  }
+  if (exitAfter <= 0) await fail()
   await write(process.stdout, JSON.stringify({ method: 'fake/argv', params: { argv, cwd: process.cwd() } }))
 
   let count = 0
   const clientIds = new Map()
+  let starved = false // stdin ended before an expected input; only exit steps still apply
   for (const step of steps) {
+    if (starved && step.dir !== 'exit') continue
     if (step.dir === 'in') {
       const got = await waitFor(step.msg)
-      if (!got) break
+      if (!got) {
+        starved = true
+        continue
+      }
       if (step.msg.method !== undefined && step.msg.id !== undefined) clientIds.set(step.msg.id, got.id)
     } else if (step.dir === 'out') {
       let msg = step.msg
@@ -68,10 +113,7 @@ async function main() {
       }
       if (garbage) await write(process.stdout, `garbage line ${count} {not json`)
       await write(process.stdout, msg === undefined ? String(step.raw) : JSON.stringify(msg))
-      if (++count >= exitAfter) {
-        await write(process.stderr, 'boom')
-        process.exit(3)
-      }
+      if (++count >= exitAfter) await fail()
     } else if (step.dir === 'err') {
       await write(process.stderr, String(step.raw))
     } else if (step.dir === 'exit') {

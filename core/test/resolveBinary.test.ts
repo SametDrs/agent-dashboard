@@ -1,13 +1,29 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveAgyBinary, resolveClaudeBinary, resolveCodexBinary } from '../src/providers/resolveBinary'
+
+const simulatedRealpaths = vi.hoisted(() => new Map<string, string>())
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...fs,
+    readdirSync: vi.fn(fs.readdirSync),
+    realpathSync: (dir: string) => fs.realpathSync(simulatedRealpaths.get(dir) ?? dir),
+  }
+})
 
 const dirs: string[] = []
 afterEach(() => {
+  simulatedRealpaths.clear()
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
+
+function linksUnavailable(error: unknown): boolean {
+  const { code } = error as NodeJS.ErrnoException
+  return code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP'
+}
 
 function binDir(files: string[]): string {
   const root = mkdtempSync(join(tmpdir(), 'ad-bin-'))
@@ -18,8 +34,8 @@ function binDir(files: string[]): string {
   return d
 }
 
-function vendorExe(dir: string, prefix: string[]): string {
-  const bin = join(dir, 'node_modules', '@openai', ...prefix, 'vendor', 'x86_64-pc-windows-msvc', 'bin')
+function vendorExe(dir: string, prefix: string[], triple = 'x86_64-pc-windows-msvc'): string {
+  const bin = join(dir, 'node_modules', '@openai', ...prefix, 'vendor', triple, 'bin')
   mkdirSync(bin, { recursive: true })
   const exe = join(bin, 'codex.exe')
   writeFileSync(exe, '')
@@ -38,8 +54,110 @@ describe('Codex and agy binary resolution', () => {
     const empty = binDir(['codex.cmd'])
     const shim = binDir(['codex.cmd'])
     const exe = vendorExe(shim, ['codex', 'node_modules', '@openai', 'codex-win32-x64'])
-    expect(resolveCodexBinary('', { PATH: [empty, shim].join(';') }, 'win32')).toBe(exe)
+    expect(resolveCodexBinary('', { PATH: [empty, shim].join(';') }, 'win32', 'x64')).toBe(exe)
   })
+
+  it('codex.cmd follows symlink/junction vendor directories', ({ skip }) => {
+    const shim = binDir(['codex.cmd'])
+    const store = mkdtempSync(join(tmpdir(), 'ad-store-'))
+    dirs.push(store)
+    const realPkg = join(store, 'codex-pkg')
+    const realBin = join(realPkg, 'vendor', 'x86_64-pc-windows-msvc', 'bin')
+    mkdirSync(realBin, { recursive: true })
+    writeFileSync(join(realBin, 'codex.exe'), '')
+
+    const scope = join(shim, 'node_modules', '@openai')
+    mkdirSync(scope, { recursive: true })
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    const brokenTarget = join(store, 'missing-pkg')
+    mkdirSync(brokenTarget)
+    try {
+      symlinkSync(brokenTarget, join(scope, 'codex-broken'), linkType)
+      symlinkSync(realPkg, join(scope, 'codex'), linkType)
+    } catch (error) {
+      if (linksUnavailable(error)) return skip('Filesystem links are unavailable')
+      throw error
+    }
+    renameSync(brokenTarget, join(store, 'moved-pkg'))
+
+    expect(resolveCodexBinary('', { PATH: shim }, 'win32', 'x64')).toBe(
+      join(scope, 'codex', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe'),
+    )
+  })
+
+  it('codex.cmd skips a circular junction without reading the same directory again', () => {
+    const shim = binDir(['codex.cmd'])
+    const scope = join(shim, 'node_modules', '@openai')
+    const pkg = join(scope, 'codex')
+    const loop = join(pkg, 'loop')
+    mkdirSync(pkg, { recursive: true })
+    try {
+      symlinkSync(pkg, loop, 'junction')
+    } catch (error) {
+      if (!linksUnavailable(error)) throw error
+      mkdirSync(loop)
+      simulatedRealpaths.set(loop, pkg)
+    }
+
+    vi.mocked(readdirSync).mockClear()
+    expect(resolveCodexBinary('', { PATH: shim }, 'win32', 'x64')).toBeNull()
+    expect(vi.mocked(readdirSync).mock.calls.map(([dir]) => dir)).toEqual([scope, pkg])
+  })
+
+  it('codex.cmd revisits a package first reached too deep to find its vendor exe', () => {
+    const shim = binDir(['codex.cmd'])
+    const exe = vendorExe(shim, ['codex-win32-x64'])
+    const scope = join(shim, 'node_modules', '@openai')
+    // Depth-first order reaches codex-a/... first; its deepest dir resolves to the real package
+    // at a depth where vendor/<triple>/bin is past the depth cap.
+    const deep = join(scope, 'codex-a', 'b', 'c', 'd', 'e', 'f')
+    mkdirSync(deep, { recursive: true })
+    simulatedRealpaths.set(deep, join(scope, 'codex-win32-x64'))
+    expect(resolveCodexBinary('', { PATH: shim }, 'win32', 'x64')).toBe(exe)
+  })
+
+  it('codex.cmd prefers vendor dir matching arch within a PATH directory', () => {
+    const shim = binDir(['codex.cmd'])
+    const armExe = vendorExe(shim, ['codex'], 'aarch64-pc-windows-msvc')
+    const x64Exe = vendorExe(shim, ['codex'], 'x86_64-pc-windows-msvc')
+    expect(resolveCodexBinary('', { PATH: shim }, 'win32', 'x64')).toBe(x64Exe)
+    expect(resolveCodexBinary('', { PATH: shim }, 'win32', 'arm64')).toBe(armExe)
+
+    const splitShim = binDir(['codex.cmd'])
+    const splitArm = vendorExe(splitShim, ['codex-win32-arm64'], 'aarch64-pc-windows-msvc')
+    const splitX64 = vendorExe(splitShim, ['codex-win32-x64'], 'x86_64-pc-windows-msvc')
+    expect(resolveCodexBinary('', { PATH: splitShim }, 'win32', 'x64')).toBe(splitX64)
+    expect(resolveCodexBinary('', { PATH: splitShim }, 'win32', 'arm64')).toBe(splitArm)
+  })
+
+  it('codex.cmd searches later PATH directories for a native binary before using x64 emulation', () => {
+    const x64Shim = binDir(['codex.cmd'])
+    const armShim = binDir(['codex.cmd'])
+    const x64Exe = vendorExe(x64Shim, ['codex'])
+    const armExe = vendorExe(armShim, ['codex'], 'aarch64-pc-windows-msvc')
+    expect(resolveCodexBinary('', { PATH: [x64Shim, armShim].join(';') }, 'win32', 'arm64')).toBe(armExe)
+    expect(resolveCodexBinary('', { PATH: x64Shim }, 'win32', 'arm64')).toBe(x64Exe)
+  })
+
+  it('codex.cmd never picks an arm64 vendor binary on x64', () => {
+    const armShim = binDir(['codex.cmd'])
+    const x64Shim = binDir(['codex.cmd'])
+    vendorExe(armShim, ['codex'], 'aarch64-pc-windows-msvc')
+    const x64Exe = vendorExe(x64Shim, ['codex'])
+    expect(resolveCodexBinary('', { PATH: [armShim, x64Shim].join(';') }, 'win32', 'x64')).toBe(x64Exe)
+    expect(resolveCodexBinary('', { PATH: armShim }, 'win32', 'x64')).toBeNull()
+  })
+
+  it.each(['x86_64extra-pc-windows-msvc', 'x86_64-unknown-linux-gnu'])(
+    'codex.cmd ignores invalid Windows x64 vendor triple %s', (triple) => {
+      const invalid = binDir(['codex.cmd'])
+      const valid = binDir(['codex.cmd'])
+      vendorExe(invalid, ['codex'], triple)
+      const exe = vendorExe(valid, ['codex'])
+      expect(resolveCodexBinary('', { PATH: [invalid, valid].join(';') }, 'win32', 'x64')).toBe(exe)
+      expect(resolveCodexBinary('', { PATH: invalid }, 'win32', 'arm64')).toBeNull()
+    },
+  )
 
   it('codex.cmd without vendor → null', () => {
     const shim = binDir(['codex.cmd'])

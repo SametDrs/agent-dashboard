@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as nextTick } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -68,9 +69,49 @@ describe('JSON-RPC peer', () => {
     const done = peer.request('work', {}).then(result => events.push(result))
     receive({ method: 'delta', params: 'a' })
     receive({ id: 1, result: 'done' })
-    await done
     receive({ method: 'delta', params: 'b' })
+    await done
+    await nextTick()
     expect(events).toEqual([['delta', 'a'], 'done', ['delta', 'b']])
+  })
+
+  it('a caller awaiting a response resumes before later messages from the same chunk', async () => {
+    const { peer, sent } = harness()
+    const events: unknown[] = []
+    peer.onNotification(method => { events.push(method) })
+    peer.onRequest(async method => { events.push(method); return 'ok' })
+    const reader = createLineReader(peer.push)
+    async function start() {
+      const loaded = await peer.request('session/load', {})
+      await Promise.resolve()
+      events.push(loaded)
+      const turn = await peer.request<string>('turn/start', {})
+      events.push(turn)
+    }
+    const started = start()
+    reader.push(Buffer.from('{"id":1,"result":"loaded"}\n{"method":"session/update"}\n'))
+    await nextTick()
+    reader.push(Buffer.from('{"id":2,"result":"turn"}\n{"method":"turn/started"}\n{"id":"q","method":"approve"}\n'))
+    await started
+    await nextTick()
+    expect(events).toEqual(['loaded', 'session/update', 'turn', 'turn/started', 'approve'])
+    expect(sent.at(-1)).toEqual({ id: 'q', result: 'ok' })
+  })
+
+  it('close after a queued chunk still settles responses in stream order', async () => {
+    const { peer } = harness()
+    const events: unknown[] = []
+    peer.onNotification(method => { events.push(method) })
+    const first = peer.request('a', {}).then(value => events.push(value))
+    const second = peer.request('b', {}).then(value => events.push(value), () => events.push('rejected b'))
+    const third = peer.request('c', {}).catch(() => events.push('rejected c'))
+    peer.push('{"id":1,"result":"a"}')
+    peer.push('{"method":"between"}')
+    peer.push('{"id":2,"result":"b"}')
+    peer.close(new Error('exit'))
+    peer.push('{"method":"after close"}')
+    await Promise.all([first, second, third])
+    expect(events).toEqual(['a', 'between', 'b', 'rejected c'])
   })
 
   it('unknown response id is dropped', async () => {
@@ -81,8 +122,92 @@ describe('JSON-RPC peer', () => {
     receive({ id: 1, result: 'right' })
     receive({ id: 1, result: 'duplicate' })
     expect(await result).toBe('right')
+    await nextTick()
     expect(log).toHaveBeenCalledTimes(1)
     expect(log.mock.calls[0][0]).toMatch(/unknown.*id/i)
+  })
+
+  it('a duplicate response is dropped as soon as it arrives', async () => {
+    const { peer, log, receive } = harness()
+    const result = peer.request('work', {})
+    receive({ id: 1, result: 'right' })
+    receive({ id: 1, result: 'duplicate' })
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/unknown.*id/i))
+    expect(await result).toBe('right')
+    await nextTick()
+    expect(log).toHaveBeenCalledTimes(1)
+  })
+
+  it('a response is bound to its request on arrival, not when dispatched', async () => {
+    const { peer, log, receive } = harness()
+    const first = peer.request('first', {})
+    receive({ id: 1, result: 'one' })
+    receive({ id: 2, result: 'stale' })
+    const second = peer.request('second', {})
+    expect(await first).toBe('one')
+    await nextTick()
+    receive({ id: 2, result: 'fresh' })
+    expect(await second).toBe('fresh')
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/unknown.*id/i))
+  })
+
+  it('a queued response is not lost when its timeout elapses during the pause', async () => {
+    vi.useFakeTimers()
+    const { peer, receive } = harness()
+    const first = peer.request('first', {})
+    const second = peer.request('second', {}, { timeoutMs: 5 })
+    receive({ id: 1, result: 'one' })
+    receive({ id: 2, result: 'two' })
+    vi.advanceTimersByTime(10)
+    expect(await Promise.all([first, second])).toEqual(['one', 'two'])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('close during the pause rejects with the close reason, not a timeout', async () => {
+    vi.useFakeTimers()
+    const { peer, receive } = harness()
+    const reason = new Error('exit')
+    const first = peer.request('first', {})
+    const second = peer.request('second', {}, { timeoutMs: 5 })
+    receive({ id: 1, result: 'one' })
+    peer.close(reason)
+    expect(vi.getTimerCount()).toBe(0)
+    vi.advanceTimersByTime(10)
+    expect(await first).toBe('one')
+    await expect(second).rejects.toBe(reason)
+  })
+
+  it('a throwing log cannot strand queued messages or pending requests', async () => {
+    const reason = new Error('exit')
+    const peer = createRpcPeer({ write: () => {} }, { jsonrpcField: false, log: () => { throw new Error('log broken') } })
+    const first = peer.request('first', {})
+    const second = peer.request('second', {})
+    peer.push('{"id":1,"result":"one"}')
+    peer.push('{"method":"unhandled"}')
+    peer.push('{"id":99,"result":"unknown"}')
+    peer.close(reason)
+    expect(await first).toBe('one')
+    await expect(second).rejects.toBe(reason)
+  })
+
+  it('a rejecting thenable from a notification handler is caught and logged', async () => {
+    const { peer, log, receive } = harness()
+    const thenable = { then: (_ok: unknown, fail: (e: Error) => void) => fail(new Error('x')) }
+    peer.onNotification((() => thenable) as never)
+    receive({ method: 'tick' })
+    await nextTick()
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/notification handler failed: tick/))
+  })
+
+  it('a handler failing after close is not logged', async () => {
+    const { peer, log, receive } = harness()
+    let cancel!: () => void
+    peer.onRequest(() => new Promise((_resolve, reject) => { cancel = () => reject(new Error('exit')) }))
+    receive({ id: 'a', method: 'ask' })
+    peer.close(new Error('exit'))
+    cancel()
+    await nextTick()
+    expect(log).not.toHaveBeenCalled()
   })
 
   it('unsupported request gets -32601', async () => {
@@ -97,19 +222,31 @@ describe('JSON-RPC peer', () => {
     expect(sent).toHaveLength(3)
   })
 
-  it('handler throw gets -32603', async () => {
+  it('only a synchronous unsupported return means -32601', async () => {
     const { peer, sent, receive } = harness()
+    peer.onRequest(async () => 'unsupported')
+    receive({ id: 1, method: 'ask' })
+    await nextTick()
+    expect(sent).toEqual([{ id: 1, result: 'unsupported' }])
+  })
+
+  it('handler throw gets -32603 and is logged', async () => {
+    const { peer, sent, log, receive } = harness()
     peer.onRequest(() => { throw new Error('sync failure') })
     receive({ id: 'a', method: 'ask' })
     peer.onRequest(async () => { throw new Error('async failure') })
     receive({ id: 0, method: 'ask' })
     peer.onRequest(async () => 'ok')
     receive({ id: 1, method: 'ask' })
+    peer.onRequest(async () => 10n)
+    receive({ id: 2, method: 'ask' })
     await nextTick()
-    expect(sent).toHaveLength(3)
+    expect(sent).toHaveLength(4)
+    expect(sent.find(m => m.id === 2)?.error?.code).toBe(-32603)
     expect(sent.find(m => m.id === 'a')?.error?.code).toBe(-32603)
     expect(sent.find(m => m.id === 0)?.error?.code).toBe(-32603)
     expect(sent.find(m => m.id === 1)?.result).toBe('ok')
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/handler failed: ask/))
   })
 
   it('surfaces CLI error code, message and data', async () => {
@@ -138,12 +275,16 @@ describe('JSON-RPC peer', () => {
     expect(log).toHaveBeenCalled()
   })
 
-  it('a deeply nested CLI request cannot break the next message', () => {
-    const { peer, receive } = harness()
+  it('a deeply nested CLI request is answered and cannot break the next message', () => {
+    const { peer, sent, receive } = harness()
     const handler = vi.fn()
     peer.onNotification(handler)
-    peer.push('{"method":"nested","id":0,"params":' + '['.repeat(12_000) + '0' + ']'.repeat(12_000) + '}')
+    const depth = 200_000
+    const line = '{"method":"nested","params":' + '['.repeat(depth) + '{"id":"inner"}' + ']'.repeat(depth) + ',"id":7}'
+    expect(() => JSON.parse(line)).not.toThrow()
+    peer.push(line)
     receive({ method: 'ready' })
+    expect(sent).toEqual([{ id: 7, error: { code: -32601, message: 'Method not found' } }])
     expect(handler).toHaveBeenCalledWith('ready', undefined)
   })
 
@@ -159,6 +300,33 @@ describe('JSON-RPC peer', () => {
     expect(vi.getTimerCount()).toBe(1)
     await vi.advanceTimersByTimeAsync(1)
     await normal
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('timeoutMs 0 or Infinity disables the timeout', async () => {
+    vi.useFakeTimers()
+    const { peer, receive } = harness()
+    const zero = peer.request('zero', {}, { timeoutMs: 0 })
+    const infinite = peer.request('infinite', {}, { timeoutMs: Infinity })
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(10 * 24 * 3600_000)
+    receive({ id: 1, result: 'z' })
+    receive({ id: 2, result: 'i' })
+    expect(await Promise.all([zero, infinite])).toEqual(['z', 'i'])
+  })
+
+  it('timeoutMs above the timer limit is clamped, invalid values reject', async () => {
+    vi.useFakeTimers()
+    const { peer, sent } = harness()
+    const huge = expect(peer.request('huge', {}, { timeoutMs: 2 ** 40 })).rejects.toThrow(/timeout/i)
+    await vi.advanceTimersByTimeAsync(2 ** 31 - 2)
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await huge
+    for (const timeoutMs of [-1, NaN]) {
+      await expect(peer.request('bad', {}, { timeoutMs })).rejects.toBeInstanceOf(RangeError)
+    }
+    expect(sent).toHaveLength(1)
     expect(vi.getTimerCount()).toBe(0)
   })
 
@@ -280,9 +448,59 @@ describe('fake JSON-RPC CLI', () => {
       }
     })
 
+  function runSynthetic(steps: object[], messages: Message[], extraArgs: string[] = []) {
+    const dir = mkdtempSync(join(tmpdir(), 'fake-jsonrpc-'))
+    try {
+      const file = join(dir, 'fixture.ndjson')
+      writeFileSync(file, steps.map(step => JSON.stringify(step) + '\n').join(''))
+      const child = spawnSync(process.execPath, [fake, '--fixture', file, ...extraArgs], {
+        input: messages.map(m => JSON.stringify(m) + '\n').join(''), encoding: 'utf8', timeout: 4000,
+      })
+      expect(child.error).toBeUndefined()
+      const lines = child.stdout.split('\n').filter(Boolean).map(l => JSON.parse(l))
+      return { status: child.status, stdout: child.stdout, stderr: child.stderr, lines: lines.slice(1) }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+
+  it('an error reply does not satisfy a fixture step that expects a result', () => {
+    const steps = [
+      { dir: 'in', msg: { id: 1, method: 'start' } },
+      { dir: 'out', msg: { id: 's1', method: 'ask' } },
+      { dir: 'in', msg: { id: 's1', result: {} } },
+      { dir: 'out', msg: { method: 'done' } },
+    ]
+    const start = { id: 'c1', method: 'start' }
+    const ask = { id: 's1', method: 'ask' }
+    expect(runSynthetic(steps, [start, { id: 's1', error: { code: 1, message: 'no' } }]).lines).toEqual([ask])
+    expect(runSynthetic(steps, [start, { id: 's1', result: {} }]).lines).toEqual([ask, { method: 'done' }])
+  })
+
+  it('stdin EOF still applies trailing exit steps', () => {
+    const steps = [
+      { dir: 'in', msg: { id: 1, method: 'start' } },
+      { dir: 'out', msg: { id: 1, result: 'ok' } },
+      { dir: 'in', msg: { id: 2, method: 'never' } },
+      { dir: 'out', msg: { method: 'skipped' } },
+      { dir: 'exit', code: 5 },
+    ]
+    const run = runSynthetic(steps, [{ id: 'c1', method: 'start' }])
+    expect(run.status).toBe(5)
+    expect(run.lines).toEqual([{ id: 'c1', result: 'ok' }])
+  })
+
+  it('--exit-after 0 writes nothing to stdout', () => {
+    const run = runSynthetic([{ dir: 'out', msg: { method: 'hello' } }], [], ['--exit-after', '0'])
+    expect(run.status).toBe(3)
+    expect(run.stdout).toBe('')
+    expect(run.stderr.trim()).toBe('boom')
+  })
+
   it('process exit rejects outstanding requests after the last stdout line', async () => {
     const child = spawn(process.execPath, [fake, '--fixture', fixturePath('agy-acp/permission-allow'), '--garbage', '--exit-after', '1'],
       { stdio: 'pipe', windowsHide: true, timeout: 4000 })
+    child.stdin.on('error', () => { /* EPIPE after the fake exits */ })
     const log = vi.fn()
     const peer = createRpcPeer({ write: line => { child.stdin.write(line) } }, { jsonrpcField: true, log })
     const reader = createLineReader(peer.push)

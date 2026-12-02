@@ -2,6 +2,22 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-02 — Phase 3 Task 4 review fixes
+
+- Commit: see git log: fix(core): phase 3 Task 4 review findings. Writers: coder-critical (Opus) for `jsonrpc.ts`; agy Hydrogen high, then Codex Sol high, for `resolveBinary.ts` and the test/fake items. The manager fixed the last med and low items after the second round. Reviewer: Neon high, two rounds.
+- Tests: 597 passed, 3 skipped (46 files); `tsc --noEmit` clean.
+- `RpcPeer` changes:
+  - Inbound messages are dispatched from a queue in stream order. After a response settles a request, dispatch pauses for one real `setImmediate` turn, so the awaiting caller resumes before later messages from the same chunk.
+  - Responses are bound to their pending request on arrival. Their timer stops at that point.
+  - `close()` clears all timers at once. It rejects with the close reason after the queue drains.
+  - `timeoutMs: 0` or `Infinity` means no timeout. Values above 2^31-1 are clamped, and negative or NaN values throw `RangeError`.
+  - Only a synchronous `'unsupported'` return maps to -32601. A handler that throws gets -32603 and is logged unless the peer is closed.
+- `resolveCodexBinary` changes:
+  - It follows symlinks and junctions. A visited map (case-folded real path -> shallowest depth) stops cycles but still allows a shallower revisit.
+  - It searches every PATH dir for a native-arch `vendor/<triple>-pc-windows-*` exe first. On arm64 it can fall back to x86_64; on x64 it never picks aarch64.
+- The fake JSON-RPC CLI no longer imports TypeScript. It has its own line reader, and a non-numeric `--exit-after` fails fast.
+- The work was interrupted by a reboot, which deleted `node_modules`; `npm ci` restored it. npm skipped the install scripts of `esbuild` and `koffi` (no `allowScripts` entry), and the tests still pass.
+
 ## 2026-11-30 — Phase 3 Task 3 review fixes
 
 Reviewer Neon high. Fixer Codex gpt-6.2-astra xhigh. Changes are in the working tree.
