@@ -390,6 +390,37 @@ it.each(['response', 'notification'])('defers an early interrupt until the id is
   await stopping
 })
 
+it.each(['missing', 'late'])('finishes a pending Stop on time with a %s turn ID', async timing => {
+  const r = harness()
+  await r.ready()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    r.session.send('running')
+    r.session.send('first queued')
+    r.session.send('second queued')
+    const stopped = r.session.interrupt()
+    void stopped.catch(() => {})
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(r.wire().filter(msg => msg.method === 'turn/interrupt')).toEqual([])
+    if (timing === 'late') {
+      r.out(r.reply(4, { turn: { id: scope.turnId } }))
+      await setImmediate()
+      expect(r.wire().at(-1)).toEqual({ id: 5, method: 'turn/interrupt', params: scope })
+      r.out(r.reply(5, {}))
+    }
+    await vi.advanceTimersByTimeAsync(999)
+    expect(r.events.filter(event => event.type === 'turn.end')).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(r.events.filter(event => event.type === 'turn.end')).toEqual(Array.from({ length: 3 }, () => ({
+      type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null,
+    })))
+    await stopped
+    expect(r.wire().filter(msg => msg.method === 'turn/start')).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('finishes an acknowledged Stop when completion never arrives and ignores late completion', async () => {
   const r = harness()
   await r.ready()
@@ -722,6 +753,35 @@ it('drains final assistant output and completion after a broken stdin pipe', asy
     { type: 'turn.end', ok: true },
     { type: 'exit', code: 0 },
   ])
+})
+
+it('drains stdout during the broken stdin grace period and forces a lingering child to exit', async () => {
+  const r = harness({}, false)
+  await r.ready()
+  const kill = vi.spyOn(r.child, 'kill').mockReturnValue(true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    r.session.send('hi')
+    r.out(r.began)
+    r.child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }))
+    expect(r.session.send('late')).toBe(false)
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(r.child.stdin.writableEnded).toBe(false)
+    r.out(r.reply(4, { turn: { id: scope.turnId } }), r.ended())
+    expect(await r.next('turn.end')).toMatchObject({ ok: true })
+    await vi.advanceTimersByTimeAsync(1)
+    expect(r.child.stdin.writableEnded).toBe(true)
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(kill).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(r.events.map(event => event.type)).toEqual(['init', 'turn.end', 'exit'])
+    expect(await r.next('exit')).toMatchObject({ code: null, stderrTail: expect.stringContaining('write EPIPE') })
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('ends stdin, kills after three seconds and releases timers and listeners after forced exit', async () => {

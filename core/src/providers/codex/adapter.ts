@@ -121,6 +121,7 @@ function startSession(
   let processExited = false
   let finished = false
   let exitCode: number | null = null
+  let stdinGraceTimer: NodeJS.Timeout | undefined
   let killTimer: NodeJS.Timeout | undefined
   let exitTimer: NodeJS.Timeout | undefined
   let readerEnded = false
@@ -186,6 +187,7 @@ function startSession(
   function shutDown(error: Error): void {
     if (closed) return
     closed = error
+    clearTimeout(stdinGraceTimer)
     void peer.close(error)
     clearTimeout(turn?.stop?.timer)
     turn?.stop?.reject(error)
@@ -226,6 +228,7 @@ function startSession(
   function onExit(code: number | null): void {
     processExited = true
     exitCode = code
+    clearTimeout(stdinGraceTimer)
     clearTimeout(killTimer)
     clearTimeout(exitTimer)
     // A grandchild can keep the pipes open after app-server exits.
@@ -275,9 +278,13 @@ function startSession(
       return
     }
     if (stdinBroken || closed || finished) return
-    // A broken input pipe can precede the final output. Leave the reader and peer open until exit.
+    // A broken input pipe can precede the final output. Give stdout time to drain.
     stdinBroken = true
-    appendStderr(`${stderrTail ? '\n' : ''}${message(error)}`)
+    const detail = message(error)
+    appendStderr(`${stderrTail ? '\n' : ''}${detail}`)
+    stdinGraceTimer = setTimeout(() => {
+      if (!processExited) endProcess(new Error(detail))
+    }, CLOSE_KILL_MS)
   }
 
   function begin(): void {
@@ -398,7 +405,14 @@ function startSession(
 
   function scheduleInterrupt(current: Turn): void {
     const stop = current.stop
-    if (!stop || stop.scheduled || !current.id || !threadId) return
+    if (!stop || stop.scheduled) return
+    const armCompletion = () => {
+      stop.timer ??= setTimeout(() => completeTurn(current, 'interrupted', null), INTERRUPT_COMPLETION_MS)
+    }
+    if (!current.id || !threadId) {
+      armCompletion()
+      return
+    }
     const params = { threadId, turnId: current.id } satisfies TurnInterruptParams
     stop.scheduled = true
     // A Stop from inside an approval callback can precede the peer's response continuation.
@@ -407,9 +421,9 @@ function startSession(
       if (!writable() || turn !== current || current.stop !== stop) return
       void peer.request('turn/interrupt', params).then(() => {
         if (turn !== current || current.stop !== stop) return
-        stop.timer = setTimeout(() => completeTurn(current, 'interrupted', null), INTERRUPT_COMPLETION_MS)
+        armCompletion()
       }, error => {
-        if (turn !== current || current.stop !== stop) return
+        if (turn !== current || current.stop !== stop || stop.timer) return
         current.stop = undefined
         stop.reject(error)
       })
