@@ -804,3 +804,51 @@ test('a send whose CLI cannot be found names the provider', async () => {
   client.send({ type: 'ctlSend', sessionId: id, text: 'hi', requestId: 3 });
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 3, ok: false, error: 'cli-not-found', detail: 'claude' });
 });
+
+test('Codex model discovery broadcasts the updated efforts to connected clients', async () => {
+  const helper = join(__dirname, 'helpers', 'fakeJsonRpc.mjs');
+  const fixture = join(__dirname, 'fixtures', 'codex-app-server', 'new-thread.ndjson');
+  hub = new CoreHub({ home, dataDir, codexCommand: [process.execPath, helper, '--fixture', fixture] });
+  await hub.start();
+  const first = await connect();
+  const second = await connect();
+  const snapshot = await first.next('snapshot');
+  expect(snapshot.providers.find(p => p.provider === 'codex')?.efforts).toEqual(['low', 'medium', 'high', 'xhigh']);
+  first.send({ type: 'ctlCreate', requestId: 1, provider: 'codex', cwd: home, model: null, effort: null, permissionMode: 'ask' });
+  expect(await first.next('ctlReply')).toMatchObject({ requestId: 1, ok: true });
+  for (const message of await Promise.all([first.next('providers'), second.next('providers')])) {
+    expect(message.providers.find(p => p.provider === 'codex')?.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+  }
+});
+
+test('binary resolution caches misses and rechecks only for a path change or an explicit refresh', async () => {
+  const codex = vi.spyOn(binaries, 'resolveCodexBinary').mockReturnValue(null);
+  const claude = vi.spyOn(binaries, 'resolveClaudeBinary').mockReturnValue(null);
+  const agy = vi.spyOn(binaries, 'resolveAgyBinary').mockReturnValue(null);
+  const running = await startHub();
+  const client = await connect();
+  const snap = await client.next('snapshot');
+  const pathKey = Object.keys(process.env).find(k => process.platform === 'win32' ? k.toUpperCase() === 'PATH' : k === 'PATH') ?? 'PATH';
+  try {
+    expect(codex).toHaveBeenCalledTimes(1);
+    const changed = join(home, 'codex.exe');
+    codex.mockReturnValue(changed);
+    client.send({ type: 'settings', settings: { ...snap.settings, codexPath: changed } });
+    expect((await client.next('providers')).providers[1].available).toBe(true);
+    running.store.snapshot();
+    expect(codex).toHaveBeenCalledTimes(2);
+    expect(claude).toHaveBeenCalledTimes(1);
+    expect(agy).toHaveBeenCalledTimes(1);
+    vi.stubEnv(pathKey, home);
+    running.store.snapshot();
+    expect(codex).toHaveBeenCalledTimes(3);
+    expect(claude).toHaveBeenCalledTimes(2);
+    expect(agy).toHaveBeenCalledTimes(2);
+    codex.mockReturnValue(null);
+    client.send({ type: 'refreshProviders' });
+    expect((await client.next('providers')).providers[1].available).toBe(false);
+    expect(codex).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

@@ -35,12 +35,12 @@ function parseShell(approval: PendingApproval): ShellInfo | null {
 }
 
 function parseEdit(approval: PendingApproval): EditInfo | null {
-  if (approval.kind !== 'tool' || approval.tool !== 'edit' || !approval.detail) return null;
+  if (approval.kind !== 'tool' || approval.tool !== 'edit' || (!approval.detail && !approval.reason)) return null;
   try {
     const value: unknown = JSON.parse(approval.detail);
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       const rec = value as Record<string, unknown>;
-      const reason = typeof rec.reason === 'string' ? rec.reason : '';
+      const reason = approval.reason ?? (typeof rec.reason === 'string' ? rec.reason : '');
       if (typeof rec.diff === 'string') return { diff: rec.diff, reason };
       if (Array.isArray(rec.changes)) {
         const parts = rec.changes.flatMap(entry => {
@@ -61,7 +61,7 @@ function parseEdit(approval: PendingApproval): EditInfo | null {
       }
     }
   } catch { /* detail is already unified diff text */ }
-  return { diff: approval.detail, reason: '' };
+  return { diff: approval.detail, reason: approval.reason ?? '' };
 }
 
 function DiffBlock({ text }: { text: string }) {
@@ -86,7 +86,8 @@ function QuestionForm({ approvalId, questions, onSubmit, disabled }: { approvalI
   const t = useT();
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
-  const answerFor = (q: Question) => (q.allowOther ? other[q.id]?.trim() : '') || (picked[q.id] ?? []).join(', ');
+  const otherFor = (q: Question) => q.allowOther ? (q.secret ? other[q.id] : other[q.id]?.trim()) : '';
+  const answerFor = (q: Question) => otherFor(q) || (picked[q.id] ?? []).join(', ');
   const complete = questions.every(q => answerFor(q) !== '');
   const valid = questions.length <= maxAnswers && questions.every(q => q.id.length <= maxText && answerFor(q).length <= maxText);
 
@@ -108,13 +109,14 @@ function QuestionForm({ approvalId, questions, onSubmit, disabled }: { approvalI
           {q.options.map(option => (
             <label key={option.label} className="aopt" title={option.description ?? undefined}>
               <input type={q.multiSelect ? 'checkbox' : 'radio'} name={`${approvalId}-q${index}`}
-                checked={(picked[q.id] ?? []).includes(option.label) && !(q.allowOther && other[q.id]?.trim())}
+                checked={(picked[q.id] ?? []).includes(option.label) && !otherFor(q)}
                 onChange={() => toggle(q, option.label)} />
               {option.label}
             </label>
           ))}
           {q.allowOther && (
-            <input type="text" className="num wide" aria-label={t('approval.other')} placeholder={t('approval.other')} value={other[q.id] ?? ''}
+            <input type={q.secret ? 'password' : 'text'} autoComplete={q.secret ? 'off' : undefined} spellCheck={q.secret ? false : undefined}
+              className="num wide" aria-label={t('approval.other')} placeholder={t('approval.other')} value={other[q.id] ?? ''}
               onChange={event => { const text = event.currentTarget.value; setOther(current => ({ ...current, [q.id]: text })); }} />
           )}
         </fieldset>
@@ -168,7 +170,7 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
       {edit && (
         <>
           {edit.reason && <div className="ashell-meta"><span className="ashell-lbl">{t('approval.reasonLabel')}</span> <span>{edit.reason}</span></div>}
-          <DiffBlock text={edit.diff} />
+          {edit.diff && <DiffBlock text={edit.diff} />}
         </>
       )}
       {kind === 'tool' && !edit && (!shell || !shell.parsed) && approval.detail && (

@@ -81,7 +81,7 @@ export const ConfigOptionSchema = loose({
   name: z.string().optional(),
   category: z.string().nullable().optional(),
   type: z.string().optional(),
-  currentValue: z.union([z.string(), z.boolean()]).optional(),
+  currentValue: z.union([z.string(), z.boolean()]).nullable().optional(),
   options: z.array(z.unknown()).optional(),
 })
 export type ConfigOption = z.infer<typeof ConfigOptionSchema>
@@ -320,6 +320,13 @@ export function extractModels(res: SessionResult): { value: string; label: strin
     out.push({ value: m.modelId, label: m.name && m.name !== '' ? m.name : m.modelId })
   }
   return out
+}
+
+export function extractConfigValue(
+  configOptions: ConfigOption[] | null | undefined, key: 'model' | 'thought_level',
+): string | null | undefined {
+  const value = configOptions?.find((c) => c.id === key || c.category === key)?.currentValue
+  return typeof value === 'string' || value === null ? value : undefined
 }
 
 export function extractEfforts(configOptions: ConfigOption[] | null | undefined): string[] | undefined {

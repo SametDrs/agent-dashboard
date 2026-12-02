@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAgyAdapter } from '../src/providers/agy/adapter'
-import { NeedsRestartError, type AdapterEvent, type ProviderSession, type StartOptions } from '../src/providers/types'
+import { NeedsRestartError, type AdapterEvent, type ProviderAdapter, type ProviderSession, type StartOptions } from '../src/providers/types'
+import { SessionManager } from '../src/sessions/manager'
 
 const fake = join(__dirname, 'helpers', 'fakeJsonRpc.mjs')
 const fixtures = join(__dirname, 'fixtures', 'agy-acp')
@@ -171,6 +172,121 @@ const newSessionOut = (sessionId = SID) => ({
       ],
     },
   },
+})
+
+it('caps assistant text across flushes and limits both individual and total tool output', { timeout: T }, async () => {
+  const head = 'a'.repeat(1024 * 1024)
+  const toolHead = 'b'.repeat(256 * 1024)
+  const tail = 'discard me'
+  const marker = '\n… [output truncated]'
+  const update = (data: object) => ({
+    dir: 'out',
+    msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: data } },
+  })
+  const chunk = (text: string) => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+  const progress = (toolCallId: string, rawOutput: string) =>
+    update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress', rawOutput })
+  const finish = (toolCallId: string, rawOutput?: string) =>
+    update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', rawOutput })
+  const ids = Array.from({ length: 16 }, (_, i) => `tool-${i}`)
+  const fix = writeSyntheticFixture(tmp(), 'output-caps.ndjson', [
+    { dir: 'in', msg: { id: 1, method: 'initialize' } }, initOut(),
+    { dir: 'in', msg: { id: 2, method: 'session/new' } }, newSessionOut(),
+    { dir: 'in', msg: { id: 3, method: 'session/prompt' } },
+    chunk(head.slice(0, 10)),
+    update({ sessionUpdate: 'tool_call', toolCallId: ids[0], kind: 'execute' }),
+    chunk(head.slice(10) + tail), chunk(tail),
+    progress(ids[0], toolHead + tail), progress(ids[0], 'c' + toolHead + tail),
+    ...ids.slice(1).map(id => progress(id, toolHead)),
+    progress('over-budget', tail), progress('over-budget', tail),
+    finish('over-budget'),
+    finish(ids[0], 'replacement'),
+    ...ids.slice(1).map(id => finish(id)),
+    progress('reuses-budget', 'fits'), finish('reuses-budget'),
+    { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
+  ])
+  const r = run(fix, {}, [], { rawFake: true })
+  await r.next('init')
+  expect(r.session.send('produce lots of output')).toBe(true)
+  expect(await r.next('turn.end')).toMatchObject({ ok: true })
+  for (const type of ['delta', 'assistant'] as const) {
+    const output = r.events.flatMap(e => e.type === type ? [e.text] : []).join('')
+    expect(output.length).toBe(head.length + marker.length)
+    expect(output === head + marker).toBe(true)
+  }
+  const results = r.events.filter(e => e.type === 'tool.result')
+  expect(results.find(e => e.toolUseId === ids[0])?.text === toolHead + marker).toBe(true)
+  expect(results.find(e => e.toolUseId === 'over-budget')?.text).toBe(marker)
+  expect(results.find(e => e.toolUseId === 'reuses-budget')?.text).toBe('fits')
+})
+
+it.each(['rejects', 'ignores'] as const)('persists and publishes the actual startup settings when agy %s the overrides', { timeout: T }, async (outcome) => {
+  const dir = tmp()
+  const actualModel = 'gemini-4-neon-high'
+  const model = outcome === 'rejects' ? 'unavailable-model' : 'gemini-3.8-flash-low'
+  const reply = (id: number, result: object) => ({ dir: 'out', msg: { jsonrpc: '2.0', id, result } })
+  const reject = (id: number) => ({
+    dir: 'out', msg: { jsonrpc: '2.0', id, error: { code: -32602, message: 'setting rejected' } },
+  })
+  const currentOptions = newSessionOut().msg.result.configOptions
+  const fix = writeSyntheticFixture(dir, 'fallback.ndjson', [
+    { dir: 'in', msg: { id: 1, method: 'initialize' } }, initOut({ loadSession: true }),
+    { dir: 'in', msg: { id: 2, method: 'session/new' } }, newSessionOut(),
+    { dir: 'in', msg: { id: 3, method: 'session/set_model' } },
+    outcome === 'rejects' ? reject(3) : reply(3, {}),
+    ...(outcome === 'ignores' ? [{
+      dir: 'out', msg: {
+        jsonrpc: '2.0', method: 'session/update', params: {
+          sessionId: SID,
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: [
+              { id: 'model', category: 'model', currentValue: actualModel },
+              ...currentOptions,
+            ],
+          },
+        },
+      },
+    }] : []),
+    { dir: 'in', msg: { id: 4, method: 'session/set_config_option' } },
+    outcome === 'rejects' ? reject(4) : reply(4, { configOptions: currentOptions }),
+  ])
+  const base = createAgyAdapter({ command: process.execPath, prefixArgs: [fake, '--fixture', fix] })
+  let reportInit!: () => void
+  const initialized = new Promise<void>(resolve => { reportInit = resolve })
+  const adapter: ProviderAdapter = {
+    ...base,
+    start(opts, onEvent) {
+      const session = base.start(opts, event => {
+        onEvent(event)
+        if (event.type === 'init') reportInit()
+      })
+      sessions.push(session)
+      return session
+    },
+  }
+  const update = vi.fn()
+  const publish = vi.fn()
+  const appendItem = vi.fn()
+  const manager = new SessionManager({
+    adapters: { agy: adapter, claude: null, codex: null },
+    repo: {
+      insert() {}, remove() {}, update, open: () => [], appendItem,
+      lastSeq: () => -1, page: () => ({ items: [], hasMore: false }),
+    },
+    publish, chat() {}, delta() {},
+  })
+  const created = await manager.create({ provider: 'agy', cwd: dir, model, effort: 'low', permissionMode: 'ask' })
+  expect(created).toMatchObject({ ok: true })
+  await initialized
+  expect(manager.list()[0]).toMatchObject({ model: actualModel, effort: 'high' })
+  expect(update.mock.calls.some(([, patch]) => patch.model === actualModel)).toBe(true)
+  expect(update.mock.calls.some(([, patch]) => patch.effort === 'high')).toBe(true)
+  expect(publish.mock.lastCall?.[0]).toMatchObject({ model: actualModel, effort: 'high' })
+  expect(appendItem.mock.calls.map(([, item]) => item)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'notice', detail: expect.stringContaining('initial set_model failed') }),
+    expect.objectContaining({ kind: 'notice', detail: expect.stringContaining('initial set_effort failed') }),
+  ]))
 })
 
 describe('agy adapter: plan tests', () => {
@@ -560,7 +676,9 @@ describe('agy adapter: plan tests', () => {
     expect(ex.stderrTail).toContain('boom')
     expect(await interruptErr).toBeInstanceOf(Error)
     expect(r.events.filter((e) => e.type === 'exit')).toHaveLength(1)
-    expect(r.events.some((e) => e.type === 'turn.end')).toBe(false)
+    expect(r.events.filter((e) => e.type === 'turn.end')).toEqual([
+      { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+    ])
     expect(r.session.send('after exit')).toBe(false)
   })
 })
@@ -1136,7 +1254,7 @@ process.stdin.on('end', () => {
     expect(events.some((e) => e.type === 'usage')).toBe(false)
   })
 
-  it('deny falls back to reject_* while allow requires allow_once and unmatched keeps pending', { timeout: T }, async () => {
+  it('deny falls back to reject_always when reject_once is absent', { timeout: T }, async () => {
     const dir = tmp()
     const fix = writeSyntheticFixture(dir, 'reject-fallback.ndjson', [
       { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
@@ -1168,9 +1286,6 @@ process.stdin.on('end', () => {
     await r.next('init')
     r.session.send('run')
     const req = await r.next('approval.request')
-    // No allow_once -> allow returns false and keeps request pending.
-    expect(r.session.respond(req.ask.id, { decision: 'allow' })).toBe(false)
-    // Deny falls back to reject_always.
     expect(r.session.respond(req.ask.id, { decision: 'deny' })).toBe(true)
     await r.next('turn.end')
     await r.session.close()
@@ -1590,4 +1705,69 @@ rl.on('line', (line) => {
     ])
     await r.session.close()
   })
+})
+
+it.each([
+  { decision: 'allow', options: ['allow_always'], outcome: { outcome: 'cancelled' } },
+  { decision: 'allow', options: ['reject_once'], outcome: { outcome: 'cancelled' } },
+  { decision: 'deny', options: ['allow_once'], outcome: { outcome: 'cancelled' } },
+  { decision: 'deny', options: ['reject_always', 'reject_once'], outcome: { outcome: 'selected', optionId: 'option-1' } },
+] as const)('agy $decision resolves permission RPC with options $options', { timeout: T }, async ({ decision, options, outcome }) => {
+  const fix = writeSyntheticFixture(tmp(), 'permission-options.ndjson', [
+    { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize' } },
+    initOut(),
+    { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new' } },
+    newSessionOut(),
+    { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt' } },
+    { dir: 'out', msg: {
+      jsonrpc: '2.0', id: 'permission', method: 'session/request_permission', params: {
+        sessionId: SID, toolCall: { toolCallId: 'command', kind: 'execute', title: 'echo example' },
+        options: options.map((kind, i) => ({ optionId: 'option-' + i, kind })),
+      },
+    } },
+    { dir: 'in', msg: { jsonrpc: '2.0', id: 'permission', result: { outcome } } },
+    { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
+    { dir: 'exit', code: 0 },
+  ])
+  const r = run(fix)
+  await r.next('init')
+  expect(r.session.send('run')).toBe(true)
+  const { ask } = await r.next('approval.request')
+  expect(r.session.respond(ask.id, { decision })).toBe(true)
+  expect(r.session.respond(ask.id, { decision })).toBe(false)
+  expect(await r.next('turn.end')).toMatchObject({ ok: true })
+  await r.session.close()
+  expect(r.report().stdin.find(m => m.id === 'permission' && 'result' in m)).toMatchObject({ result: { outcome } })
+  if (options[0] === 'allow_always') {
+    expect(r.events).toContainEqual(expect.objectContaining({
+      type: 'notice', detail: expect.stringContaining('permanent permission'),
+    }))
+  }
+})
+
+it('agy exit mid-prompt accounts for one accepted prompt without a queue', { timeout: T }, async () => {
+  const r = run('new-session.ndjson', { model: 'gemini-3.8-flash-low' }, ['--exit-after', '6'], { rawFake: true })
+  await r.next('init')
+  expect(r.session.send('running')).toBe(true)
+  await r.exited
+  expect(r.events.filter(e => e.type === 'turn.end' || e.type === 'exit')).toEqual([
+    { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+    expect.objectContaining({ type: 'exit', code: 3 }),
+  ])
+})
+
+it('agy startup failure accounts for the first accepted prompt before queued prompts', { timeout: T }, async () => {
+  const fix = writeSyntheticFixture(tmp(), 'startup-failure.ndjson', [
+    { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize' } },
+    { dir: 'out', msg: { jsonrpc: '2.0', id: 1, error: { code: -32602, message: 'startup rejected' } } },
+    { dir: 'exit', code: 0 },
+  ])
+  const r = run(fix)
+  for (const text of ['first', 'second', 'third']) expect(r.session.send(text)).toBe(true)
+  await r.exited
+  expect(r.events.filter(e => e.type === 'turn.end')).toEqual([
+    { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+    { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
+    { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
+  ])
 })

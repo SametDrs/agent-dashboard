@@ -41,6 +41,9 @@ export type AdapterEvent =
       type: 'init'; nativeId: string; model: string | null; models: { value: string; label: string }[]
       /** Efforts of the current model when the CLI reports a per-model list (replaces the session's list). */
       efforts?: string[]
+      /** Effective settings to persist when the CLI reports a correction. */
+      appliedModel?: string | null
+      effort?: string | null
     }
   | { type: 'delta'; text: string }
   | { type: 'assistant'; text: string }

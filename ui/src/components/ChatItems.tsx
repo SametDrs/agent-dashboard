@@ -20,6 +20,20 @@ function parseNotice(detail: string | undefined): { code: number | null; stderr:
 
 function Notice({ item, provider }: { item: Extract<ChatItem, { kind: 'notice' }>; provider: Provider }) {
   const t = useT();
+  if (item.code === 'sendFailed' || item.code === 'warning') {
+    const reason = item.code === 'sendFailed'
+      ? item.error === 'cli-not-found'
+        ? t('ctl.error.cli-not-found-provider', { provider: providerName[provider] })
+        : t(`ctl.error.${item.error ?? 'unknown'}`)
+      : null;
+    return (
+      <div className="cline chat-notice">
+        <strong>{t(`chat.notice.${item.code}`)}</strong>
+        {reason && <div>{reason}</div>}
+        {item.detail && <div className="chat-notice-detail">{item.detail}</div>}
+      </div>
+    );
+  }
   const { code, stderr } = parseNotice(item.detail);
   const label = t(`chat.notice.${item.code}`, { provider: providerName[provider] }) + (code === null ? '' : ` · ${t('chat.exitCode', { code })}`);
   if (!stderr) return <div className="cline">{label}</div>;
@@ -45,8 +59,17 @@ function ChatEntry({ item, result, live, provider }: { item: ChatItem; result: T
   const truncated = 'truncated' in item && item.truncated ? ` ${t('chat.truncated')}` : '';
   switch (item.kind) {
     case 'user':
-      return <div className="msg user">{item.text}{truncated}</div>;
+      return (
+        <div className={item.undelivered ? 'msg user undelivered' : 'msg user'}>
+          {item.undelivered && <div className="delivery-status">{t('chat.undelivered')}</div>}
+          {item.text}{truncated}
+        </div>
+      );
     case 'assistant':
+      if (item.notice === 'warning') {
+        const detail = item.text.replace(/^Warning: /, '') + truncated;
+        return <Notice item={{ seq: item.seq, ts: item.ts, kind: 'notice', code: 'warning', detail }} provider={provider} />;
+      }
       return <div className="msg assistant">{item.text}{truncated}</div>;
     case 'tool':
       return (

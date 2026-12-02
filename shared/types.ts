@@ -69,7 +69,7 @@ export type ServerMsg =
 export type ClientMsg =
   | { type: 'subscribe'; targetId: string } | { type: 'unsubscribe'; targetId: string }
   | { type: 'older'; targetId: string; beforeSeq: number; requestId?: number }
-  | { type: 'settings'; settings: ServerSettings } | { type: 'refreshAgy' }
+  | { type: 'settings'; settings: ServerSettings } | { type: 'refreshAgy' } | { type: 'refreshProviders' }
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.
   | { type: 'ctlCreate'; requestId: number; provider: Provider; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
   | { type: 'ctlSend'; sessionId: string; text: string; requestId?: number }
@@ -110,6 +110,8 @@ export interface ProviderInfo { provider: Provider; available: boolean; efforts:
 export interface PendingApproval {
   id: string; sessionId: string; tool: string; kind: 'tool' | 'plan' | 'question';
   summary: string; detail: string /* JSON, plan text or unified diff, ≤ 16 000 chars */; canAllowSession: boolean; createdAt: number;
+  /** The provider's reason for requesting an edit approval. */
+  reason?: string;
   /** Normalized questions (kind 'question'); the UI renders these, not the provider input. */
   questions?: Question[];
 }
@@ -123,7 +125,7 @@ export interface ControlledSession {
   live: boolean;
   models: { value: string; label: string }[]; efforts: string[]; pending: PendingApproval[];
   capabilities: ProviderCapabilities;
-  /** Context usage the CLI last reported (phase 3 `usage`); null until known. Not persisted. */
+  /** Context usage the CLI last reported (phase 3 `usage`); null until known. */
   tokens: number | null; contextWindow: number | null;
   costUsd: number | null; createdAt: number; endedAt: number | null;
 }
@@ -138,11 +140,12 @@ export const DEFAULT_SETTINGS: ServerSettings = {
 export type ChatItem = { seq: number; ts: number } & (
   /** undelivered: the prompt never reached the CLI (dropped before its process started or after it died). */
   | { kind: 'user'; text: string; truncated?: true; undelivered?: true }
-  /** A provider warning can use the plain-text chat renderer. */
+  /** Legacy provider warnings are stored as assistant items with a warning marker. */
   | { kind: 'assistant'; text: string; truncated?: true; notice?: 'warning' }
   | { kind: 'tool'; toolUseId: string; name: string; summary: string }
   | { kind: 'toolResult'; toolUseId: string; ok: boolean; text: string; truncated?: true }
   | { kind: 'approval'; approvalId: string; tool: string; summary: string; decision: 'allow' | 'allowSession' | 'deny' | 'answer' | 'cancelled' }
   | { kind: 'turn'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null }
-  | { kind: 'notice'; code: 'exited' | 'resumed' | 'forked' | 'spawnFailed' | 'resumeFailed' | 'versionMismatch'; detail?: string }
+  | { kind: 'notice'; code: 'exited' | 'resumed' | 'forked' | 'spawnFailed' | 'resumeFailed' | 'versionMismatch' | 'warning'; detail?: string }
+  | { kind: 'notice'; code: 'sendFailed'; error?: CtlError; detail?: string }
 );

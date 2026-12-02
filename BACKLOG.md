@@ -11,6 +11,7 @@
 - Phase 3 Task 3 done (provider-neutral core: `ProviderCapabilities`, `NeedsRestartError`, `cli-not-found`/`unsupported`, `providers` snapshot/message, native_id '' rule, `codexPath`/`agyPath`, Claude `approval.cancelled` + normalized questions).
 - Phase 3 Task 4 done (`7dd8cc2`), and its review findings are fixed. The fixes went through two Neon high review rounds and are committed with this update. Next is phase 3 Task 5 (Codex adapter), then Tasks 6-8 and the phase end.
 - Phase 3 Tasks 5-7 done and merged into `v2`: Codex app-server adapter (`core/src/providers/codex/`), agy ACP adapter (`core/src/providers/agy/`), and the codex/agy control UI. They were built in parallel git worktrees (`p3-t5`, `p3-t6`, `p3-t7`). Phase 3 Task 8 done (`e2e/control-multi.spec.ts`). Next is the phase end: manual smoke with the real CLIs, branch review, `git push origin v2:main`.
+- Phase 3 done (2026-12-02): branch review (Neon high partial + reviewer-critical, two rounds), four Codex Sol fix rounds, real-CLI smoke with Codex and agy passed, `v2` fast-forwarded to `main`. Next: write the phase 4 plan (workspace tabs + hand-off).
 - Routing (user, 2026-12-02): Codex is back in rotation, but Astra runs at medium effort at most. Codex (Sol) does the main coding, agy (Neon/Hydrogen) does reviews and simple work, and Claude subagents handle critical work.
 - Blockers: none.
 
@@ -54,12 +55,11 @@
 - `RpcPeer` (`core/src/providers/jsonrpc.ts`) has no backpressure. Each settled response costs one `setImmediate` turn, so a CLI that sends responses faster than that grows the inbox without limit.
 - The post-response pause in `RpcPeer` only covers the caller's microtask continuation. If a caller does more async I/O after `await peer.request()` before it registers its state, later messages can still reach their handlers first. Adapters must register state synchronously after the await.
 - Adapter contract (Tasks 5-6): every prompt the adapter accepted gets exactly one `turn.end`. On Stop, exit or startup failure, the running turn ends first, then each dropped queued prompt gets `turn.end {ok:false, interrupted:true}`. Open gaps:
-  - `SessionManager` saves a queued prompt as a delivered user message before the CLI receives it. Dropped prompts therefore stay in the history.
-  - The agy adapter kills only the agy PID on forced shutdown. A child shell that agy leaves running can outlive it.
-  - Neither adapter caps buffered assistant text or in-progress tool output.
-  - The agy composer still shows the requested model and effort when agy rejects them and falls back to its defaults. A notice is shown.
-  - Codex: the `mode` emit in `markTurnStarted` is dead code. The manager confirms the mode from the `setPermissionMode` promise.
   - The agy test `stdout closing while process lives...` runs on POSIX only. On Windows a live child cannot close its own stdout pipe.
+  - POSIX: CLIs run in their own process group, which is killed on close and on unexpected exit. If the core process itself crashes, the descendants are not cleaned up (Windows is covered by the Job Object).
+  - agy permission requests that offer only `allow_always`: a one-time Allow answers `cancelled` and shows a notice. agy has no session-scoped option and `allowSession` is off for agy, so the dashboard cannot grant such a tool. Decide in a later phase whether to offer an explicit "Allow always" button.
+  - Codex review R1 (Stop before `thread/start` replies) was not reproduced by the fixer; existing tests show unsent prompts end locally. Not checked against the real CLI.
+- Real-CLI smoke (2026-12-02): Codex `workspace-write` makes `%TEMP%` writable, so writes to the parent of a temp cwd ask nothing. Use a network command to provoke a Codex approval.
 - The circular-junction test in `resolveBinary.test.ts` falls back to a simulated realpath when the OS refuses to create a junction (sandbox). It covers real junctions only where creating them is allowed.
 
 - Re-record Codex turn fixtures with a real account once credits are back: `new-thread`, `command-approval-accept`, `command-approval-decline`, `file-change-approval`, `accept-for-session`, `interrupt`, `resume` (all marked `"synthetic": true`; generator `core/scripts/synth-codex-fixtures.ts`), and add `user-input` if `item/tool/requestUserInput` can be provoked. Unverified until then: which approval requests 0.172 sends (v2 vs legacy), `serverRequest/resolved` timing, `turn/interrupt` result and final status, steer response, `thread/settings/updated`, `acceptForSession` persistence. Run `PROBE_MODEL=gpt-6-luna PROBE_EFFORT=low npx tsx core/scripts/probe-codex-app-server.ts <rawDir> <scenario>`, then `redact-fixture.ts <rawDir> <dir> codex`.
@@ -67,10 +67,9 @@
 ## Deferred from phase 2
 
 - Not probed against the real CLI: one `result` per queued prompt, and whether `interrupt` drops queued prompts (`still_queued` in the interrupt response is unused). A miscount heals via output-while-idle or a second Stop.
-- UI does not mark `undelivered` user items; pre-fix DB rows have no `undelivered` flag.
+- Pre-fix DB rows have no `undelivered` flag (the UI now marks flagged items as "Not delivered").
 - Git history of `v2`/`main` before `4186e97` still contains a real session UUID and a random temp-dir suffix in split fixture deltas (not credentials). User decided on 2026-11-30 to keep the history as is (no force push); current fixtures are clean.
 
-- Claude adapter: `close()`/kill terminates only the `claude` process; its own children rely on the core Job Object. A grandchild (e.g. a Bash tool process) therefore survives End/Restart of its session until the app quits (review A14; fix = one Job Object per session or a process-tree kill).
 
 ## Deferred from the phase 1 review
 

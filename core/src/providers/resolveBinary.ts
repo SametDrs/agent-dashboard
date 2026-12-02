@@ -80,6 +80,12 @@ function findVendorExe(dirs: string[], arch: NodeJS.Architecture): string | null
   return fallback
 }
 
+export function binarySearchPath(env: NodeJS.ProcessEnv, platform = process.platform): string[] {
+  return Object.keys(env)
+    .filter(key => platform === 'win32' ? key.toUpperCase() === 'PATH' : key === 'PATH')
+    .map(key => env[key] ?? '');
+}
+
 /** A non-blank setting is authoritative. PATH entries and settings must be absolute;
  * Windows requires a native .exe, POSIX requires an executable file. */
 function resolveBinary(
@@ -98,11 +104,9 @@ function resolveBinary(
     if (win && !/\.exe$/i.test(setting)) return null
     return isFile(setting, !win) ? setting : null
   }
-  const keys = Object.keys(env).filter((k) => (win ? k.toUpperCase() === 'PATH' : k === 'PATH'))
   const name = win ? provider + '.exe' : provider
   const codexDirs: string[] = []
-  for (const key of keys) {
-    const value = env[key]
+  for (const value of binarySearchPath(env, platform)) {
     if (!value) continue
     for (const raw of value.split(win ? ';' : ':')) {
       const dir = raw.trim().replace(/^"(.*)"$/, '$1')

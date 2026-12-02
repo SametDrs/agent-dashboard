@@ -3,9 +3,11 @@ import { StringDecoder } from 'node:string_decoder'
 import { APP_NAME } from '../../../../shared/appInfo'
 import { version } from '../../../../package.json'
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../capabilities'
-import { createRpcPeer, NO_RPC_REPLY } from '../jsonrpc'
+import { createRpcPeer, NO_RPC_REPLY, RpcError } from '../jsonrpc'
 import { createLineReader } from '../ndjson'
-import type { AdapterEvent, ApprovalAnswer, ApprovalAsk, PermissionMode, ProviderAdapter, ProviderSession, Question, StartOptions } from '../types'
+import { AssistantOutputBudget, capToolOutput, outputHead, ToolOutputBuffer, TRUNCATION_MARKER } from '../outputLimits'
+import { killProcessTree, trackProcessTree } from '../processTree'
+import { NeedsRestartError, type AdapterEvent, type ApprovalAnswer, type ApprovalAsk, type PermissionMode, type ProviderAdapter, type ProviderSession, type Question, type StartOptions } from '../types'
 import type { InitializeParams } from './generated/InitializeParams'
 import type { RequestId } from './generated/RequestId'
 import type { FileChangeApprovalDecision } from './generated/v2/FileChangeApprovalDecision'
@@ -62,7 +64,9 @@ type Stop = {
 type Turn = {
   text: string
   id?: string
-  mode?: keyof typeof policies
+  startSent?: true
+  streamedText: AssistantOutputBudget
+  completedText: AssistantOutputBudget
   stop?: Stop
   reportedError?: string
 }
@@ -72,6 +76,33 @@ const ignoredNotifications = new Set([
   'mcpServer/startupStatus/updated', 'remoteControl/status/changed',
   'account/updated', 'account/rateLimits/updated', 'item/commandExecution/outputDelta',
 ])
+
+function previewFileChanges(changes: FileUpdateChange[], limit: number) {
+  const value: FileUpdateChange[] = []
+  let size = 0
+  for (const change of changes) {
+    const movePath = change.kind.type === 'update' ? change.kind.move_path : null
+    const metadataLength = 1 + change.path.length + (movePath?.length ?? 0)
+    if (metadataLength > limit - size) {
+      value.push({ path: '', kind: { type: 'update', move_path: null }, diff: TRUNCATION_MARKER })
+      return { value, size, truncated: true }
+    }
+    const diffLimit = limit - size - metadataLength
+    const diff = outputHead(change.diff, diffLimit)
+    const truncated = change.diff.length > diffLimit
+    const kind = change.kind.type === 'update'
+      ? { ...change.kind, move_path: movePath === null ? null : outputHead(movePath, movePath.length) }
+      : change.kind
+    value.push({
+      path: outputHead(change.path, change.path.length),
+      kind,
+      diff: truncated ? diff + TRUNCATION_MARKER : diff,
+    })
+    size += metadataLength + diff.length
+    if (truncated) return { value, size, truncated }
+  }
+  return { value, size, truncated: false }
+}
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -97,7 +128,7 @@ function isMode(mode: PermissionMode): mode is keyof typeof policies {
   return mode === 'ask' || mode === 'bypass'
 }
 
-export function createCodexAdapter(cmd: Command): ProviderAdapter {
+export function createCodexAdapter(cmd: Command, onEffortsChanged?: () => void): ProviderAdapter {
   let efforts = KNOWN_EFFORTS.codex
   return {
     provider: 'codex',
@@ -106,7 +137,11 @@ export function createCodexAdapter(cmd: Command): ProviderAdapter {
     start(opts, emit) {
       if (!isMode(opts.permissionMode)) throw new Error('codex adapter: unsupported permission mode')
       if (opts.resume && !opts.sessionId) throw new Error('codex adapter: resume requires a thread id')
-      return startSession(cmd, opts, opts.permissionMode, emit, reported => { efforts = reported })
+      return startSession(cmd, opts, opts.permissionMode, emit, reported => {
+        if (reported.length === efforts.length && reported.every((value, i) => value === efforts[i])) return
+        efforts = reported
+        onEffortsChanged?.()
+      })
     },
   }
 }
@@ -133,14 +168,16 @@ function startSession(
   let threadId: string | undefined
   let model = opts.model
   let effort = opts.effort
+  let discoveredEfforts: string[] | undefined
+  const effortsByModel = new Map<string, string[]>()
   let mode = initialMode
-  let effectiveMode = initialMode
   let turn: Turn | undefined
   let completing = false
-  let lastTurnId: string | undefined
+  let awaitingCompletion: { turn: Turn; timer: NodeJS.Timeout } | undefined
+  const endedTurnIds = new Set<string>()
   const queue: string[] = []
   const approvals = new Map<RequestId, PendingApproval>()
-  const changes = new Map<string, FileUpdateChange[]>()
+  const changes = new ToolOutputBuffer<FileUpdateChange[]>()
 
   function log(detail: string): void { console.warn(`[codex] ${detail}`) }
 
@@ -150,9 +187,12 @@ function startSession(
     log(detail)
   }
 
-  function emit(event: AdapterEvent): void {
-    if (closed && event.type !== 'exit') return
+  function deliver(event: AdapterEvent): void {
     try { onEvent(event) } catch (error) { log(`event listener threw on ${event.type}: ${message(error)}`) }
+  }
+
+  function emit(event: AdapterEvent): void {
+    if (!closed) deliver(event)
   }
 
   function warn(detail: string): void {
@@ -184,17 +224,29 @@ function startSession(
     reader.end()
   }
 
-  function shutDown(error: Error): void {
+  function endQueuedTurns(count: number): void {
+    for (let i = 0; i < count; i++) {
+      deliver({ type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null })
+    }
+  }
+
+  function shutDown(error: Error, interrupted = false): void {
     if (closed) return
     closed = error
     clearTimeout(stdinGraceTimer)
     void peer.close(error)
-    clearTimeout(turn?.stop?.timer)
-    turn?.stop?.reject(error)
+    const active = turn
+    const queued = queue.length
+    clearTimeout(active?.stop?.timer)
+    clearTimeout(awaitingCompletion?.timer)
+    awaitingCompletion = undefined
+    active?.stop?.reject(error)
     turn = undefined
     queue.length = 0
     dropApprovals()
     changes.clear()
+    if (active) deliver({ type: 'turn.end', ok: false, interrupted, durationMs: null, costUsd: null })
+    endQueuedTurns(queued)
   }
 
   function finish(code: number | null, detail?: string): void {
@@ -221,7 +273,7 @@ function startSession(
         stream.destroy()
       }
     }
-    emit({ type: 'exit', code, stderrTail })
+    deliver({ type: 'exit', code, stderrTail })
     exited.resolve()
   }
 
@@ -243,22 +295,20 @@ function startSession(
     void peer.close(new Error('codex app-server exited')).then(() => finish(code ?? exitCode))
   }
 
-  function endProcess(error: Error): void {
+  function endProcess(error: Error, interrupted = false): void {
     if (closed) return
-    shutDown(error)
+    shutDown(error, interrupted)
     if (!child || processExited) return
     const c = child
-    killTimer = setTimeout(() => {
+    const kill = () => {
       if (processExited || finished) return
-      try {
-        if (!c.kill('SIGKILL')) log('kill failed: signal not delivered')
-      } catch (error) {
-        log(`kill failed: ${message(error)}`)
-      }
-      if (!processExited && !finished) {
+      killProcessTree(c, (error, delivered) => {
+        if (processExited || finished) return
+        if (error || !delivered) log(`kill failed: ${error ? message(error) : 'signal not delivered'}`)
         exitTimer = setTimeout(() => finish(null, 'no exit after kill'), KILL_FALLBACK_MS)
-      }
-    }, CLOSE_KILL_MS)
+      })
+    }
+    killTimer = setTimeout(kill, CLOSE_KILL_MS)
     try { c.stdin.end() } catch (error) { log(`stdin end failed: ${message(error)}`) }
   }
 
@@ -314,13 +364,19 @@ function startSession(
       if (!writable()) return
       for (const listed of page.data) {
         models.set(listed.model, listed.displayName)
-        for (const entry of listed.supportedReasoningEfforts) effortSet.add(entry.reasoningEffort)
+        const supported = listed.supportedReasoningEfforts.map(entry => entry.reasoningEffort)
+        effortsByModel.set(listed.model, supported)
+        for (const value of supported) effortSet.add(value)
       }
       cursor = page.nextCursor
       if (cursor && cursors.has(cursor)) throw new Error('codex model/list repeated a pagination cursor')
       if (cursor) cursors.add(cursor)
     } while (cursor)
 
+    const efforts = effortSet.size ? [...effortSet] : [...KNOWN_EFFORTS.codex]
+    discoveredEfforts = efforts
+    updateEfforts(efforts)
+    if (!writable()) return
     const { approvalPolicy, sandbox } = policies[mode]
     const params = { cwd: opts.cwd, model, approvalPolicy, sandbox } satisfies ThreadStartParams
     try {
@@ -329,11 +385,11 @@ function startSession(
         : await peer.request('thread/start', params))
       if (!writable()) return
       threadId = result.thread.id
-      const efforts = effortSet.size ? [...effortSet] : [...KNOWN_EFFORTS.codex]
-      updateEfforts(efforts)
       const waitingTurn = turn
+      const clearedEffort = clearUnsupportedEffort(model ?? result.model)
       emit({
         type: 'init', nativeId: threadId, model: result.model, efforts,
+        ...(clearedEffort && { effort: null }),
         models: [...models].map(([value, label]) => ({ value, label })),
       })
       if (waitingTurn && turn === waitingTurn && writable()) void startTurn(threadId, waitingTurn)
@@ -341,23 +397,37 @@ function startSession(
       if (!opts.resume) throw error
       if (!writable()) return
       const detail = message(error)
-      emit({ type: 'notice', code: 'resumeFailed', detail })
       endProcess(new Error(detail))
+      deliver({ type: 'notice', code: 'resumeFailed', detail })
     }
   }
 
+  function clearUnsupportedEffort(modelId: string): boolean {
+    const supported = effortsByModel.get(modelId) ?? discoveredEfforts
+    if (effort === null || !supported || supported.includes(effort)) return false
+    effort = null
+    return true
+  }
+
   async function startTurn(id: string, current: Turn): Promise<void> {
-    current.mode = mode
-    const { approvalPolicy, sandboxPolicy } = policies[current.mode]
+    current.startSent = true
+    const { approvalPolicy, sandboxPolicy } = policies[mode]
     try {
       // App-server can spend longer than the ordinary RPC deadline starting the turn.
       const result = turnStartResult.parse(await peer.request('turn/start', {
         threadId: id, input: [{ type: 'text', text: current.text, text_elements: [] }],
         model, effort, approvalPolicy, sandboxPolicy,
       } satisfies TurnStartParams, { timeoutMs: 0 }))
-      if (turn === current && !closed) markTurnStarted(current, result.turn.id)
+      if (closed) return
+      if (turn === current || awaitingCompletion?.turn === current) markTurnStarted(current, result.turn.id)
     } catch (error) {
-      if (turn !== current || closed || processExited) return
+      if (closed || processExited) return
+      if (awaitingCompletion?.turn === current && error instanceof RpcError) {
+        if (current.id) endedTurnIds.add(current.id)
+        releaseCompletionBarrier()
+        return
+      }
+      if (turn !== current) return
       warn(message(error))
       if (turn === current && !closed) completeTurn(current, 'failed', null)
     }
@@ -365,23 +435,19 @@ function startSession(
 
   function markTurnStarted(current: Turn, id: string): void {
     current.id ??= id
-    if (current.mode !== undefined && current.mode !== effectiveMode) {
-      effectiveMode = current.mode
-      emit({ type: 'mode', permissionMode: effectiveMode })
-    }
     scheduleInterrupt(current)
   }
 
   function pump(): void {
-    if (turn || completing || !writable()) return
+    if (turn || awaitingCompletion || completing || !writable()) return
     const text = queue.shift()
     if (text === undefined) return
-    turn = { text }
+    turn = { text, streamedText: new AssistantOutputBudget(), completedText: new AssistantOutputBudget() }
     if (threadId) void startTurn(threadId, turn)
   }
 
   function completeTurn(current: Turn, status: string, durationMs: number | null): void {
-    lastTurnId = current.id ?? lastTurnId
+    if (current.id) endedTurnIds.add(current.id)
     dropApprovals()
     changes.clear()
     completing = true
@@ -390,9 +456,7 @@ function startSession(
     const dropped = stop ? queue.splice(0, stop.queuedCount).length : 0
     clearTimeout(stop?.timer)
     emit({ type: 'turn.end', ok: status === 'completed', interrupted: status === 'interrupted', durationMs, costUsd: null })
-    for (let i = 0; i < dropped; i++) {
-      emit({ type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null })
-    }
+    endQueuedTurns(dropped)
     completing = false
     stop?.resolve()
     pump()
@@ -403,11 +467,28 @@ function startSession(
     approvals.clear()
   }
 
+  function completeStoppedTurnLocally(current: Turn): void {
+    // End the UI turn once, but keep the server turn as a barrier until it confirms completion.
+    const timer = setTimeout(() => {
+      const detail = 'codex app-server did not complete the interrupted turn'
+      appendStderr(`${stderrTail ? '\n' : ''}${detail}`)
+      endProcess(new Error(detail))
+    }, INTERRUPT_COMPLETION_MS)
+    awaitingCompletion = { turn: current, timer }
+    completeTurn(current, 'interrupted', null)
+  }
+
+  function releaseCompletionBarrier(): void {
+    clearTimeout(awaitingCompletion?.timer)
+    awaitingCompletion = undefined
+    pump()
+  }
+
   function scheduleInterrupt(current: Turn): void {
     const stop = current.stop
     if (!stop || stop.scheduled) return
     const armCompletion = () => {
-      stop.timer ??= setTimeout(() => completeTurn(current, 'interrupted', null), INTERRUPT_COMPLETION_MS)
+      stop.timer ??= setTimeout(() => completeStoppedTurnLocally(current), INTERRUPT_COMPLETION_MS)
     }
     if (!current.id || !threadId) {
       armCompletion()
@@ -418,7 +499,7 @@ function startSession(
     // A Stop from inside an approval callback can precede the peer's response continuation.
     // Let that continuation and every already queued cancel response write first.
     queueMicrotask(() => queueMicrotask(() => {
-      if (!writable() || turn !== current || current.stop !== stop) return
+      if (!writable() || (turn !== current && awaitingCompletion?.turn !== current) || current.stop !== stop) return
       void peer.request('turn/interrupt', params).then(() => {
         if (turn !== current || current.stop !== stop) return
         armCompletion()
@@ -455,7 +536,7 @@ function startSession(
         break
       }
       case 'item/fileChange/requestApproval':
-        ask = { ...base, kind: 'tool', tool: 'edit', input: { changes: changes.get(data.itemId) ?? [], reason: request.params.reason ?? null }, canAllowSession: true }
+        ask = { ...base, kind: 'tool', tool: 'edit', input: { changes: changes.get(data.itemId)?.value ?? [], reason: request.params.reason ?? null }, canAllowSession: true }
         break
       case 'item/permissions/requestApproval': {
         const { cwd, reason, permissions } = request.params
@@ -500,6 +581,18 @@ function startSession(
       cancelApproval(event.params.requestId, false)
       return
     }
+    const id = event.method === 'turn/started' || event.method === 'turn/completed' ? event.params.turn.id : event.params.turnId
+    if (awaitingCompletion) {
+      const stopped = awaitingCompletion.turn
+      if (stopped.id !== id && (stopped.id !== undefined || endedTurnIds.has(id))) return
+      if (event.method === 'turn/started') markTurnStarted(stopped, id)
+      if (event.method === 'turn/completed') {
+        endedTurnIds.add(id)
+        releaseCompletionBarrier()
+      }
+      return
+    }
+    if (endedTurnIds.has(id)) return
     const current = turn
     if (event.method === 'thread/tokenUsage/updated') {
       const { total, modelContextWindow } = event.params.tokenUsage
@@ -514,35 +607,39 @@ function startSession(
     }
     if (!current) return
     if (event.method === 'turn/started') {
-      const id = event.params.turn.id
-      if (id === lastTurnId) return
-      markTurnStarted(current, id)
+      if (current.id === undefined || current.id === id) markTurnStarted(current, id)
       return
     }
-    const id = event.method === 'turn/completed' ? event.params.turn.id : event.params.turnId
     if (id !== current.id) return
     switch (event.method) {
-      case 'item/agentMessage/delta':
-        emit({ type: 'delta', text: event.params.delta })
+      case 'item/agentMessage/delta': {
+        const text = current.streamedText.take(event.params.delta)
+        if (text !== '') emit({ type: 'delta', text })
         break
+      }
       case 'item/started': {
         const item = event.params.item
         if (item?.type === 'commandExecution') {
           emit({ type: 'tool.call', toolUseId: item.id, name: 'shell', input: { command: item.command, cwd: item.cwd } })
         } else if (item?.type === 'fileChange') {
-          changes.set(item.id, item.changes)
-          emit({ type: 'tool.call', toolUseId: item.id, name: 'edit', input: { changes: item.changes } })
+          const preview = changes.update(item.id, limit => previewFileChanges(item.changes, limit))
+          const edit = preview ?? previewFileChanges(item.changes, 0)
+          emit({ type: 'tool.call', toolUseId: item.id, name: 'edit', input: { changes: edit.value } })
         }
         break
       }
       case 'item/completed': {
         const item = event.params.item
-        if (item?.type === 'agentMessage') emit({ type: 'assistant', text: item.text })
-        else if (item?.type === 'commandExecution') {
-          emit({ type: 'tool.result', toolUseId: item.id, ok: item.exitCode === 0, text: item.aggregatedOutput ?? '' })
+        if (item?.type === 'agentMessage') {
+          const text = current.completedText.take(item.text)
+          if (text !== '' || item.text === '') emit({ type: 'assistant', text })
+        } else if (item?.type === 'commandExecution') {
+          emit({ type: 'tool.result', toolUseId: item.id, ok: item.exitCode === 0, text: capToolOutput(item.aggregatedOutput ?? '') })
         } else if (item?.type === 'fileChange') {
-          changes.delete(item.id)
-          emit({ type: 'tool.result', toolUseId: item.id, ok: item.status === 'completed', text: item.changes.map(change => change.diff).join('\n') })
+          const preview = changes.take(item.id)
+          const diffs = (preview?.truncated ? preview.value : item.changes).map(change => change.diff).join('\n')
+          const text = preview?.truncated ? diffs : capToolOutput(diffs)
+          emit({ type: 'tool.result', toolUseId: item.id, ok: item.status === 'completed', text })
         }
         break
       }
@@ -558,7 +655,9 @@ function startSession(
   try {
     child = spawn(cmd.command, [...cmd.prefixArgs, 'app-server'], {
       cwd: opts.cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true,
+      detached: process.platform !== 'win32',
     })
+    trackProcessTree(child)
     child.once('spawn', begin)
     child.once('exit', onExit)
     child.once('close', onClose)
@@ -609,7 +708,10 @@ function startSession(
     interrupt() {
       if (!writable()) return Promise.reject(closed ?? new Error('codex app-server exited'))
       const current = turn
-      if (!current) return Promise.resolve()
+      if (!current) {
+        if (awaitingCompletion) endQueuedTurns(queue.splice(0).length)
+        return Promise.resolve()
+      }
       if (current.stop) {
         current.stop.queuedCount = queue.length
         return current.stop.promise
@@ -617,13 +719,20 @@ function startSession(
       const stop = { ...deferred<void>(), scheduled: false, queuedCount: queue.length }
       current.stop = stop
       for (const id of [...approvals.keys()]) cancelApproval(id, true)
-      if (current.mode === undefined) completeTurn(current, 'interrupted', null)
+      if (!current.startSent) completeTurn(current, 'interrupted', null)
       else scheduleInterrupt(current)
       return stop.promise
     },
     async setModel(value) {
       if (!writable()) throw closed ?? new Error('codex app-server exited')
       model = value
+      if (threadId && clearUnsupportedEffort(value)) {
+        // A model and an effort can be set together. Let that effort override this reset.
+        const nativeId = threadId
+        queueMicrotask(() => {
+          if (effort === null) emit({ type: 'init', nativeId, model: null, models: [], effort: null })
+        })
+      }
     },
     async setEffort(value) {
       if (!writable()) throw closed ?? new Error('codex app-server exited')
@@ -632,10 +741,11 @@ function startSession(
     async setPermissionMode(value) {
       if (!writable()) throw closed ?? new Error('codex app-server exited')
       if (!isMode(value)) throw new Error('codex adapter: unsupported permission mode')
+      if (turn && value !== mode) throw new NeedsRestartError('Codex permission mode cannot change during a turn')
       mode = value
     },
     close() {
-      endProcess(new Error('codex app-server closed'))
+      endProcess(new Error('codex app-server closed'), true)
       return exited.promise
     },
   }

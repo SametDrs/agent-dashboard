@@ -5,6 +5,7 @@
 // user turns -> `exit` exactly once. On exit every pending control promise is rejected, every pending
 // approval is dropped (later `respond` returns false), and every write becomes a no-op.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { killProcessTree, trackProcessTree } from '../processTree'
 import { StringDecoder } from 'node:string_decoder'
 import { CLAUDE_EFFORTS, copyCapabilities, PROVIDER_CAPABILITIES } from '../capabilities'
 import { createLineReader } from '../ndjson'
@@ -269,7 +270,9 @@ function startSession(
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
       windowsHide: true,
+      detached: process.platform !== 'win32',
     })
+    trackProcessTree(child)
   } catch (err) {
     // Synchronous spawn failure (e.g. invalid cwd type); report asynchronously like an async failure.
     child = null
@@ -666,41 +669,36 @@ function startSession(
         if (exitEmitted) return resolve()
         exitWaiters.push(resolve)
         if (child && !exited) {
-          try {
-            child.stdin.end()
-          } catch (err) {
-            log(`stdin end failed: ${err instanceof Error ? err.message : String(err)}`)
-          }
           const c = child
-          killTimer = setTimeout(() => {
+          const kill = () => {
             killTimer = null
             if (exited) return
             killRequested = true
-            try {
-              // SIGKILL: a child that ignores SIGTERM must not hang close() (Windows: TerminateProcess either way)
-              const delivered = c.kill('SIGKILL')
-              if (!delivered) log('kill failed: signal not delivered')
-              // No exit may follow (signal not delivered, or a stuck process): do not let close() hang. The wait
-              // lets an exit that is already on its way (process died just before the kill) keep its real code.
+            killProcessTree(c, (error, delivered) => {
+              if (exited) return
+              if (error) {
+                const code = (error as NodeJS.ErrnoException).code
+                log(`kill failed: ${code ?? error.message}`)
+                if (code !== 'ESRCH') {
+                  finish(null, error.message)
+                  return
+                }
+              } else if (!delivered) {
+                log('kill failed: signal not delivered')
+              }
               fallbackTimer = setTimeout(() => {
                 fallbackTimer = null
-                if (delivered) log('no exit after kill; forcing exit')
-                finish(exitCode, delivered ? undefined : 'kill failed')
+                if (delivered || error) log('no exit after kill; forcing exit')
+                finish(exitCode, delivered || error ? undefined : 'kill failed')
               }, killFallbackMs)
-            } catch (err) {
-              const code = (err as NodeJS.ErrnoException).code
-              log(`kill failed: ${code ?? (err instanceof Error ? err.message : String(err))}`)
-              if (code !== 'ESRCH') finish(null, err instanceof Error ? err.message : String(err))
-              else {
-                // ESRCH: the process is already gone and its exit should be on its way; do not wait forever.
-                fallbackTimer = setTimeout(() => {
-                  fallbackTimer = null
-                  log('no exit after kill; forcing exit')
-                  finish(exitCode)
-                }, killFallbackMs)
-              }
-            }
-          }, killDelayMs)
+            })
+          }
+          killTimer = setTimeout(kill, killDelayMs)
+          try {
+            c.stdin.end()
+          } catch (err) {
+            log(`stdin end failed: ${err instanceof Error ? err.message : String(err)}`)
+          }
         }
       })
       return closing

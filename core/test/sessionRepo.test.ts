@@ -35,7 +35,7 @@ test('migrates a phase-1 db (user_version 1) without losing settings', () => {
   const repo = createSessionRepo(db);
   repo.insert(rec('a'));
   expect(repo.open()).toHaveLength(1);
-  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(2);
+  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(3);
 });
 
 test('insert/open/update; ended sessions are excluded from open()', () => {

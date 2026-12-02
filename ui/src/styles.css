@@ -282,6 +282,8 @@
   .loadolder{align-self:center}
   .msg{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;font-size:13px}
   .msg.user{align-self:flex-end;max-width:85%;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+  .msg.user.undelivered{background:transparent;border-style:dashed;color:var(--muted)}
+  .delivery-status{font:600 11px var(--mono);margin-bottom:4px}
   .msg.assistant{color:#c9cfdc}
   .msg.delta{opacity:.8}
   .tool{font:12px var(--mono);color:var(--warn);border-left:2px solid #222836;padding-left:10px}
@@ -292,6 +294,8 @@
   .tool .tstate.bad{color:var(--err)}
   .tool pre,.cline pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#7d8597;margin:6px 0;max-height:260px;overflow:auto}
   .cline{font:11px var(--mono);color:var(--dim);overflow-wrap:anywhere}
+  .cline.chat-notice{color:var(--muted);border-inline-start:2px solid var(--line);padding-inline-start:8px}
+  .chat-notice-detail{white-space:pre-wrap}
   .cline summary{cursor:pointer}
   .cdetail-title{margin-top:4px;color:var(--muted)}
   .chat-approvals:empty{display:none}

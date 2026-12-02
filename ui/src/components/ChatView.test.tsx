@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { ChatItem } from '@shared/types';
 import { send } from '../coreStore';
+import { LanguageContext } from '../i18n';
 import { ChatView } from './ChatView';
 import { controlledSession } from './testSession';
 
@@ -119,4 +120,27 @@ test('exited and spawnFailed notices name the session provider', () => {
   render(<ChatView sessionId="c1" onSettings={() => {}} />);
   expect(screen.getByText(/The agy process exited/)).toBeTruthy();
   expect(screen.getByText(/agy could not be started/)).toBeTruthy();
+});
+
+test('distinguishes undelivered user messages and shows translated send errors', () => {
+  setChat([
+    { seq: 1, ...at, kind: 'user', text: 'accepted' },
+    { seq: 2, ...at, kind: 'user', text: 'queued', undelivered: true },
+    { seq: 3, ...at, kind: 'notice', code: 'sendFailed', error: 'invalid-cwd' },
+  ]);
+  render(<LanguageContext.Provider value="tr"><ChatView sessionId="c1" onSettings={() => {}} /></LanguageContext.Provider>);
+  expect(screen.getByText('İletilemedi').closest('.msg')?.classList.contains('undelivered')).toBe(true);
+  expect(screen.getByText('accepted').classList.contains('undelivered')).toBe(false);
+  expect(screen.getByText('Klasör yok veya bir dizin değil.')).toBeTruthy();
+});
+
+test('renders current and stored legacy warnings as localized notices', () => {
+  setChat([
+    { seq: 1, ...at, kind: 'notice', code: 'warning', detail: 'Synthetic warning' },
+    { seq: 2, ...at, kind: 'assistant', notice: 'warning', text: 'Warning: Stored warning' },
+  ]);
+  render(<LanguageContext.Provider value="tr"><ChatView sessionId="c1" onSettings={() => {}} /></LanguageContext.Provider>);
+  expect(screen.getAllByText('Uyarı')).toHaveLength(2);
+  expect(screen.getByText('Synthetic warning').closest('.cline')).toBeTruthy();
+  expect(screen.getByText('Stored warning').closest('.cline')).toBeTruthy();
 });

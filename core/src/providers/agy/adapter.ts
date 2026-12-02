@@ -5,12 +5,14 @@
 // `initialize` -> `session/new` (or `session/resume`, falling back to `session/load` while dropping replay) ->
 // apply initial model/effort/mode -> `init` event -> queued single-in-flight `session/prompt` turns -> `exit` once.
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { killProcessTree, trackProcessTree } from '../processTree'
 import { StringDecoder } from 'node:string_decoder'
 import { clearImmediate, setImmediate } from 'node:timers'
 import { APP_NAME } from '../../../../shared/appInfo'
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../capabilities'
 import { createRpcPeer, RpcError } from '../jsonrpc'
 import { createLineReader } from '../ndjson'
+import { AssistantOutputBudget, capToolOutput, outputHead, ToolOutputBuffer, TRUNCATION_MARKER } from '../outputLimits'
 import {
   NeedsRestartError,
   PERMISSION_MODES,
@@ -23,6 +25,7 @@ import {
 } from '../types'
 import {
   AGY_MODE_WIRE,
+  extractConfigValue,
   extractDiffs,
   extractEfforts,
   extractModels,
@@ -36,6 +39,7 @@ import {
   supportsLoad,
   supportsResume,
   type CancelNotification,
+  type ConfigOption,
   type InitializeRequest,
   type LoadSessionRequest,
   type NewSessionRequest,
@@ -205,6 +209,10 @@ function startSession(
   let currentModel: string | null = null
   let currentModels: { value: string; label: string }[] = []
   let currentEfforts: readonly string[] = AGY_EFFORTS
+  let currentEffort: string | null = null
+  let startupModel: string | null = null
+  let startupEffort: string | null = null
+  const startupRejections = new Set<'model' | 'effort'>()
 
   let promptInFlight = false
   let promptSeq = 0
@@ -212,11 +220,12 @@ function startSession(
   let cancelledQueuedCount = 0
   let nextApprovalSeq = 0
   let textBuf = ''
+  const assistantBudget = new AssistantOutputBudget()
   const promptQueue: string[] = []
   const interruptWaiters: InterruptWaiter[] = []
   const approvals = new Map<string, PendingApproval>()
   const pendingWireIds = new Set<string>()
-  const toolOutputBuf = new Map<string, string>()
+  const toolOutputBuf = new ToolOutputBuffer<string>()
   const exitWaiters: (() => void)[] = []
   const droppedUpdates = new Set<string>()
   const droppedNotifs = new Set<string>()
@@ -228,6 +237,64 @@ function startSession(
     } catch (err) {
       log(`event listener threw on ${e.type}: ${err instanceof Error ? err.message : String(err)}`)
     }
+  }
+
+  function emitInit(settings: { appliedModel?: string | null; effort?: string | null } = {}): void {
+    if (sessionId === null) return
+    emit({
+      type: 'init', nativeId: sessionId, model: currentModel, models: currentModels,
+      efforts: [...currentEfforts], ...settings,
+    })
+  }
+
+  function rejectStartupSetting(setting: 'model' | 'effort', reason: string): void {
+    if (startupRejections.has(setting)) return
+    startupRejections.add(setting)
+    const detail = `initial set_${setting} failed: ${reason}`
+    log(detail)
+    emit({ type: 'notice', code: 'versionMismatch', detail })
+  }
+
+  function updateModel(model: string | null): void {
+    if (currentModel === model) return
+    currentModel = model
+    currentEfforts = AGY_EFFORTS
+    currentEffort = null
+  }
+
+  function reportModel(model: string | null): void {
+    const requested = startupModel
+    startupModel = null
+    updateModel(model)
+    if (requested !== null && requested !== model) {
+      rejectStartupSetting('model', `agy reported ${model ?? 'the default'} instead of ${requested}`)
+    }
+  }
+
+  function applyConfigOptions(options: ConfigOption[] | null | undefined) {
+    const appliedModel = extractConfigValue(options, 'model')
+    if (appliedModel !== undefined) reportModel(appliedModel)
+    const efforts = extractEfforts(options)
+    if (efforts !== undefined) currentEfforts = efforts
+    const reportedEffort = extractConfigValue(options, 'thought_level')
+    const effort = reportedEffort === undefined && efforts?.length === 0 ? null : reportedEffort
+    if (effort !== undefined) {
+      currentEffort = effort
+      const requested = startupEffort
+      startupEffort = null
+      if (requested !== null && requested !== effort) {
+        rejectStartupSetting('effort', `agy reported ${effort ?? 'the default'} instead of ${requested}`)
+      }
+    }
+    return { appliedModel, effort }
+  }
+
+  function bufferToolOutput(id: string, text: string): void {
+    if (text === '') return
+    toolOutputBuf.update(id, limit => {
+      const value = outputHead(text, limit)
+      return { value, size: value.length, truncated: text.length > limit }
+    })
   }
 
   const logDroppedUpdate = (kind: string): void => {
@@ -253,12 +320,6 @@ function startSession(
     const count = cancelledQueuedCount
     cancelledQueuedCount = 0
     emitDroppedTurns(count, true)
-  }
-
-  const drainQueuedPrompts = (interrupted: boolean): void => {
-    const count = promptQueue.length
-    promptQueue.length = 0
-    emitDroppedTurns(count, interrupted)
   }
 
   const cancelPendingApprovals = (emitCancelled: boolean): boolean => {
@@ -291,11 +352,23 @@ function startSession(
     }
   }
 
+  const endOutstandingPrompts = (): void => {
+    // Before initialization, the first accepted prompt is waiting to start.
+    const waitingToStart = !ready && promptQueue.length > 0
+    const active = promptInFlight || waitingToStart
+    const queued = cancelledQueuedCount + promptQueue.length - Number(waitingToStart)
+    promptInFlight = false
+    cancelledQueuedCount = 0
+    promptQueue.length = 0
+    if (active) emitDroppedTurns(1, false)
+    emitDroppedTurns(queued, true)
+  }
+
   const failStartup = (detail: string, noticeCode?: 'versionMismatch' | 'resumeFailed'): void => {
     if (exitEmitted) return
     settleReadyError(new Error(detail))
-    // Emit queued turn completions before notice/detach so SessionManager still records them.
-    drainQueuedPrompts(false)
+    // Emit turn completions before a resumeFailed notice detaches the process.
+    endOutstandingPrompts()
     if (noticeCode && closing === null) emit({ type: 'notice', code: noticeCode, detail })
     void closeSession()
   }
@@ -312,7 +385,9 @@ function startSession(
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
       windowsHide: true,
+      detached: process.platform !== 'win32',
     })
+    trackProcessTree(child)
   } catch (err) {
     child = null
     const msg = err instanceof Error ? err.message : String(err)
@@ -381,19 +456,8 @@ function startSession(
     }
     if (extraErr) pushStderr((stderrTail && !stderrTail.endsWith('\n') ? '\n' : '') + extraErr)
     settleReadyError(exitErr)
-    const queuedCount = cancelledQueuedCount + promptQueue.length
-    if (promptInFlight && queuedCount > 0) {
-      // Running prompt ends first (interrupted:false), then each queued prompt (interrupted:true).
-      emit({ type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null })
-      cancelledQueuedCount = 0
-      promptQueue.length = 0
-      emitDroppedTurns(queuedCount, true)
-    } else {
-      drainCancelledQueued()
-      drainQueuedPrompts(false)
-    }
+    endOutstandingPrompts()
     for (const w of interruptWaiters.splice(0)) w.reject(exitErr)
-    promptInFlight = false
     cancellingPromptSeq = null
     textBuf = ''
     toolOutputBuf.clear()
@@ -415,37 +479,36 @@ function startSession(
       if (exitEmitted) return resolve()
       exitWaiters.push(resolve)
       if (child && !processExited) {
-        try {
-          child.stdin.end()
-        } catch (err) {
-          log(`stdin end failed: ${err instanceof Error ? err.message : String(err)}`)
-        }
         const c = child
-        killTimer = setTimeout(() => {
+        const kill = () => {
           killTimer = null
           if (processExited) return
           killRequested = true
-          try {
-            const delivered = c.kill('SIGKILL')
-            if (!delivered) log('kill failed: signal not delivered')
+          killProcessTree(c, (error, delivered) => {
+            if (processExited) return
+            if (error) {
+              const code = (error as NodeJS.ErrnoException).code
+              log(`kill failed: ${code ?? error.message}`)
+              if (code !== 'ESRCH') {
+                finish(null, error.message)
+                return
+              }
+            } else if (!delivered) {
+              log('kill failed: signal not delivered')
+            }
             fallbackTimer = setTimeout(() => {
               fallbackTimer = null
-              if (delivered) log('no exit after kill; forcing exit')
-              finish(exitCode, delivered ? undefined : 'kill failed')
+              if (delivered || error) log('no exit after kill; forcing exit')
+              finish(exitCode, delivered || error ? undefined : 'kill failed')
             }, killFallbackMs)
-          } catch (err) {
-            const code = (err as NodeJS.ErrnoException).code
-            log(`kill failed: ${code ?? (err instanceof Error ? err.message : String(err))}`)
-            if (code !== 'ESRCH') finish(null, err instanceof Error ? err.message : String(err))
-            else {
-              fallbackTimer = setTimeout(() => {
-                fallbackTimer = null
-                log('no exit after kill; forcing exit')
-                finish(exitCode)
-              }, killFallbackMs)
-            }
-          }
-        }, killDelayMs)
+          })
+        }
+        killTimer = setTimeout(kill, killDelayMs)
+        try {
+          c.stdin.end()
+        } catch (err) {
+          log(`stdin end failed: ${err instanceof Error ? err.message : String(err)}`)
+        }
       }
     })
     return closing
@@ -476,8 +539,11 @@ function startSession(
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': {
         if (u.content?.type === 'text' && typeof u.content.text === 'string' && u.content.text !== '') {
-          textBuf += u.content.text
-          emit({ type: 'delta', text: u.content.text })
+          const text = assistantBudget.take(u.content.text)
+          if (text !== '') {
+            textBuf += text
+            emit({ type: 'delta', text })
+          }
         }
         return
       }
@@ -485,24 +551,24 @@ function startSession(
         flushAssistant()
         const name = u.kind || u.title || u.name || 'tool'
         const input = u.rawInput !== undefined ? u.rawInput : (u.args ?? {})
-        const initialText = formatToolContent(u.content)
-        if (initialText !== '') toolOutputBuf.set(u.toolCallId, initialText)
+        bufferToolOutput(u.toolCallId, formatToolContent(u.content))
         emit({ type: 'tool.call', toolUseId: u.toolCallId, name, input })
         return
       }
       case 'tool_call_update': {
         const updateText = formatToolContent(u.content, u.rawOutput)
         if (u.status === 'completed' || u.status === 'failed') {
-          const prior = toolOutputBuf.get(u.toolCallId) ?? ''
-          toolOutputBuf.delete(u.toolCallId)
+          const prior = toolOutputBuf.take(u.toolCallId)
+          const text = prior?.truncated ? prior.value + TRUNCATION_MARKER
+            : capToolOutput(updateText || (prior?.value ?? (toolOutputBuf.droppedEntries ? TRUNCATION_MARKER : '')))
           emit({
             type: 'tool.result',
             toolUseId: u.toolCallId,
             ok: u.status === 'completed',
-            text: updateText !== '' ? updateText : prior,
+            text,
           })
-        } else if (updateText !== '') {
-          toolOutputBuf.set(u.toolCallId, updateText)
+        } else {
+          bufferToolOutput(u.toolCallId, updateText)
         }
         return
       }
@@ -515,18 +581,11 @@ function startSession(
         return
       }
       case 'config_option_update': {
-        const nextEfforts = extractEfforts(u.configOptions)
-        if (nextEfforts !== undefined && !sameList(nextEfforts, currentEfforts)) {
-          currentEfforts = nextEfforts
-          if (ready && closing === null) {
-            emit({
-              type: 'init',
-              nativeId: sessionId,
-              model: currentModel,
-              models: currentModels,
-              efforts: [...currentEfforts],
-            })
-          }
+        const previousEfforts = currentEfforts
+        const settings = applyConfigOptions(u.configOptions)
+        if (ready && closing === null &&
+            (settings.appliedModel !== undefined || settings.effort !== undefined || !sameList(previousEfforts, currentEfforts))) {
+          emitInit(settings)
         }
         return
       }
@@ -572,7 +631,7 @@ function startSession(
     const allowAlways = parsed.options.find((o) => o.kind === 'allow_always')?.optionId ?? null
     const rejectOption =
       parsed.options.find((o) => o.kind === 'reject_once')?.optionId ??
-      parsed.options.find((o) => o.kind.startsWith('reject_'))?.optionId ??
+      parsed.options.find((o) => o.kind === 'reject_always')?.optionId ??
       null
     const ask: ApprovalAsk = {
       id: approvalId,
@@ -673,7 +732,7 @@ function startSession(
     promptInFlight = true
     const seq = ++promptSeq
     cancellingPromptSeq = null
-    textBuf = ''
+    assistantBudget.reset()
     toolOutputBuf.clear()
     const startedAt = Date.now()
     const req: PromptRequest = { sessionId, prompt: [{ type: 'text', text }] }
@@ -808,35 +867,36 @@ function startSession(
 
     currentModels = extractModels(sessRes)
     currentModel = sessRes.models?.currentModelId ?? null
-    const initialEfforts = extractEfforts(sessRes.configOptions)
-    if (initialEfforts !== undefined) currentEfforts = initialEfforts
+    applyConfigOptions(sessRes.configOptions)
 
     if (opts.model !== null) {
+      startupModel = opts.model
       try {
-        await peer.request('session/set_model', { sessionId, modelId: opts.model }, { timeoutMs: controlTimeoutMs })
+        const raw = await peer.request('session/set_model', { sessionId, modelId: opts.model }, { timeoutMs: controlTimeoutMs })
         if (exitEmitted || closing !== null) return
-        currentModel = opts.model
-        currentEfforts = AGY_EFFORTS
+        const result = parseSessionResult(raw)
+        const reported = result?.models?.currentModelId
+        if (reported !== undefined) reportModel(reported)
+        const settings = applyConfigOptions(result?.configOptions)
+        if (startupModel !== null && settings.appliedModel === undefined) updateModel(opts.model)
       } catch (err) {
         if (exitEmitted || closing !== null) return
-        const msg = err instanceof Error ? err.message : String(err)
-        log(`initial set_model failed: ${msg}`)
-        emit({ type: 'notice', code: 'versionMismatch', detail: `initial set_model failed: ${msg}` })
+        startupModel = null
+        rejectStartupSetting('model', err instanceof Error ? err.message : String(err))
       }
     }
     if (opts.effort !== null) {
+      startupEffort = opts.effort
       try {
         const req: SetSessionConfigOptionRequest = { sessionId, configId: 'thought_level', value: opts.effort }
         const cfgRaw = await peer.request('session/set_config_option', req, { timeoutMs: controlTimeoutMs })
         if (exitEmitted || closing !== null) return
-        const cfg = parseSetConfigOptionResult(cfgRaw)
-        const updatedEfforts = cfg ? extractEfforts(cfg.configOptions) : undefined
-        if (updatedEfforts !== undefined) currentEfforts = updatedEfforts
+        applyConfigOptions(parseSetConfigOptionResult(cfgRaw)?.configOptions)
+        if (startupEffort !== null) currentEffort = opts.effort
       } catch (err) {
         if (exitEmitted || closing !== null) return
-        const msg = err instanceof Error ? err.message : String(err)
-        log(`initial set_config_option thought_level failed: ${msg}`)
-        emit({ type: 'notice', code: 'versionMismatch', detail: `initial set_effort failed: ${msg}` })
+        startupEffort = null
+        rejectStartupSetting('effort', err instanceof Error ? err.message : String(err))
       }
     }
     if (opts.permissionMode !== 'bypass') {
@@ -859,12 +919,10 @@ function startSession(
 
     if (exitEmitted || closing !== null) return
     settleReadyOk()
-    emit({
-      type: 'init',
-      nativeId: sessionId,
-      model: currentModel,
-      models: currentModels,
-      efforts: [...currentEfforts],
+    const modelCorrected = opts.model !== null && currentModel !== opts.model
+    emitInit({
+      ...(modelCorrected && { appliedModel: currentModel }),
+      ...((modelCorrected || opts.effort !== null) && { effort: currentEffort }),
     })
     startNextPrompt()
   }
@@ -889,31 +947,26 @@ function startSession(
       if (processExited || exitEmitted || closing !== null) return false
       const p = approvals.get(approvalId)
       if (!p) return false
-      let optionId: string | null = null
-      switch (answer.decision) {
-        case 'allow':
-          optionId = p.allowOnce
-          break
-        case 'allowSession':
-          optionId = AGY_CAPABILITIES.allowSession ? p.allowAlways : null
-          break
-        case 'deny':
-          optionId = p.rejectOption
-          break
-        default:
-          optionId = null
-      }
-      if (!optionId) return false
+      if (answer.decision === 'answer' || (answer.decision === 'allowSession' && !AGY_CAPABILITIES.allowSession)) return false
+      const optionId = answer.decision === 'allow' ? p.allowOnce
+        : answer.decision === 'deny' ? p.rejectOption : p.allowAlways
       approvals.delete(approvalId)
       pendingWireIds.delete(p.wireKey)
-      p.resolve({ outcome: { outcome: 'selected', optionId } })
+      p.resolve(optionId === null
+        ? { outcome: { outcome: 'cancelled' } }
+        : { outcome: { outcome: 'selected', optionId } })
+      if (answer.decision === 'allow' && p.allowOnce === null && p.allowAlways !== null) {
+        emit({ type: 'notice', code: 'warning', detail: 'This tool offers only a permanent permission. The one-time approval was cancelled.' })
+      }
       return true
     },
     interrupt() {
       if (processExited || exitEmitted || closing !== null) return Promise.reject(new Error('agy process exited'))
       if (!promptInFlight || !sessionId) {
         cancelPendingApprovals(true)
-        drainQueuedPrompts(true)
+        const queued = promptQueue.length
+        promptQueue.length = 0
+        emitDroppedTurns(queued, true)
         return Promise.resolve()
       }
       const seq = promptSeq
@@ -950,19 +1003,13 @@ function startSession(
       if (processExited || exitEmitted || closing !== null) throw new Error('agy process exited')
       if (!ready) await readyPromise
       if (processExited || exitEmitted || closing !== null || !sessionId) throw new Error('agy process exited')
+      startupModel = null
+      startupEffort = null
       await peer.request('session/set_model', { sessionId, modelId: model }, { timeoutMs: controlTimeoutMs })
       if (exitEmitted || closing !== null) return
-      currentModel = model
-      if (!sameList(AGY_EFFORTS, currentEfforts)) {
-        currentEfforts = AGY_EFFORTS
-        emit({
-          type: 'init',
-          nativeId: sessionId,
-          model: currentModel,
-          models: currentModels,
-          efforts: [...currentEfforts],
-        })
-      }
+      const previousEfforts = currentEfforts
+      updateModel(model)
+      if (!sameList(previousEfforts, currentEfforts)) emitInit()
     },
     async setPermissionMode(mode) {
       if (!PERMISSION_MODES.includes(mode)) throw new Error('agy adapter: invalid permission mode')
@@ -990,19 +1037,14 @@ function startSession(
       if (processExited || exitEmitted || closing !== null || !sessionId) throw new Error('agy process exited')
       if (!currentEfforts.includes(effort)) throw new Error(`agy adapter: unsupported effort "${effort}"`)
       const req: SetSessionConfigOptionRequest = { sessionId, configId: 'thought_level', value: effort }
+      startupEffort = null
       const cfgRaw = await peer.request('session/set_config_option', req, { timeoutMs: controlTimeoutMs })
       if (exitEmitted || closing !== null) return
-      const cfg = parseSetConfigOptionResult(cfgRaw)
-      const updatedEfforts = cfg ? extractEfforts(cfg.configOptions) : undefined
-      if (updatedEfforts !== undefined && !sameList(updatedEfforts, currentEfforts)) {
-        currentEfforts = updatedEfforts
-        emit({
-          type: 'init',
-          nativeId: sessionId,
-          model: currentModel,
-          models: currentModels,
-          efforts: [...currentEfforts],
-        })
+      const previousEfforts = currentEfforts
+      const settings = applyConfigOptions(parseSetConfigOptionResult(cfgRaw)?.configOptions)
+      if (settings.effort === undefined) currentEffort = effort
+      if (settings.appliedModel !== undefined || settings.effort !== undefined || !sameList(previousEfforts, currentEfforts)) {
+        emitInit(settings)
       }
     },
     close() {

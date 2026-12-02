@@ -1,6 +1,19 @@
 import type { AppDb } from '../db';
 import type { PermissionMode } from '../providers/types';
+import { z } from 'zod';
 import type { ChatItem, Provider } from '../../../shared/types';
+
+const runtimeData = z.object({
+  models: z.array(z.object({ value: z.string(), label: z.string() })),
+  resolvedModel: z.string().nullable(),
+  resolvedForModel: z.string().nullable(),
+  efforts: z.array(z.string()).optional(),
+  tokens: z.number().nullable(),
+  contextWindow: z.number().nullable(),
+  costUsd: z.number().nullable(),
+});
+
+export type SessionRuntimeData = z.infer<typeof runtimeData>;
 
 export interface SessionRecord {
   id: string;
@@ -15,6 +28,7 @@ export interface SessionRecord {
   createdAt: number;
   updatedAt: number;
   endedAt: number | null;
+  runtime?: SessionRuntimeData;
 }
 
 export type SessionPatch = Partial<Omit<SessionRecord, 'id' | 'provider' | 'createdAt'>>;
@@ -36,26 +50,37 @@ export interface SessionRepo {
 
 const COLUMNS: Record<keyof SessionPatch, string> = {
   nativeId: 'native_id', cwd: 'cwd', model: 'model', effort: 'effort', permissionMode: 'permission_mode',
-  parentId: 'parent_id', title: 'title', updatedAt: 'updated_at', endedAt: 'ended_at',
+  parentId: 'parent_id', title: 'title', updatedAt: 'updated_at', endedAt: 'ended_at', runtime: 'runtime_json',
 };
 
 interface Row {
   id: string; provider: string; native_id: string; cwd: string; model: string | null; effort: string | null;
   permission_mode: string; parent_id: string | null; title: string; created_at: number; updated_at: number; ended_at: number | null;
+  runtime_json: string | null;
+}
+
+function readRuntime(json: string | null): SessionRuntimeData | undefined {
+  if (json === null) return;
+  try {
+    const result = runtimeData.safeParse(JSON.parse(json));
+    if (result.success) return result.data;
+  } catch { /* Ignore corrupt metadata. */ }
 }
 
 function toRecord(r: Row): SessionRecord {
+  const runtime = readRuntime(r.runtime_json);
   return {
     id: r.id, provider: r.provider as Provider, nativeId: r.native_id, cwd: r.cwd, model: r.model, effort: r.effort,
     permissionMode: r.permission_mode as PermissionMode, parentId: r.parent_id, title: r.title,
     createdAt: r.created_at, updatedAt: r.updated_at, endedAt: r.ended_at,
+    ...(runtime && { runtime }),
   };
 }
 
 export function createSessionRepo(appDb: AppDb): SessionRepo {
   const db = appDb.raw();
   const ins = db.prepare(
-    'INSERT INTO controlled_sessions (id, provider, native_id, cwd, model, effort, permission_mode, parent_id, title, created_at, updated_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO controlled_sessions (id, provider, native_id, cwd, model, effort, permission_mode, parent_id, title, created_at, updated_at, ended_at, runtime_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   );
   const delSession = db.prepare('DELETE FROM controlled_sessions WHERE id = ?');
   const delItems = db.prepare('DELETE FROM chat_items WHERE session_id = ?');
@@ -66,7 +91,7 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
   const pageBefore = db.prepare('SELECT json FROM chat_items WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?');
   return {
     insert: r => {
-      ins.run(r.id, r.provider, r.nativeId, r.cwd, r.model, r.effort, r.permissionMode, r.parentId, r.title, r.createdAt, r.updatedAt, r.endedAt);
+      ins.run(r.id, r.provider, r.nativeId, r.cwd, r.model, r.effort, r.permissionMode, r.parentId, r.title, r.createdAt, r.updatedAt, r.endedAt, r.runtime ? JSON.stringify(r.runtime) : null);
     },
     remove: id => {
       db.exec('BEGIN IMMEDIATE');
@@ -84,7 +109,7 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
       if (keys.length === 0) return;
       // Column names come from the fixed COLUMNS map, never from input.
       const sql = `UPDATE controlled_sessions SET ${keys.map(k => `${COLUMNS[k]} = ?`).join(', ')} WHERE id = ?`;
-      db.prepare(sql).run(...keys.map(k => patch[k] as string | number | null), id);
+      db.prepare(sql).run(...keys.map(k => k === 'runtime' ? JSON.stringify(patch.runtime) : patch[k] as string | number | null), id);
     },
     open: () => (open.all() as unknown as Row[]).map(toRecord),
     appendItem: (sessionId, item) => { append.run(sessionId, item.seq, item.ts, JSON.stringify(item)); },

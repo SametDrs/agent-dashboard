@@ -65,15 +65,23 @@ export function NewSession({ connected, providers = [], onClose, onCreated, onSe
   }, []);
 
   useEffect(() => {
-    if (!current.available && firstAvailable && firstAvailable !== provider) setProvider(firstAvailable);
+    if (current.available || !firstAvailable || firstAvailable === provider) return;
+    setProvider(firstAvailable);
+    setModel('');
+    setConfirmBypass(false);
+    setPermissionMode(mode => mode === 'bypass' ? 'ask' : mode);
   }, [current.available, firstAvailable, provider]);
 
   function pickProvider(next: Provider) {
     const info = entries.find(item => item.provider === next);
-    if (!info?.available) return;
+    if (!info?.available || next === provider) return;
     setProvider(next);
+    setModel('');
+    setConfirmBypass(false);
     if (effort && !info.efforts.includes(effort)) setEffort('');
-    if (!info.capabilities.permissionModes.includes(permissionMode)) {
+    if (permissionMode === 'bypass') {
+      setPermissionMode('ask');
+    } else if (!info.capabilities.permissionModes.includes(permissionMode)) {
       setPermissionMode(info.capabilities.permissionModes[0] ?? 'ask');
     }
   }

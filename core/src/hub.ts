@@ -11,7 +11,7 @@ import { createAgyAdapter } from './providers/agy/adapter';
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from './providers/capabilities';
 import { createClaudeAdapter } from './providers/claude/adapter';
 import { createCodexAdapter } from './providers/codex/adapter';
-import { resolveAgyBinary, resolveClaudeBinary, resolveCodexBinary } from './providers/resolveBinary';
+import { binarySearchPath, resolveAgyBinary, resolveClaudeBinary, resolveCodexBinary } from './providers/resolveBinary';
 import type { ProviderAdapter } from './providers/types';
 import { parseCtlMsg, isCtlType, type CtlClientMsg } from './sessions/clientMsg';
 import { SessionManager, type CtlFailure } from './sessions/manager';
@@ -38,6 +38,11 @@ export interface HubOptions {
 }
 
 const PROVIDERS: readonly Provider[] = ['claude', 'codex', 'agy'];
+const resolveProviderBinary = {
+  claude: (configured: string) => resolveClaudeBinary(configured, process.env),
+  codex: (configured: string) => resolveCodexBinary(configured, process.env),
+  agy: (configured: string) => resolveAgyBinary(configured, process.env),
+};
 
 const pageSize = 500;
 const maxSubscriptions = 64;
@@ -66,6 +71,7 @@ export class CoreHub {
   private readonly claudeCommand: string[] | undefined;
   /** Fixed e2e commands of the Codex and agy adapters (`--codex-command`, `--agy-command`). */
   readonly fixedCommands: Readonly<Partial<Record<'codex' | 'agy', readonly string[]>>>;
+  private readonly binaries = new Map<Provider, { configured: string; searchPath: string; binary: string | null }>();
   private fixedClaude: ProviderAdapter | undefined;
   private codex: { command: string; adapter: ProviderAdapter } | undefined;
   private fixedAgy: ProviderAdapter | undefined;
@@ -151,7 +157,7 @@ export class CoreHub {
     this.store.applySettings(next);
     this.store.tick(Date.now());
     this.configure();
-    // A binary path may have changed: availability is re-resolved.
+    // A binary path may have changed.
     this.broadcast({ type: 'providers', providers: this.providerInfos() });
   }
 
@@ -227,22 +233,40 @@ export class CoreHub {
     }).catch(error => { console.error('statusline bridge:', error); });
   }
 
+  private refreshProviderBinaries(): void {
+    this.binaries.clear();
+    this.broadcast({ type: 'providers', providers: this.providerInfos() });
+  }
+
+  private providerBinary(provider: Provider): string | null {
+    if (!this.settings) return null;
+    const configured = this.settings[`${provider}Path`];
+    const searchPath = JSON.stringify(binarySearchPath(process.env));
+    const cached = this.binaries.get(provider);
+    if (cached?.configured === configured && cached.searchPath === searchPath) return cached.binary;
+    const binary = resolveProviderBinary[provider](configured);
+    this.binaries.set(provider, { configured, searchPath, binary });
+    return binary;
+  }
+
   /** The Claude adapter for a create/resume: the fixed e2e command, else the binary from settings (null = not found). */
   private claudeAdapter(): ProviderAdapter | null {
     if (this.claudeCommand) {
       return this.fixedClaude ??= createClaudeAdapter({ command: this.claudeCommand[0], prefixArgs: this.claudeCommand.slice(1) });
     }
-    if (!this.settings) return null;
-    const binary = resolveClaudeBinary(this.settings.claudePath, process.env);
+    const binary = this.providerBinary('claude');
     return binary ? createClaudeAdapter({ command: binary, prefixArgs: [] }) : null;
   }
 
   private codexAdapter(): ProviderAdapter | null {
     const fixed = this.fixedCommands.codex;
-    const command = fixed?.[0] ?? (this.settings && resolveCodexBinary(this.settings.codexPath, process.env));
+    const command = fixed?.[0] ?? this.providerBinary('codex');
     if (!command) return null;
     if (this.codex?.command !== command) {
-      this.codex = { command, adapter: createCodexAdapter({ command, prefixArgs: fixed?.slice(1) ?? [] }) };
+      const adapter = createCodexAdapter({ command, prefixArgs: fixed?.slice(1) ?? [] }, () => {
+        if (this.codex?.adapter === adapter) this.broadcast({ type: 'providers', providers: this.providerInfos() });
+      });
+      this.codex = { command, adapter };
     }
     return this.codex.adapter;
   }
@@ -252,8 +276,7 @@ export class CoreHub {
     if (this.fixedCommands.agy) {
       return this.fixedAgy ??= createAgyAdapter({ command: this.fixedCommands.agy[0], prefixArgs: this.fixedCommands.agy.slice(1) });
     }
-    if (!this.settings) return null;
-    const binary = resolveAgyBinary(this.settings.agyPath, process.env);
+    const binary = this.providerBinary('agy');
     return binary ? createAgyAdapter({ command: binary, prefixArgs: [] }) : null;
   }
 
@@ -265,7 +288,7 @@ export class CoreHub {
     return null;
   }
 
-  /** Every provider in a fixed order, resolved now. */
+  /** Every provider in a fixed order, with current availability. */
   private providerInfos(): ProviderInfo[] {
     return PROVIDERS.map(provider => {
       let adapter: ProviderAdapter | null = null;
@@ -399,6 +422,8 @@ export class CoreHub {
     }
     if (msg.type === 'refreshAgy') {
       void this.poller?.refresh().catch(error => console.error('agy:', error));
+    } else if (msg.type === 'refreshProviders') {
+      this.refreshProviderBinaries();
     } else if (msg.type === 'settings' && 'settings' in msg) {
       const next = parseSettings(msg.settings, 'reject');
       this.bridgeWanted = next.statuslineBridge;

@@ -2,6 +2,19 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-02 — Phase 3 end: branch review fixes and real-CLI smoke
+
+- Commit: see git log: fix: phase 3 review fixes and real-CLI smoke.
+- Review: Neon high timed out twice (one partial finding, E4); reviewer-critical reviewed rounds 1 and 2. The review cap of two rounds was reached.
+- Writer for all fixes: Codex Sol high (`workspace-write`), four rounds:
+  - F1-F10: Codex mode change busy while a turn runs; secret question inputs (password, no trim); agy permission replies always answer the RPC; trailing output after Stop no longer leaves the session running; exit contract (status `error` regardless of queue); approval summaries/diffs for agy and Codex; `providers` broadcast after Codex effort discovery; stale effort cleared on init; busy agy bypass applies no field; NewSession resets model and bypass on provider switch.
+  - D1-D7: Codex Stop barrier (wait for `turn/completed`, then end the process if wedged); process-tree kill (`processTree.ts`); runtime fields persisted (schema v3, `runtime_json`); undelivered notice + "Not delivered" label; localized warning notices; `resolvedModel` restored on a failed model change; binary resolve cache.
+  - E1-E4 (former deferred gaps): output caps (`outputLimits.ts`); agy publishes the effective model/effort after a fallback; dead Codex mode emit removed; Codex clears an effort the server does not list.
+  - R1-R5: R1 not reproduced (unsent prompts already end locally); late Codex turn ids get `turn/interrupt`, a rejected start releases the queue; graceful close before tree kill on all platforms (Windows Claude test assertions restored); POSIX group kill on unexpected exit; agy Allow never selects `allow_always`.
+- Tests: vitest 763 passed, 4 skipped (52 files), run twice; `tsc -b` clean; `npm run build` clean; `npm run e2e` 24 passed.
+- Real-CLI smoke (Playwright automation, temporary spec not committed; Codex `gpt-6-luna` low -> `gpt-6.1-terra`, agy `gemini-3.8-flash-low` -> `gemini-4-hydrogen-low`): start, file write, deny card (Codex: network command; agy: `echo hi`), Stop mid-reply, model change + reply, app restart + "Session resumed" + reply all passed for both. Neither CLI asked before writing inside the cwd.
+- Note: Codex `workspace-write` makes `%TEMP%` writable, so a write to the parent of a temp cwd raises no approval.
+
 ## 2026-12-02 — Phase 3 Task 8: e2e Codex and agy control with fake CLIs
 
 - Commit: see git log: test: e2e codex and agy control with fake CLIs. Writer: Codex Sol high. Reviewer: the manager's checks only (test-only diff).

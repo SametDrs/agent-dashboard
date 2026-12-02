@@ -4,12 +4,24 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createClaudeAdapter, CLOSE_KILL_MS } from '../src/providers/claude/adapter'
+import * as processTree from '../src/providers/processTree'
 import type { AdapterEvent, ProviderSession, StartOptions } from '../src/providers/types'
 
 const fake = join(__dirname, 'helpers', 'fakeClaude.mjs')
 const fixtures = join(__dirname, 'fixtures', 'claude-stream')
 const SID = '11111111-2222-4333-8444-555555555555'
 const T = 20_000
+
+function mockTreeKillWithChildKill() {
+  const track = vi.spyOn(processTree, 'trackProcessTree').mockImplementation(() => {})
+  const kill = vi.spyOn(processTree, 'killProcessTree').mockImplementation((child, done) => {
+    let delivered: boolean
+    try { delivered = child.kill('SIGKILL') }
+    catch (error) { done(error as Error, false); return }
+    done(null, delivered)
+  })
+  return () => { track.mockRestore(); kill.mockRestore() }
+}
 
 type FixLine = { dir: string; msg?: any; raw?: string; code?: number }
 function load(name: string): FixLine[] {
@@ -396,7 +408,7 @@ describe('claude adapter: control', () => {
     expect(r.events.filter((e) => e.type === 'exit')).toHaveLength(1)
   })
 
-  it('close() ends stdin and kills after the delay', { timeout: T }, async () => {
+  it('close() waits through the grace period when the CLI ignores EOF', { timeout: T }, async () => {
     expect(CLOSE_KILL_MS).toBe(3000)
     const r = run('new-session.ndjson', {}, ['--ignore-eof'], { killDelayMs: 300 })
     await r.next('init')
@@ -410,7 +422,7 @@ describe('claude adapter: control', () => {
     await r.session.close()
   })
 
-  it('close() resolves without the kill when the CLI exits on EOF', { timeout: T }, async () => {
+  it('close() resolves promptly for a CLI that accepts EOF', { timeout: T }, async () => {
     const r = run('new-session.ndjson', {}, [], { killDelayMs: 10_000 })
     await r.next('init')
     const t0 = Date.now()
@@ -635,6 +647,7 @@ describe('claude adapter: review fixes A', () => {
   })
 
   it('close() does not hang when kill() reports failure without an exit', { timeout: T }, async () => {
+    const treeKill = mockTreeKillWithChildKill()
     const pids: number[] = []
     const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockImplementation(function (this: ChildProcess) {
       if (this.pid !== undefined) pids.push(this.pid)
@@ -647,11 +660,13 @@ describe('claude adapter: review fixes A', () => {
       expect((await r.exited).code).toBeNull()
     } finally {
       kill.mockRestore()
+      treeKill()
       for (const pid of pids) try { process.kill(pid) } catch { /* gone */ }
     }
   })
 
   it('close() falls back to finishing when a delivered kill never produces an exit', { timeout: T }, async () => {
+    const treeKill = mockTreeKillWithChildKill()
     const pids: number[] = []
     const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockImplementation(function (this: ChildProcess) {
       if (this.pid !== undefined) pids.push(this.pid)
@@ -666,6 +681,7 @@ describe('claude adapter: review fixes A', () => {
       expect((await r.exited).code).toBeNull()
     } finally {
       kill.mockRestore()
+      treeKill()
       for (const pid of pids) try { process.kill(pid) } catch { /* gone */ }
     }
   })
@@ -734,6 +750,7 @@ describe('claude adapter: review fixes A round 2', () => {
   })
 
   it('an exit after a delivered kill is not cut short by the kill fallback', { timeout: T }, async () => {
+    const treeKill = mockTreeKillWithChildKill()
     const children: ChildProcess[] = []
     const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockImplementation(function (this: ChildProcess) {
       children.push(this)
@@ -749,11 +766,13 @@ describe('claude adapter: review fixes A round 2', () => {
       expect(r.logs.filter((l) => l.includes('no exit after kill'))).toEqual([])
     } finally {
       kill.mockRestore()
+      treeKill()
       for (const c of children) try { process.kill(c.pid!) } catch { /* gone */ }
     }
   })
 
   it('a kill that throws ESRCH still lets close() finish', { timeout: T }, async () => {
+    const treeKill = mockTreeKillWithChildKill()
     const pids: number[] = []
     const kill = vi.spyOn(ChildProcess.prototype, 'kill').mockImplementation(function (this: ChildProcess) {
       if (this.pid !== undefined) pids.push(this.pid)
@@ -767,6 +786,7 @@ describe('claude adapter: review fixes A round 2', () => {
       expect((await r.exited).code).toBeNull()
     } finally {
       kill.mockRestore()
+      treeKill()
       for (const pid of pids) try { process.kill(pid) } catch { /* gone */ }
     }
   })

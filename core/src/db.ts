@@ -21,6 +21,7 @@ const migrations: string[] = [
   CREATE TABLE chat_items (
     session_id TEXT NOT NULL, seq INTEGER NOT NULL, ts INTEGER NOT NULL, json TEXT NOT NULL,
     PRIMARY KEY (session_id, seq));`,
+  'ALTER TABLE controlled_sessions ADD COLUMN runtime_json TEXT',
 ];
 
 export function openAppDb(dataDir: string): AppDb {

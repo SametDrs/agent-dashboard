@@ -10,7 +10,7 @@ import type {
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../providers/capabilities';
 import { NeedsRestartError, type AdapterEvent, type ApprovalAsk, type ProviderAdapter, type ProviderSession } from '../providers/types';
 import { lineDiff } from '../readers/claude';
-import type { SessionPatch, SessionRecord, SessionRepo } from './repo';
+import type { SessionPatch, SessionRecord, SessionRepo, SessionRuntimeData } from './repo';
 
 /** Persisted text fields and approval details are capped at this many UTF-16 units. */
 export const TEXT_CAP = 16_000;
@@ -112,6 +112,7 @@ interface Runtime {
   cancelled: Set<string>;
   models: { value: string; label: string }[];
   efforts: string[];
+  effortsDiscovered: boolean;
   /** The adapter's capabilities once resolved, else the provider's known ones. */
   capabilities: ProviderCapabilities;
   tokens: number | null;
@@ -212,22 +213,32 @@ function hunk(oldS: string, newS: string): string {
 export function approvalSummary(tool: string, input: unknown): string {
   const i = obj(input);
   const pick = tool === 'Bash' || tool === 'PowerShell' || tool === 'shell' ? str(i.command)
+    : tool === 'execute' || tool === 'run_command' ? str(i.title) || str(obj(i.rawInput).CommandLine) || str(i.CommandLine)
     : tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' ? str(i.file_path)
-    : tool === 'edit' && Array.isArray(i.changes) ? str(obj(i.changes[0]).path) : null;
+    : tool === 'edit' ? str(obj(editEntries(i)[0]).path) : null;
   return clip(pick || tool);
+}
+
+function editEntries(input: Record<string, unknown>): unknown[] {
+  if (Array.isArray(input.changes)) return input.changes;
+  return Array.isArray(input.diff) ? input.diff : [];
 }
 
 export function approvalDetail(tool: string, input: unknown): string {
   const i = obj(input);
   let detail: string | null = null;
-  if (tool === 'edit' && Array.isArray(i.changes)) {
+  if (tool === 'edit') {
     const diffs: string[] = [];
     let total = 0;
-    for (const change of i.changes) {
-      const diff = str(obj(change).diff);
+    for (const entry of editEntries(i)) {
+      const change = obj(entry);
+      const file = str(change.path);
+      const newText = str(change.newText);
+      const diff = str(change.diff) ?? (newText === null ? null : hunk(str(change.oldText) ?? '', newText));
       if (diff === null) continue;
-      diffs.push(diff);
-      total += diff.length + 1;
+      const section = file ? `--- ${file}\n${diff}` : diff;
+      diffs.push(section);
+      total += section.length + 1;
       if (total > TEXT_CAP) break;
     }
     if (diffs.length) detail = diffs.join('\n');
@@ -525,7 +536,11 @@ export class SessionManager {
       let p: Promise<void>;
       try { p = rt.proc.interrupt(); } catch (error) { p = Promise.reject(error); }
       return {
-        wait: p.then(() => { this.interrupted(rt, gen, snap); return null; }, (error: unknown) => {
+        wait: p.then(() => {
+          // Codex and agy account for every stopped prompt before resolving the interrupt.
+          if (rt.rec.provider === 'claude') this.interrupted(rt, gen, snap);
+          return null;
+        }, (error: unknown) => {
           // The process is gone (or replaced): its turn ended with it, nothing is left to interrupt.
           if (rt.gen !== gen || this.closed || rt.status === 'ended') return null;
           return { detail: message(error) };
@@ -596,7 +611,11 @@ export class SessionManager {
     const proc = rt.live && rt.proc ? rt.proc : null;
     const liveEffort = caps.liveEffort && (!proc || typeof proc.setEffort === 'function');
     const restart = (effortChange && !liveEffort) || (modelChange && !caps.liveModel) || (modeChange && !caps.livePermissionMode);
-    if (restart && (rt.status === 'running' || rt.status === 'waiting')) return { error: 'busy' };
+    const modeRequiresIdle = modeChange && (rt.rec.provider === 'codex' ||
+      (rt.rec.provider === 'agy' && (req.permissionMode === 'bypass' || rt.rec.permissionMode === 'bypass')));
+    if ((restart || modeRequiresIdle) && (rt.turns > 0 || rt.status === 'running' || rt.status === 'waiting')) {
+      return { error: 'busy' };
+    }
     // Changes to the same field may supersede one another using setSeq. Independent changes and
     // prompts issue in arrival order once an idle process has decided whether it can stay attached.
     const supersedes = (modelChange && rt.inFlight.model > 0) || (modeChange && rt.inFlight.permissionMode > 0) ||
@@ -651,7 +670,7 @@ export class SessionManager {
     };
     try {
       Object.assign(rt.rec, patch);
-      if (patch.model !== undefined) rt.resolvedModel = null; // unknown until the next init
+      if (patch.model !== undefined && (!proc || restart)) this.confirmModel(rt, patch.model);
       if (restart && rt.live) {
         // E.g. Claude has no effort control request: close now, the next send resumes with the new values.
         this.detach(rt);
@@ -709,6 +728,7 @@ export class SessionManager {
         if (!batch.retired && (rt.status === 'running' || rt.status === 'waiting')) {
           return this.reconcile(rt, key, true) ?? { error: 'busy' };
         }
+        if (key === 'model') this.confirmModel(rt, wanted as string | null);
         rt.confirmed[key] = wanted;
         rt.confirmedSeq[key] = seq;
         batch.requestRestart();
@@ -727,6 +747,7 @@ export class SessionManager {
       // A mode reported in wire order, including a later CLI change, wins over this promise.
       const reported = key === 'permissionMode' && rt.modeReports !== reports;
       if (!reported && seq > rt.confirmedSeq[key]) {
+        if (key === 'model') this.confirmModel(rt, wanted as string | null);
         rt.confirmed[key] = wanted;
         rt.confirmedSeq[key] = seq;
       }
@@ -746,12 +767,21 @@ export class SessionManager {
     rt.controls = [];
     for (const command of queued) {
       if ('text' in command) {
+        if (cancelled) {
+          this.undelivered(rt, command.text);
+          continue;
+        }
+        let failure: CtlFailure;
         try {
-          if (!cancelled && !this.send(rt.rec.id, command.text)) continue;
+          const error = this.send(rt.rec.id, command.text);
+          if (!error) continue;
+          failure = { error };
         } catch (error) {
-          this.log(`queued send failed: ${message(error)}`);
+          failure = { detail: message(error) };
+          this.log(`queued send failed: ${failure.detail}`);
         }
         this.undelivered(rt, command.text);
+        this.sendFailed(rt, failure);
       } else if (cancelled) {
         command.reply({ error: cancelled });
       } else {
@@ -837,14 +867,19 @@ export class SessionManager {
   // ---- internals ----
 
   private runtime(rec: SessionRecord, status: CtlStatus): Runtime {
+    const stored = rec.runtime;
+    const resolvedModel = stored?.resolvedForModel === rec.model ? stored.resolvedModel : null;
     return {
-      rec, status, live: false, proc: null, resolvedModel: null, gen: 0, initSeen: false, outbox: [], controls: [], closing: null, finishClose: null, pending: [],
+      rec, status, live: false, proc: null, resolvedModel, gen: 0, initSeen: false, outbox: [], controls: [], closing: null, finishClose: null, pending: [],
       turns: 0, sentCount: 0, endedCount: 0, abortedCount: 0, abortExpected: null,
       conversation: null, confirmed: { model: rec.model, permissionMode: rec.permissionMode, effort: rec.effort },
       inFlight: { model: 0, permissionMode: 0, effort: 0 }, setSeq: { model: 0, permissionMode: 0, effort: 0 },
       confirmedSeq: { model: 0, permissionMode: 0, effort: 0 }, modeReports: 0, cancelled: new Set(),
-      models: [], efforts: [...KNOWN_EFFORTS[rec.provider]], capabilities: copyCapabilities(PROVIDER_CAPABILITIES[rec.provider]),
-      tokens: null, contextWindow: null, usageTimer: null, costUsd: null, lastSeq: -1,
+      models: stored?.models ?? [], efforts: stored?.efforts ?? [...KNOWN_EFFORTS[rec.provider]],
+      effortsDiscovered: stored?.efforts !== undefined,
+      capabilities: copyCapabilities(PROVIDER_CAPABILITIES[rec.provider]),
+      tokens: stored?.tokens ?? null, contextWindow: stored?.contextWindow ?? null,
+      usageTimer: null, costUsd: stored?.costUsd ?? null, lastSeq: -1,
       titled: rec.title !== defaultTitle(rec.cwd), deltaText: '', deltaTimer: null,
     };
   }
@@ -870,13 +905,36 @@ export class SessionManager {
     const r = rt.rec;
     return {
       id: r.id, provider: r.provider, nativeId: r.nativeId, cwd: r.cwd, title: r.title, model: r.model,
-      resolvedModel: rt.resolvedModel, effort: r.effort,
+      resolvedModel: r.model === rt.confirmed.model ? rt.resolvedModel : null, effort: r.effort,
       permissionMode: r.permissionMode, status: (rt.status === 'idle' || rt.status === 'starting') && rt.controls.some(c => 'text' in c)
         ? 'running' : rt.status, live: rt.live,
       models: rt.models.map(m => ({ ...m })), efforts: [...rt.efforts], pending: rt.pending.map(copyPending),
       capabilities: copyCapabilities(rt.capabilities), tokens: rt.tokens, contextWindow: rt.contextWindow,
       costUsd: rt.costUsd, createdAt: r.createdAt, endedAt: r.endedAt,
     };
+  }
+
+  private runtimeData(rt: Runtime): SessionRuntimeData {
+    return {
+      models: rt.models, resolvedModel: rt.resolvedModel, resolvedForModel: rt.confirmed.model,
+      ...(rt.effortsDiscovered && { efforts: rt.efforts }),
+      tokens: rt.tokens, contextWindow: rt.contextWindow, costUsd: rt.costUsd,
+    };
+  }
+
+  private saveRuntime(rt: Runtime) {
+    const runtime = this.runtimeData(rt);
+    this.safe('session metadata', () => {
+      this.opts.repo.update(rt.rec.id, { runtime });
+      rt.rec.runtime = runtime;
+    });
+  }
+
+  private confirmModel(rt: Runtime, model: string | null) {
+    if (rt.confirmed.model === model) return;
+    rt.confirmed.model = model;
+    rt.resolvedModel = null;
+    this.saveRuntime(rt);
   }
 
   private publish(rt: Runtime) {
@@ -939,6 +997,7 @@ export class SessionManager {
   private adopt(rt: Runtime, gen: number, proc: ProviderSession): boolean {
     if (rt.gen === gen && !this.closed) {
       rt.proc = proc;
+      this.confirmModel(rt, rt.rec.model);
       rt.confirmed = { model: rt.rec.model, permissionMode: rt.rec.permissionMode, effort: rt.rec.effort };
       rt.confirmedSeq = { ...rt.setSeq };
       rt.inFlight = { model: 0, permissionMode: 0, effort: 0 };
@@ -994,6 +1053,12 @@ export class SessionManager {
     this.safe('user item', () => this.append(rt, { kind: 'user', ...capped(text), undelivered: true }));
   }
 
+  private sendFailed(rt: Runtime, { error, detail }: CtlFailure) {
+    this.safe('notice', () => this.append(rt, {
+      kind: 'notice', code: 'sendFailed', ...(error && { error }), ...(detail && { detail: clip(detail, NOTICE_CAP) }),
+    }));
+  }
+
   /** Searches history newest first. Dropped prompts can span multiple pages. */
   private latestItem(id: string, matches: (item: ChatItem) => boolean): ChatItem | undefined {
     let before: number | null = null;
@@ -1027,7 +1092,7 @@ export class SessionManager {
     if (!isDirectory(rt.rec.cwd)) return 'invalid-cwd';
     const adapter = this.adapter(rt.rec.provider);
     if (!adapter) return 'cli-not-found';
-    rt.efforts = [...adapter.efforts];
+    if (!rt.effortsDiscovered) rt.efforts = [...adapter.efforts];
     rt.capabilities = copyCapabilities(adapter.capabilities);
     rt.live = true;
     rt.status = 'starting';
@@ -1065,10 +1130,19 @@ export class SessionManager {
       const queued = rt.outbox;
       rt.outbox = [];
       for (const [k, text] of queued.entries()) {
-        if (rt.gen === gen && rt.proc === proc && this.write(rt, proc, text)) continue;
-        // The new process is already gone: the rest is recorded, not delivered.
-        rt.outbox = queued.slice(k);
-        this.dropOutbox(rt);
+        let detail: string | undefined;
+        try {
+          if (rt.gen === gen && rt.proc === proc && this.write(rt, proc, text)) continue;
+        } catch (error) {
+          detail = message(error);
+        }
+        for (const dropped of queued.slice(k)) this.undelivered(rt, dropped);
+        if (rt.gen === gen) {
+          this.detach(rt);
+          rt.status = 'error';
+          this.sendFailed(rt, { error: 'spawn-failed', detail });
+          return 'spawn-failed';
+        }
         break;
       }
       return null;
@@ -1107,12 +1181,38 @@ export class SessionManager {
   private handle(rt: Runtime, gen: number, e: AdapterEvent) {
     switch (e.type) {
       case 'init': {
+        const firstInit = !rt.initSeen;
         rt.initSeen = true;
         if (e.model !== null) rt.resolvedModel = e.model;
         if (e.models.length > 0) rt.models = e.models.map(m => ({ ...m }));
-        if (e.efforts) rt.efforts = [...e.efforts];
         if (rt.status === 'starting') rt.status = 'idle';
         try {
+          if (e.efforts) {
+            rt.efforts = [...e.efforts];
+            rt.effortsDiscovered = true;
+          }
+          const patch: SessionPatch = {};
+          if (e.appliedModel !== undefined) {
+            rt.resolvedModel = rt.confirmed.model = e.appliedModel;
+            if (!firstInit) rt.confirmedSeq.model = rt.setSeq.model;
+            if (!rt.inFlight.model && rt.rec.model !== e.appliedModel) patch.model = e.appliedModel;
+          }
+          if (e.effort !== undefined) {
+            rt.confirmed.effort = e.effort;
+            if (!firstInit) rt.confirmedSeq.effort = rt.setSeq.effort;
+            if (!rt.inFlight.effort && rt.rec.effort !== e.effort) patch.effort = e.effort;
+          } else if (e.efforts) {
+            if (rt.rec.effort !== null && !rt.efforts.includes(rt.rec.effort)) {
+              patch.effort = rt.confirmed.effort = null;
+              rt.confirmedSeq.effort = ++rt.setSeq.effort;
+            } else if (rt.confirmed.effort !== null && !rt.efforts.includes(rt.confirmed.effort)) {
+              rt.confirmed.effort = null;
+            }
+          }
+          if (Object.keys(patch).length) {
+            this.opts.repo.update(rt.rec.id, patch);
+            Object.assign(rt.rec, patch);
+          }
           if (e.nativeId === '') {
             this.log('init without a native id');
           } else if (e.nativeId !== rt.rec.nativeId) {
@@ -1125,6 +1225,7 @@ export class SessionManager {
             }
           }
         } finally {
+          this.saveRuntime(rt);
           this.publish(rt);
         }
         return;
@@ -1172,7 +1273,11 @@ export class SessionManager {
         rt.endedCount++;
         if (e.interrupted) rt.abortedCount++;
         rt.status = rt.turns > 0 ? 'running' : 'idle';
-        if (e.costUsd !== null) rt.costUsd = e.costUsd;
+        const cost = finiteOrNull(e.costUsd);
+        if (cost !== null && cost !== rt.costUsd) {
+          rt.costUsd = cost;
+          this.saveRuntime(rt);
+        }
         try {
           // The adapter dropped its pending approvals on `result`; they can no longer be answered.
           this.safe('cancel approvals', () => this.cancelPending(rt));
@@ -1192,7 +1297,9 @@ export class SessionManager {
         rt.live = false;
         rt.turns = 0;
         rt.inFlight = { model: 0, permissionMode: 0, effort: 0 };
-        rt.status = inTurn || e.code !== 0 ? 'error' : 'idle';
+        // An intentional close detaches the process first. Codex and agy account for their
+        // remaining prompts before an unexpected exit, so the turn count may already be zero.
+        rt.status = rt.rec.provider !== 'claude' || inTurn || e.code !== 0 ? 'error' : 'idle';
         try {
           this.drainControls(rt, 'spawn-failed');
           this.safe('drop outbox', () => this.dropOutbox(rt));
@@ -1225,8 +1332,13 @@ export class SessionManager {
         return;
       }
       case 'usage': {
-        rt.tokens = finiteOrNull(e.totalTokens);
-        rt.contextWindow = finiteOrNull(e.contextWindow);
+        const tokens = finiteOrNull(e.totalTokens);
+        const contextWindow = finiteOrNull(e.contextWindow);
+        if (rt.tokens !== tokens || rt.contextWindow !== contextWindow) {
+          rt.tokens = tokens;
+          rt.contextWindow = contextWindow;
+          this.saveRuntime(rt);
+        }
         if (rt.usageTimer) return;
         rt.usageTimer = setTimeout(() => {
           if (rt.gen !== gen || this.closed) return;
@@ -1237,13 +1349,6 @@ export class SessionManager {
       }
       case 'notice': {
         const { code, detail } = e;
-        if (code === 'warning') {
-          // Existing clients can display a plain-text notice without a new localized notice title.
-          this.safe('notice', () => this.append(rt, {
-            kind: 'assistant', notice: 'warning', text: `Warning: ${clip(detail, NOTICE_CAP)}`,
-          }));
-          return;
-        }
         this.safe('notice', () => this.append(rt, { kind: 'notice', code, detail: clip(detail, NOTICE_CAP) }));
         if (code !== 'resumeFailed') return;
         // The CLI cannot continue this session: the process is closed, a restart tries again.
@@ -1267,20 +1372,22 @@ export class SessionManager {
     }
   }
 
-  /** Output while idle: the CLI started a message queued during the previous turn. */
+  /** Claude can start a queued prompt after the previous result. */
   private activity(rt: Runtime) {
-    if (rt.status !== 'idle') return;
+    if (rt.rec.provider !== 'claude' || rt.status !== 'idle') return;
     rt.status = 'running';
     rt.turns = Math.max(rt.turns, 1);
     this.publish(rt);
   }
 
   private pendingFrom(rt: Runtime, ask: ApprovalAsk): PendingApproval {
+    const reason = rt.rec.provider === 'codex' && ask.tool === 'edit' ? str(obj(ask.input).reason) : null;
     return {
       id: ask.id, sessionId: rt.rec.id, tool: ask.tool, kind: ask.kind,
       summary: approvalSummary(ask.tool, ask.input), detail: approvalDetail(ask.tool, ask.input),
       canAllowSession: ask.canAllowSession && rt.capabilities.allowSession, createdAt: this.now(),
       ...(ask.questions ? { questions: copyQuestions(ask.questions) } : {}),
+      ...(reason ? { reason: clip(reason) } : {}),
     };
   }
 }

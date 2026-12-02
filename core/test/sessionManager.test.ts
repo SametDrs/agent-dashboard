@@ -1524,7 +1524,7 @@ async function agySession(log?: (msg: string) => void) {
   return { f, m, id, s };
 }
 
-test('busy restart-only mode rolls back before an older RPC or exit can intervene', async () => {
+test('a busy bypass request does not overwrite an earlier live mode request', async () => {
   const { m, id, s } = await agySession();
   m.send(id, 'go');
   let planDone!: () => void;
@@ -1534,11 +1534,11 @@ test('busy restart-only mode rolls back before an older RPC or exit can interven
   };
   const plan = m.setConfirmed(id, { permissionMode: 'plan' });
   expect(await m.setConfirmed(id, { permissionMode: 'bypass' })).toEqual({ error: 'busy' });
-  expect(repo.open()[0].permissionMode).toBe('ask');
-  s.emit({ type: 'exit', code: 1, stderrTail: '' });
+  expect(repo.open()[0].permissionMode).toBe('plan');
   planDone();
   expect(await plan).toBeNull();
-  expect(m.list()[0].permissionMode).toBe('ask');
+  s.emit({ type: 'exit', code: 1, stderrTail: '' });
+  expect(m.list()[0].permissionMode).toBe('plan');
 });
 
 test('a fresh start clears the abandoned thread before a pre-init crash', async () => {
@@ -1711,7 +1711,8 @@ test('fire-and-forget set logs the busy error code', async () => {
   const { m, id, s } = await agySession(log);
   s.setPermissionMode = () => { throw new NeedsRestartError(); };
   m.send(id, 'go');
-  m.set(id, { permissionMode: 'bypass' });
+  // Exercise the asynchronous fallback for a live setter whose restart is only known at runtime.
+  m.set(id, { permissionMode: 'plan' });
   await vi.waitFor(() => expect(log).toHaveBeenCalledWith('set failed: busy'));
 });
 
@@ -1832,7 +1833,10 @@ test('a failed queued write leaves the remaining commands able to finish', async
   done();
   expect(await changed).toBeNull();
   expect(await effort).toBeNull();
-  expect(strip(items(id))).toEqual([{ kind: 'user', text: 'queued', undelivered: true }]);
+  expect(strip(items(id))).toEqual([
+    { kind: 'user', text: 'queued', undelivered: true },
+    { kind: 'notice', code: 'sendFailed', detail: 'write failed' },
+  ]);
 });
 
 test('Claude can send immediately while a live model RPC is outstanding', async () => {
@@ -1884,4 +1888,165 @@ test('load keeps a detailed spawn failure when an interrupted retry left an unde
     { kind: 'notice', code: 'spawnFailed', detail: JSON.stringify({ code: null, stderr: 'failed' }) },
     { kind: 'user', text: 'retry', undelivered: true },
   ]);
+});
+
+test.each(['codex', 'agy'] as const)('%s trailing output after Stop does not create another turn', async provider => {
+  const f = fakeAdapter({ provider, capabilities: PICKS_ID });
+  const m = makeManagerWith({ [provider]: f.adapter });
+  const id = await created(m, { provider });
+  const s = f.last();
+  s.init('thread');
+  m.send(id, 'stop this');
+  s.interrupt = async () => {
+    s.emit({ type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null });
+    s.emit({ type: 'delta', text: 'trailing output' });
+  };
+  expect(await m.interruptConfirmed(id)).toBeNull();
+  expect(lastState(id).status).toBe('idle');
+  s.emit({ type: 'assistant', text: 'trailing output' });
+  expect(lastState(id).status).toBe('idle');
+  expect(strip(items(id))).toContainEqual({ kind: 'assistant', text: 'trailing output' });
+});
+
+test.each([0, 2])('unexpected agy exit leaves error with %i queued prompts', async queued => {
+  const { m, id, s } = await agySession();
+  m.send(id, 'running');
+  for (let i = 0; i < queued; i++) m.send(id, 'queued');
+  s.emit({ type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null });
+  for (let i = 0; i < queued; i++) {
+    s.emit({ type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null });
+  }
+  s.emit({ type: 'exit', code: 0, stderrTail: '' });
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false });
+  expect(items(id).filter(item => item.kind === 'turn')).toHaveLength(queued + 1);
+});
+
+test('agy command approvals summarize the title or raw command line', () => {
+  expect(approvalSummary('execute', { title: 'echo title', rawInput: { CommandLine: 'echo raw' } })).toBe('echo title');
+  expect(approvalSummary('run_command', { rawInput: { CommandLine: 'echo raw' } })).toBe('echo raw');
+  expect(approvalSummary('run_command', { CommandLine: 'echo raw' })).toBe('echo raw');
+});
+
+test('agy edit approvals include file headers and a diff', async () => {
+  const { id, s } = await agySession();
+  s.ask('edit-request', 'edit', { diff: [{ path: 'src/example.ts', oldText: 'before', newText: 'after' }] });
+  expect(lastState(id).pending[0]).toMatchObject({
+    summary: 'src/example.ts', detail: '--- src/example.ts\n@@\n-before\n+after',
+  });
+});
+
+test('Codex edit approvals include all file headers and the reason', async () => {
+  const f = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const m = makeManagerWith({ codex: f.adapter });
+  const id = await created(m, { provider: 'codex' });
+  f.last().ask('edit-request', 'edit', { reason: 'Update fixtures', changes: [
+    { path: 'example.ts', diff: '@@\n-old\n+new' }, { path: 'other.ts', diff: '@@\n-added\n+changed' },
+  ] });
+  expect(lastState(id).pending[0]).toMatchObject({
+    summary: 'example.ts', reason: 'Update fixtures',
+    detail: '--- example.ts\n@@\n-old\n+new\n--- other.ts\n@@\n-added\n+changed',
+  });
+});
+
+test.each([{ efforts: ['low'] }, { efforts: [] }])('init clears a stale effort before resuming (%j)', async ({ efforts }) => {
+  const { f, m, id, s } = await agySession();
+  m.send(id, 'start conversation');
+  s.emit({ type: 'turn.end', ok: true, interrupted: false, durationMs: null, costUsd: null });
+  expect(await m.setConfirmed(id, { effort: 'high' })).toBeNull();
+  s.emit({ type: 'init', nativeId: 'thread-1', model: null, models: [], efforts });
+  expect(lastState(id)).toMatchObject({ effort: null, efforts });
+  expect(repo.open()[0].effort).toBeNull();
+  expect(m.restart(id)).toBeNull();
+  await vi.waitFor(() => expect(f.starts[1]?.opts).toMatchObject({ effort: null, resume: true }));
+});
+
+test.each([{ permissionMode: 'bypass' }, { model: 'other', permissionMode: 'bypass' }] as const)(
+  'a busy agy bypass change applies no fields (%j)', async req => {
+    const { m, id, s } = await agySession();
+    s.setPermissionMode = async () => { throw new NeedsRestartError(); };
+    m.send(id, 'running');
+    const update = vi.spyOn(repo, 'update');
+    const publicationCount = published.length;
+    try {
+      expect(await m.setConfirmed(id, req)).toEqual({ error: 'busy' });
+      expect(update).not.toHaveBeenCalled();
+      expect(published).toHaveLength(publicationCount);
+      expect(s.models).toEqual([]);
+      expect(repo.open()[0]).toMatchObject({ model: null, permissionMode: 'ask' });
+    } finally {
+      update.mockRestore();
+    }
+  },
+);
+
+test('reopening the database restores discovered runtime data and validates effort before starting', async () => {
+  const f = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const first = makeManagerWith({ codex: f.adapter });
+  const id = await created(first, { provider: 'codex' });
+  const models = [{ value: 'test-model', label: 'Test Model' }];
+  f.last().emit({ type: 'init', nativeId: 'native', model: 'test-model', models, efforts: ['discovered'] });
+  f.last().emit({ type: 'turn.end', ok: true, interrupted: false, durationMs: 4, costUsd: 0.05 });
+  // Reopen before the coalesced usage publish has had a chance to fire.
+  f.last().emit({ type: 'usage', totalTokens: 35, contextWindow: 2048 });
+  const reader = openAppDb(join(dir, 'data'));
+  try {
+    const restored = new SessionManager({
+      repo: createSessionRepo(reader), adapters: { codex: f.adapter, agy: null, claude: null },
+      publish() {}, chat() {}, delta() {},
+    });
+    restored.load();
+    expect(restored.list()).toMatchObject([{
+      id, live: false, status: 'idle', models, resolvedModel: 'test-model', efforts: ['discovered'],
+      tokens: 35, contextWindow: 2048, costUsd: 0.05,
+    }]);
+    expect(await restored.setConfirmed(id, { effort: 'discovered' })).toBeNull();
+    expect(await restored.setConfirmed(id, { effort: 'low' })).toEqual({ error: 'invalid-input' });
+    expect(f.starts).toHaveLength(1);
+  } finally {
+    reader.close();
+  }
+});
+
+test('a failed queued send publishes the reason and stays undelivered', async () => {
+  const f = fakeAdapter({ provider: 'agy', capabilities: PICKS_ID });
+  let available = true;
+  const m = makeManagerWith({ agy: () => available ? f.adapter : null });
+  const id = await created(m, { provider: 'agy' });
+  const s = f.last();
+  s.init('native');
+  let reject!: (error: Error) => void;
+  s.setModel = () => new Promise((_resolve, fail) => { reject = fail; });
+  const change = m.setConfirmed(id, { model: 'next' });
+  expect(m.send(id, 'waiting prompt')).toBeNull();
+  expect(items(id)).toEqual([]);
+  available = false;
+  reject(new NeedsRestartError());
+  expect(await change).toBeNull();
+  expect(strip(items(id))).toEqual([
+    { kind: 'user', text: 'waiting prompt', undelivered: true },
+    { kind: 'notice', code: 'sendFailed', error: 'cli-not-found' },
+  ]);
+  expect(chats.flatMap(chat => strip(chat.items))).toEqual(strip(items(id)));
+  expect(s.sent).toEqual([]);
+});
+
+test('provider warnings are stored as notices with the original detail', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m);
+  f.last().emit({ type: 'notice', code: 'warning', detail: 'Synthetic warning' });
+  expect(strip(items(id))).toEqual([{ kind: 'notice', code: 'warning', detail: 'Synthetic warning' }]);
+});
+
+test('two rejected live model changes preserve the last model resolved by init', async () => {
+  const { m, id, s } = await agySession();
+  s.init('native', 'resolved-model');
+  let rejectOlder!: (error: Error) => void;
+  s.setModel = () => new Promise((_resolve, fail) => { rejectOlder = fail; });
+  const older = m.setConfirmed(id, { model: 'older' });
+  s.setModel = async () => { throw new Error('second rejected'); };
+  expect(await m.setConfirmed(id, { model: 'newer' })).toEqual({ detail: 'second rejected' });
+  rejectOlder(new Error('first rejected'));
+  expect(await older).toBeNull();
+  expect(lastState(id)).toMatchObject({ model: null, resolvedModel: 'resolved-model' });
 });

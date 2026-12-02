@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { APP_NAME } from '../../shared/appInfo'
 import type { ChatItem } from '../../shared/types'
 import { createCodexAdapter } from '../src/providers/codex/adapter'
+import * as processTree from '../src/providers/processTree'
 import type { AdapterEvent, ProviderAdapter, ProviderSession, StartOptions } from '../src/providers/types'
 import { approvalDetail, approvalSummary, SessionManager } from '../src/sessions/manager'
 
@@ -69,6 +70,9 @@ const recorded = (name: string) => readFileSync(join(fixtures, name + '.ndjson')
 
 // Drive races and wire shapes missing from the captured transcripts without sleeps.
 function harness(options: Partial<StartOptions> = {}, closeOnEof = true) {
+  // The synthetic child has no OS process group or taskkill target.
+  vi.spyOn(processTree, 'trackProcessTree').mockImplementation(() => {})
+  vi.spyOn(processTree, 'killProcessTree').mockImplementation((child, done) => done(null, child.kill('SIGKILL')))
   const child = Object.assign(new ChildProcess(), {
     pid: 12345,
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
@@ -92,16 +96,16 @@ function harness(options: Partial<StartOptions> = {}, closeOnEof = true) {
     notify('turn/completed', { threadId: scope.threadId, turn: { id, status, durationMs: 12, error } })
   const approval = (id: string | number = 0) =>
     ({ id, method: 'item/commandExecution/requestApproval', params: { ...scope, itemId: 'item', command: 'echo example', cwd: '.' } })
-  async function handshake(userAgent = 'codex/0.172.0') {
+  async function handshake(userAgent = 'codex/0.172.0', data: object[] = []) {
     const initialize = run.wire().find(msg => msg.method === 'initialize')
     out(reply(initialize.id, { userAgent }))
     await setImmediate()
     const models = run.wire().find(msg => msg.method === 'model/list')
-    out(reply(models.id, { data: [] }))
+    out(reply(models.id, { data }))
     await setImmediate()
   }
-  async function ready() {
-    await handshake()
+  async function ready(data?: object[]) {
+    await handshake(undefined, data)
     const thread = run.wire().find(msg => msg.method === (options.resume ? 'thread/resume' : 'thread/start'))
     out(reply(thread.id, { thread: { id: scope.threadId }, model: 'model' }))
     await run.next('init')
@@ -189,6 +193,72 @@ it('streams text, usage and one completed turn', async () => {
   expect(await r.next('usage')).toEqual({ type: 'usage', totalTokens: tokenUsage.total.totalTokens, contextWindow: tokenUsage.modelContextWindow })
 })
 
+it('keeps the head of oversized assistant and command output and completes the turn', async () => {
+  const r = harness()
+  await r.ready()
+  r.session.send('produce lots of output')
+  const head = 'a'.repeat(1024 * 1024)
+  const toolHead = 'b'.repeat(256 * 1024)
+  const editHead = toolHead.slice(0, -('file.txt'.length + 1))
+  const tail = 'discard me'
+  const marker = '\n… [output truncated]'
+  r.out(
+    r.reply(4, { turn: { id: scope.turnId } }), r.began,
+    r.notify('item/agentMessage/delta', { ...scope, delta: head.slice(0, 10) }),
+    r.notify('item/agentMessage/delta', { ...scope, delta: head.slice(10) + tail }),
+    r.notify('item/agentMessage/delta', { ...scope, delta: tail }),
+    r.notify('item/completed', { ...scope, item: { type: 'agentMessage', id: 'answer', text: head + tail } }),
+    r.notify('item/completed', { ...scope, item: {
+      type: 'commandExecution', id: 'command', command: 'example', cwd: '.', exitCode: 0, aggregatedOutput: toolHead + tail,
+    } }),
+    r.notify('item/started', { ...scope, item: {
+      type: 'fileChange', id: 'edit', status: 'inProgress',
+      changes: [{ path: 'file.txt', kind: { type: 'add' }, diff: editHead + tail }],
+    } }),
+    { id: 'approval', method: 'item/fileChange/requestApproval', params: { ...scope, itemId: 'edit' } },
+    r.notify('item/completed', { ...scope, item: {
+      type: 'fileChange', id: 'edit', status: 'completed',
+      changes: [{ path: 'file.txt', kind: { type: 'add' }, diff: 'replacement' }],
+    } }),
+    r.ended(),
+  )
+
+  expect(await r.next('turn.end')).toMatchObject({ ok: true })
+  const streamed = r.events.filter(e => e.type === 'delta').map(e => e.text).join('')
+  expect(streamed.length).toBe(head.length + marker.length)
+  expect(streamed === head + marker).toBe(true)
+  expect((await r.next('assistant')).text === head + marker).toBe(true)
+  expect((await r.next('tool.result')).text === toolHead + marker).toBe(true)
+  const { ask } = await r.next('approval.request')
+  const { changes } = ask.input as { changes: { diff: string }[] }
+  expect(changes[0].diff === editHead + marker).toBe(true)
+  expect(r.events.some(e => e.type === 'tool.result' && e.toolUseId === 'edit' && e.text === editHead + marker)).toBe(true)
+})
+
+it('reports a stale discovered effort as cleared and omits it from the next turn', async () => {
+  const r = harness({ effort: 'xhigh' })
+  await r.ready([{
+    model: 'model', displayName: 'Model',
+    supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }],
+  }])
+  expect(r.session.send('use the default effort')).toBe(true)
+  expect(r.wire().at(-1)).toMatchObject({ method: 'turn/start', params: { effort: null } })
+  expect(await r.next('init')).toMatchObject({ efforts: ['low', 'medium'], effort: null })
+})
+
+it('clears an unsupported effort when switching Codex models', async () => {
+  const r = harness()
+  await r.ready([
+    { model: 'model', displayName: 'Model', supportedReasoningEfforts: [{ reasoningEffort: 'xhigh' }] },
+    { model: 'other', displayName: 'Other', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] },
+  ])
+  await r.session.setEffort!('xhigh')
+  await r.session.setModel('other')
+  r.session.send('use the other model')
+  expect(r.wire().at(-1)).toMatchObject({ method: 'turn/start', params: { model: 'other', effort: null } })
+  expect(r.events.at(-1)).toMatchObject({ type: 'init', effort: null })
+})
+
 it.each([
   ['command-approval-accept', 'allow', 'accept'],
   ['command-approval-decline', 'deny', 'decline'],
@@ -219,7 +289,7 @@ it('uses the file-change item diff in the approval and chat detail', async () =>
   expect(call).toMatchObject({ name: 'edit', input: { changes } })
   expect(ask).toMatchObject({ tool: 'edit', input: { changes } })
   expect(approvalSummary(ask.tool, ask.input)).toBe(changes[0].path)
-  expect(approvalDetail(ask.tool, ask.input)).toBe(changes[0].diff)
+  expect(approvalDetail(ask.tool, ask.input)).toBe(`--- ${changes[0].path}\n${changes[0].diff}`)
   expect(r.session.respond(ask.id, { decision: 'allow' })).toBe(true)
   expect(await r.next('tool.result')).toMatchObject({ ok: true, toolUseId: call.toolUseId })
 })
@@ -319,9 +389,15 @@ it.each([false, true])('stops prompts locally before thread initialization compl
   expect(r.events).toEqual(Array.from({ length: 2 }, () => ({
     type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null,
   })))
+  expect(r.session.send('keep this')).toBe(true)
   r.out(r.reply(3, { thread: { id: scope.threadId }, model: 'model' }))
   await r.next('init')
-  expect(r.wire().some(msg => msg.method === 'turn/start' || msg.method === 'turn/interrupt')).toBe(false)
+  expect(r.wire().filter(msg => msg.method === 'turn/start')).toMatchObject([
+    { params: { input: [{ text: 'keep this' }] } },
+  ])
+  expect(r.wire().some(msg => msg.method === 'turn/interrupt')).toBe(false)
+  r.out(r.reply(4, { turn: { id: scope.turnId } }), r.ended())
+  await vi.waitFor(() => expect(r.events.filter(event => event.type === 'turn.end').at(-1)).toMatchObject({ ok: true }))
 })
 
 it('ends dropped prompts even if the running turn fails to start', async () => {
@@ -470,7 +546,7 @@ it('puts live overrides on the next turn and queues input while the first turn r
   expect(r.session.send('second')).toBe(true)
   await r.session.setModel('new-model')
   await r.session.setEffort!('ultra')
-  await r.session.setPermissionMode('bypass')
+  await expect(r.session.setPermissionMode('bypass')).rejects.toMatchObject({ name: 'NeedsRestartError' })
   expect(r.events.filter(event => event.type === 'mode')).toEqual([])
   expect(r.wire().filter(msg => msg.method === 'turn/start')).toHaveLength(1)
   expect(r.wire().at(-1).params).toMatchObject({
@@ -483,22 +559,35 @@ it('puts live overrides on the next turn and queues input while the first turn r
   expect(r.wire().at(-1)).toEqual({
     id: 5, method: 'turn/start', params: {
       threadId: scope.threadId, input: [{ type: 'text', text: 'second', text_elements: [] }],
-      model: 'new-model', effort: 'ultra', approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' },
+      model: 'new-model', effort: 'ultra', approvalPolicy: 'on-request',
+      sandboxPolicy: {
+        type: 'workspaceWrite', writableRoots: [], networkAccess: false,
+        excludeTmpdirEnvVar: false, excludeSlashTmp: false,
+      },
     },
   })
   expect(r.events.filter(event => event.type === 'mode')).toEqual([])
-  r.out(r.reply(5, { turn: { id: 'next-turn' } }))
-  expect(await r.next('mode')).toEqual({ type: 'mode', permissionMode: 'bypass' })
+  r.out(r.reply(5, { turn: { id: 'next-turn' } }), r.ended('completed', 'next-turn'))
+  await setImmediate()
+  await r.session.setPermissionMode('bypass')
+  expect(r.session.send('third')).toBe(true)
+  expect(r.wire().at(-1).params).toMatchObject({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } })
+  r.out(r.reply(6, { turn: { id: 'third-turn' } }))
+  await setImmediate()
+  expect(r.events.filter(event => event.type === 'mode')).toEqual([])
 })
 
-it('keeps the manager next-turn setting when a previously dispatched mode becomes effective', async () => {
+it('keeps the manager setting when a rejected change is followed by a Codex turn start', async () => {
   const r = await managedHarness()
   await r.manager.setConfirmed(r.id, { permissionMode: 'bypass' })
   expect(r.manager.send(r.id, 'start in bypass')).toBeNull()
-  await r.manager.setConfirmed(r.id, { permissionMode: 'ask' })
+  expect(await r.manager.setConfirmed(r.id, { permissionMode: 'ask' })).toEqual({ error: 'busy' })
   r.out(r.began)
-  expect(await r.next('mode')).toEqual({ type: 'mode', permissionMode: 'bypass' })
-  expect(r.manager['sessions'].get(r.id)?.rec.permissionMode).toBe('ask')
+  r.out(r.ended())
+  expect(await r.next('turn.end')).toMatchObject({ ok: true })
+  expect(r.events.filter(event => event.type === 'mode')).toEqual([])
+  expect(r.wire().find(msg => msg.method === 'turn/start').params.approvalPolicy).toBe('never')
+  expect(r.manager.list()[0].permissionMode).toBe('bypass')
 })
 
 it('resumes with excludeTurns and emits no replayed items', async () => {
@@ -621,10 +710,10 @@ it('publishes CLI errors, rejected starts and failed completion details in chat'
   r.out(r.reply(5, { turn: { id: scope.turnId } }),
     r.notify('error', { ...scope, error: { message: 'Connection interrupted' } }),
     r.ended('failed', scope.turnId, { message: 'Retries exhausted' }))
-  await vi.waitFor(() => expect(r.items.filter(item => item.kind === 'assistant')).toMatchObject([
-    { notice: 'warning', text: 'Warning: Start denied' },
-    { notice: 'warning', text: 'Warning: Connection interrupted' },
-    { notice: 'warning', text: 'Warning: Retries exhausted' },
+  await vi.waitFor(() => expect(r.items.filter(item => item.kind === 'notice')).toMatchObject([
+    { code: 'warning', detail: 'Start denied' },
+    { code: 'warning', detail: 'Connection interrupted' },
+    { code: 'warning', detail: 'Retries exhausted' },
   ]))
 })
 
@@ -694,7 +783,9 @@ it('reports a process exit mid-turn once and refuses additional input', async ()
   const approvalEvent = r.events.find(event => event.type === 'approval.request')
   if (approvalEvent) expect(r.session.respond(approvalEvent.ask.id, { decision: 'allow' })).toBe(false)
   expect(r.session.send('late')).toBe(false)
-  expect(r.events.filter(e => e.type === 'turn.end')).toHaveLength(0)
+  expect(r.events.filter(e => e.type === 'turn.end')).toEqual([
+    { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+  ])
   await r.session.close()
   expect(r.events.filter(e => e.type === 'exit')).toHaveLength(1)
 })
@@ -708,7 +799,11 @@ it('closes during a pending turn/start, rejects Stop and suppresses queued outpu
   expect(r.session.close()).toBe(closed)
   r.out(r.reply(4, { turn: { id: scope.turnId } }), r.began, r.approval(), r.ended())
   await Promise.all([closed, stopped])
-  expect(r.events.map(event => event.type)).toEqual(['init', 'exit'])
+  expect(r.events).toMatchObject([
+    { type: 'init' },
+    { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
+    { type: 'exit' },
+  ])
   expect(r.wire().some(msg => msg.method === 'turn/interrupt')).toBe(false)
 })
 
@@ -804,6 +899,214 @@ it('ends stdin, kills after three seconds and releases timers and listeners afte
     expect(r.child.stdout.listenerCount('error')).toBe(0)
     expect(r.child.listenerCount('exit')).toBe(0)
     expect(r.events.filter(event => event.type === 'exit')).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['starting', 'running'])('rejects permission changes while a Codex turn is %s', async phase => {
+  const r = harness({ permissionMode: 'bypass' })
+  await r.ready()
+  expect(r.session.send('first')).toBe(true)
+  if (phase === 'running') {
+    r.out(r.reply(4, { turn: { id: scope.turnId } }), r.began)
+    await setImmediate()
+  }
+  await expect(r.session.setPermissionMode('ask')).rejects.toMatchObject({ name: 'NeedsRestartError' })
+  r.out(r.began, r.ended())
+  await r.next('turn.end')
+  await r.session.setPermissionMode('ask')
+  expect(r.session.send('next')).toBe(true)
+  expect(r.wire().at(-1).params.approvalPolicy).toBe('on-request')
+})
+
+it('returns busy to the manager and preserves bypass until the Codex turn ends', async () => {
+  const r = await managedHarness()
+  expect(await r.manager.setConfirmed(r.id, { permissionMode: 'bypass' })).toBeNull()
+  expect(r.manager.send(r.id, 'start in bypass')).toBeNull()
+  expect(await r.manager.setConfirmed(r.id, { permissionMode: 'ask' })).toEqual({ error: 'busy' })
+  expect(r.manager.list()[0].permissionMode).toBe('bypass')
+})
+
+it.each(['startup', 'active turn'] as const)('accounts for every Codex prompt before unexpected exit during %s', async phase => {
+  const r = harness()
+  if (phase === 'active turn') await r.ready()
+  for (const text of ['first', 'second', 'third']) expect(r.session.send(text)).toBe(true)
+  r.child.emit('exit', 0, null)
+  r.child.emit('close', 0, null)
+  await r.next('exit')
+  expect(r.events.filter(e => e.type === 'turn.end' || e.type === 'exit')).toEqual([
+    { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+    { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
+    { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
+    { type: 'exit', code: 0, stderrTail: '' },
+  ])
+})
+
+it('accounts for Codex prompts when thread startup fails', async () => {
+  const r = harness()
+  for (const text of ['first', 'second']) expect(r.session.send(text)).toBe(true)
+  await r.handshake()
+  r.out({ id: 3, error: { code: -32602, message: 'thread rejected' } })
+  await r.next('exit')
+  expect(r.events.filter(e => e.type === 'turn.end')).toEqual([
+    { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+    { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
+  ])
+})
+
+it.each(['completes', 'wedges'])('guards a locally ended Stop when the server %s', async outcome => {
+  const r = harness()
+  await r.ready()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    r.session.send('active')
+    r.session.send('queued before Stop')
+    r.out(r.began, r.reply(4, { turn: { id: scope.turnId } }))
+    const stop = r.session.interrupt()
+    await setImmediate()
+    r.out(r.reply(5, {}))
+    r.session.send('queued after Stop')
+    await vi.advanceTimersByTimeAsync(10_000)
+    await stop
+    const turns = () => r.wire().filter(msg => msg.method === 'turn/start')
+    const endings = () => r.events.filter(event => event.type === 'turn.end')
+    expect(endings()).toMatchObject([{ interrupted: true }, { interrupted: true }])
+    expect(turns()).toHaveLength(1)
+    if (outcome === 'wedges') {
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(await r.next('exit')).toMatchObject({ stderrTail: expect.stringContaining('interrupt') })
+      expect(endings()).toMatchObject([{ interrupted: true }, { interrupted: true }, { interrupted: true }])
+      expect(turns()).toHaveLength(1)
+      expect(r.session.send('after exit')).toBe(false)
+    } else {
+      r.out(r.ended('interrupted'))
+      expect(turns()).toHaveLength(2)
+      r.out(r.began, r.ended(), r.notify('error', { ...scope, error: { message: 'late error' } }),
+        r.notify('thread/tokenUsage/updated', { ...scope, tokenUsage: { total: { totalTokens: 99 }, modelContextWindow: 100 } }),
+        r.reply(6, { turn: { id: 'new-turn' } }))
+      await setImmediate()
+      r.out(r.ended('completed', 'new-turn'))
+      expect(endings()).toMatchObject([{ interrupted: true }, { interrupted: true }, { ok: true }])
+      expect(r.events.map(event => event.type)).toEqual(['init', 'turn.end', 'turn.end', 'turn.end'])
+    }
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['reply', 'notification', 'rejection'])('handles a turn/start %s after Stop ends locally', async source => {
+  const r = harness()
+  await r.ready()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    expect(r.session.send('running')).toBe(true)
+    const stop = r.session.interrupt()
+    expect(r.session.send('queued after Stop')).toBe(true)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await stop
+    const starts = () => r.wire().filter(msg => msg.method === 'turn/start')
+    const interrupts = () => r.wire().filter(msg => msg.method === 'turn/interrupt')
+    expect(starts()).toHaveLength(1)
+    expect(r.events.filter(event => event.type === 'turn.end')).toMatchObject([{ interrupted: true }])
+
+    const started = r.reply(4, { turn: { id: scope.turnId } })
+    if (source === 'rejection') {
+      r.out({ id: 4, error: { code: -32603, message: 'could not start turn' } })
+      await setImmediate()
+      expect(interrupts()).toHaveLength(0)
+    } else {
+      r.out(source === 'reply' ? started : r.began)
+      await setImmediate()
+      expect(interrupts()).toEqual([{ id: 5, method: 'turn/interrupt', params: scope }])
+      r.out(source === 'reply' ? r.began : started, r.reply(5, {}))
+      await setImmediate()
+      expect(interrupts()).toHaveLength(1)
+      expect(starts()).toHaveLength(1)
+      r.out(r.ended('interrupted'))
+      await setImmediate()
+    }
+    expect(starts()).toMatchObject([
+      { params: { input: [{ text: 'running' }] } },
+      { params: { input: [{ text: 'queued after Stop' }] } },
+    ])
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(r.events.map(event => event.type)).toEqual(['init', 'turn.end'])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('cleans up the POSIX group on unexpected child exit', () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
+  try {
+    Object.defineProperty(process, 'platform', { value: 'linux' })
+    const child = Object.assign(new ChildProcess(), { pid: 12345 })
+    processTree.trackProcessTree(child)
+    expect(kill).not.toHaveBeenCalled()
+    child.emit('exit', 3, null)
+    child.emit('close', 3, null)
+    expect(kill.mock.calls).toEqual([[-12345, 'SIGKILL']])
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+    kill.mockRestore()
+  }
+})
+
+it.each(['close', ...(process.platform === 'win32' ? [] : ['unexpected exit'])])('removes the Codex CLI grandchild after %s', { timeout: 12_000 }, async outcome => {
+  const helper = join(__dirname, 'helpers', 'fakeProcessTree.mjs')
+  const r = start([helper])
+  let pid: number | undefined
+  const alive = () => {
+    if (pid === undefined) return false
+    try { process.kill(pid, 0) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+      throw error
+    }
+    if (process.platform === 'linux') {
+      // An orphan can be a zombie until PID 1 reaps it. It can no longer execute.
+      try { return !/^\d+ \(.*\) Z /.test(readFileSync('/proc/' + pid + '/stat', 'utf8')) }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+        throw error
+      }
+    }
+    return true
+  }
+  try {
+    const { model } = await r.next('init')
+    pid = Number(model)
+    expect(pid).toBeGreaterThan(0)
+    expect(alive()).toBe(true)
+    if (outcome === 'close') await r.session.close()
+    else expect(r.session.send('trigger unexpected exit')).toBe(true)
+    expect(await r.next('exit')).toMatchObject({ code: outcome === 'close' ? 0 : 3 })
+    await vi.waitFor(() => expect(alive()).toBe(false), { timeout: 1500 })
+  } finally {
+    if (pid && alive()) process.kill(pid, 'SIGKILL')
+  }
+})
+
+it('stops prompts queued during the server completion wait', async () => {
+  const r = harness()
+  await r.ready()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    r.session.send('active')
+    r.out(r.began, r.reply(4, { turn: { id: scope.turnId } }))
+    const stop = r.session.interrupt()
+    await setImmediate()
+    r.out(r.reply(5, {}))
+    await vi.advanceTimersByTimeAsync(10_000)
+    await stop
+    expect(r.session.send('queued while waiting')).toBe(true)
+    await r.session.interrupt()
+    r.out(r.ended('interrupted'))
+    expect(r.wire().filter(msg => msg.method === 'turn/start')).toHaveLength(1)
+    expect(r.events.filter(event => event.type === 'turn.end')).toMatchObject([
+      { interrupted: true }, { interrupted: true },
+    ])
   } finally {
     vi.useRealTimers()
   }
