@@ -211,15 +211,27 @@ function hunk(oldS: string, newS: string): string {
 
 export function approvalSummary(tool: string, input: unknown): string {
   const i = obj(input);
-  const pick = tool === 'Bash' || tool === 'PowerShell' ? str(i.command)
-    : tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' ? str(i.file_path) : null;
+  const pick = tool === 'Bash' || tool === 'PowerShell' || tool === 'shell' ? str(i.command)
+    : tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' ? str(i.file_path)
+    : tool === 'edit' && Array.isArray(i.changes) ? str(obj(i.changes[0]).path) : null;
   return clip(pick || tool);
 }
 
 export function approvalDetail(tool: string, input: unknown): string {
   const i = obj(input);
   let detail: string | null = null;
-  if (tool === 'Edit') {
+  if (tool === 'edit' && Array.isArray(i.changes)) {
+    const diffs: string[] = [];
+    let total = 0;
+    for (const change of i.changes) {
+      const diff = str(obj(change).diff);
+      if (diff === null) continue;
+      diffs.push(diff);
+      total += diff.length + 1;
+      if (total > TEXT_CAP) break;
+    }
+    if (diffs.length) detail = diffs.join('\n');
+  } else if (tool === 'Edit') {
     const a = str(i.old_string), b = str(i.new_string);
     if (a !== null && b !== null) detail = hunk(a, b);
   } else if (tool === 'MultiEdit' && Array.isArray(i.edits)) {
@@ -445,6 +457,11 @@ export class SessionManager {
     if (!p) return rt.cancelled.has(approvalId) ? 'invalid-input' : null;
     if (answer.decision === 'allowSession' && !rt.capabilities.allowSession) return 'unsupported';
     if (answer.decision === 'answer' && p.kind !== 'question') return 'invalid-input';
+    // Codex keeps the request open when any single-choice answer is missing or invalid.
+    if (answer.decision === 'answer' && rt.rec.provider === 'codex' && p.questions?.some(question => {
+      const label = Object.hasOwn(answer.answers, question.id) ? answer.answers[question.id] : undefined;
+      return typeof label !== 'string' || (!question.allowOther && !question.options.some(option => option.label === label));
+    })) return 'invalid-input';
     // A question is answered or denied; a bare allow would send no answers.
     if ((answer.decision === 'allow' || answer.decision === 'allowSession') && p.kind === 'question') return 'invalid-input';
     // Without session suggestions the adapter answers allowSession as a plain allow: record what was sent.
@@ -1219,8 +1236,16 @@ export class SessionManager {
         return;
       }
       case 'notice': {
-        this.safe('notice', () => this.append(rt, { kind: 'notice', code: e.code, detail: clip(e.detail, NOTICE_CAP) }));
-        if (e.code !== 'resumeFailed') return;
+        const { code, detail } = e;
+        if (code === 'warning') {
+          // Existing clients can display a plain-text notice without a new localized notice title.
+          this.safe('notice', () => this.append(rt, {
+            kind: 'assistant', notice: 'warning', text: `Warning: ${clip(detail, NOTICE_CAP)}`,
+          }));
+          return;
+        }
+        this.safe('notice', () => this.append(rt, { kind: 'notice', code, detail: clip(detail, NOTICE_CAP) }));
+        if (code !== 'resumeFailed') return;
         // The CLI cannot continue this session: the process is closed, a restart tries again.
         try {
           this.detach(rt);
@@ -1231,6 +1256,8 @@ export class SessionManager {
         return;
       }
       case 'mode': {
+        // Codex reports the active turn's snapshot. The record holds the configuration for the next turn.
+        if (rt.rec.provider === 'codex') return;
         rt.modeReports++;
         rt.confirmed.permissionMode = e.permissionMode;
         // A change of ours in flight reconciles once answered (wire order: a later report wins over it).

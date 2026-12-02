@@ -9,6 +9,7 @@ import * as bridge from '../src/bridge/statusline';
 import { openAppDb, type AppDb } from '../src/db';
 import { CoreHub } from '../src/hub';
 import { paths } from '../src/paths';
+import * as binaries from '../src/providers/resolveBinary';
 import { SessionManager } from '../src/sessions/manager';
 import { createSessionRepo } from '../src/sessions/repo';
 import { JsonlTail } from '../src/util/jsonlTail';
@@ -731,12 +732,12 @@ const claudeInfo = {
 };
 
 test('snapshot lists providers with availability', async () => {
+  vi.spyOn(binaries, 'resolveCodexBinary').mockReturnValue(null);
   await startClaudeHub('approval-allow.ndjson');
   const client = await connect();
   const snap = await client.next('snapshot');
   expect(snap.providers.map(p => p.provider)).toEqual(['claude', 'codex', 'agy']);
   expect(snap.providers[0]).toEqual(claudeInfo);
-  // no codex/agy adapter yet (phase 3 Tasks 5 and 6)
   expect(snap.providers.slice(1).map(p => p.available)).toEqual([false, false]);
   for (const p of snap.providers) expect(p.capabilities.chooseSessionId).toBe(p.provider === 'claude');
   expect(snap.providers.find(p => p.provider === 'agy')!.capabilities.allowSession).toBe(false);
@@ -755,6 +756,7 @@ test('providers re-sent after settings change', async () => {
 });
 
 test('ctlCreate accepts codex and agy', async () => {
+  vi.spyOn(binaries, 'resolveCodexBinary').mockReturnValue(null);
   await startHub();
   const client = await connect();
   await client.next('snapshot');
@@ -762,6 +764,22 @@ test('ctlCreate accepts codex and agy', async () => {
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: false, error: 'cli-not-found', detail: 'codex' });
   client.send({ type: 'ctlCreate', requestId: 2, provider: 'agy', cwd: home, model: null, effort: null, permissionMode: 'ask' });
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: false, error: 'cli-not-found', detail: 'agy' });
+});
+
+test('ctlCreate starts the configured Codex app-server and adopts its thread id', async () => {
+  const helper = join(__dirname, 'helpers', 'fakeJsonRpc.mjs');
+  const fixture = join(__dirname, 'fixtures', 'codex-app-server', 'new-thread.ndjson');
+  hub = new CoreHub({ home, dataDir, codexCommand: [process.execPath, helper, '--fixture', fixture] });
+  await hub.start();
+  const client = await connect();
+  expect((await client.next('snapshot')).providers.find(p => p.provider === 'codex')?.available).toBe(true);
+  client.send({ type: 'ctlCreate', requestId: 1, provider: 'codex', cwd: home, model: null, effort: null, permissionMode: 'ask' });
+  const reply = await client.next('ctlReply');
+  expect(reply).toMatchObject({ requestId: 1, ok: true });
+  await vi.waitFor(() => {
+    const session = client.inbox.find(msg => msg.type === 'ctl' && msg.session.id === reply.sessionId && msg.session.nativeId);
+    expect(session).toMatchObject({ session: { provider: 'codex', status: 'idle', live: true } });
+  }, { timeout: 3000 });
 });
 
 test('a send whose CLI cannot be found names the provider', async () => {

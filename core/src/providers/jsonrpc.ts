@@ -4,6 +4,8 @@ import { z } from 'zod'
 type Id = string | number
 type RequestHandler = (method: string, params: unknown, id: Id) => Promise<unknown> | 'unsupported'
 type NotificationHandler = (method: string, params: unknown) => void
+/** A server request that was withdrawn while the handler was waiting for an answer. */
+export const NO_RPC_REPLY = Symbol('no RPC reply')
 
 export interface RpcPeer {
   /** timeoutMs defaults to 30 s. 0 or Infinity disables the timeout (for calls
@@ -13,7 +15,8 @@ export interface RpcPeer {
   notify(method: string, params: unknown): void
   onRequest(handler: RequestHandler): void
   onNotification(handler: NotificationHandler): void
-  close(reason: Error): void
+  /** Stops input and writes immediately. Resolves after already received messages drain. */
+  close(reason: Error): Promise<void>
 }
 
 export class RpcError extends Error {
@@ -94,6 +97,8 @@ export function createRpcPeer(
   let closed: Error | undefined
   let requestHandler: RequestHandler = () => 'unsupported'
   let notificationHandler: NotificationHandler | undefined
+  let finishClose!: () => void
+  const closeDone = new Promise<void>(resolve => { finishClose = resolve })
 
   function warnOnce(message: string): void {
     if (warnings.has(message)) return
@@ -122,16 +127,18 @@ export function createRpcPeer(
 
   function rejectAll(): void {
     for (const id of [...pending.keys()]) take(id)!.reject(closed)
+    finishClose()
   }
 
-  function close(reason: Error): void {
-    if (closed) return
+  function close(reason: Error): Promise<void> {
+    if (closed) return closeDone
     closed = reason
     for (const entry of pending.values()) {
       clearTimeout(entry.timer)
       entry.timer = undefined
     }
     if (!draining && !paused) rejectAll()
+    return closeDone
   }
 
   function write(message: object): void {
@@ -164,6 +171,7 @@ export function createRpcPeer(
     }
     Promise.resolve(outcome).then(result => {
       try {
+        if (result === NO_RPC_REPLY) return
         write({ id: wireId, result: result ?? null })
       } catch {
         fail() // Unserializable handler result.

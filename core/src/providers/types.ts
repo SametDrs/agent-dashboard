@@ -19,7 +19,7 @@ export interface StartOptions {
 }
 
 export interface ApprovalAsk {
-  /** The CLI's control request_id. */
+  /** Opaque approval id used to correlate dashboard responses. */
   id: string
   tool: string
   toolUseId: string | null
@@ -51,8 +51,8 @@ export type AdapterEvent =
   | { type: 'approval.cancelled'; id: string }
   /** Context usage of the session as the CLI reports it. */
   | { type: 'usage'; totalTokens: number | null; contextWindow: number | null }
-  /** `resumeFailed`: the CLI could not resume the session (detail = its message); the process is closed. */
-  | { type: 'notice'; code: 'versionMismatch' | 'resumeFailed'; detail: string }
+  /** `resumeFailed` closes the process. `warning` reports a logged provider error. */
+  | { type: 'notice'; code: 'versionMismatch' | 'resumeFailed' | 'warning'; detail: string }
   | { type: 'turn.end'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null }
   /**
    * The permission mode the CLI reports, in wire order: every mode it reports on its own (an `allowSession`
