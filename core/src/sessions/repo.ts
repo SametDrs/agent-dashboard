@@ -16,6 +16,33 @@ const runtimeData = z.object({
 
 export type SessionRuntimeData = z.infer<typeof runtimeData>;
 
+const chatBase = z.object({ seq: z.number().int().nonnegative(), ts: z.number() });
+const chatText = { text: z.string(), truncated: z.literal(true).optional() };
+const chatTool = { toolUseId: z.string(), editedFiles: z.array(z.string()).optional() };
+const storedChatItem = z.union([
+  chatBase.extend({ kind: z.literal('user'), ...chatText, undelivered: z.literal(true).optional() }),
+  chatBase.extend({ kind: z.literal('assistant'), ...chatText, notice: z.literal('warning').optional() }),
+  chatBase.extend({ kind: z.literal('tool'), ...chatTool, name: z.string(), summary: z.string() }),
+  chatBase.extend({ kind: z.literal('toolResult'), ...chatTool, ...chatText, ok: z.boolean() }),
+  chatBase.extend({
+    kind: z.literal('approval'), approvalId: z.string(), tool: z.string(), summary: z.string(),
+    decision: z.enum(['allow', 'allowSession', 'deny', 'answer', 'cancelled']),
+  }),
+  chatBase.extend({
+    kind: z.literal('turn'), ok: z.boolean(), interrupted: z.boolean(),
+    durationMs: z.number().nullable(), costUsd: z.number().nullable(),
+  }),
+  chatBase.extend({
+    kind: z.literal('notice'), detail: z.string().optional(),
+    code: z.enum(['exited', 'resumed', 'forked', 'spawnFailed', 'resumeFailed', 'versionMismatch', 'warning']),
+  }),
+  chatBase.extend({
+    kind: z.literal('notice'), code: z.literal('sendFailed'), detail: z.string().optional(),
+    error: z.enum(['cli-not-found', 'invalid-cwd', 'invalid-input', 'unknown-session',
+      'unknown-workspace', 'ended', 'spawn-failed', 'busy', 'unsupported']).optional(),
+  }),
+]);
+
 export interface SessionRecord {
   id: string;
   provider: Provider;
@@ -50,6 +77,8 @@ export interface SessionRepo {
   appendItem(sessionId: string, item: ChatItem): void;
   /** -1 when the session has no items. */
   lastSeq(sessionId: string): number;
+  /** Valid stored items in descending sequence order. */
+  handoffItems(sessionId: string): Iterable<ChatItem>;
   /** Newest `limit` items with seq < beforeSeq (all when null), ascending. */
   page(sessionId: string, beforeSeq: number | null, limit: number): { items: ChatItem[]; hasMore: boolean };
 }
@@ -103,6 +132,7 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
   const append = db.prepare('INSERT INTO chat_items (session_id, seq, ts, json) VALUES (?, ?, ?, ?)');
   const last = db.prepare('SELECT MAX(seq) AS m FROM chat_items WHERE session_id = ?');
   const oldestItems = db.prepare('SELECT json FROM chat_items WHERE session_id = ? ORDER BY seq ASC');
+  const newestItems = db.prepare('SELECT json FROM chat_items WHERE session_id = ? ORDER BY seq DESC');
   const pageAll = db.prepare('SELECT json FROM chat_items WHERE session_id = ? ORDER BY seq DESC LIMIT ?');
   const pageBefore = db.prepare('SELECT json FROM chat_items WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?');
 
@@ -165,6 +195,14 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
     reopen: (workspaceId, sessionId, now) => Number(reopen.run(now, workspaceId, sessionId).changes) > 0,
     appendItem: (sessionId, item) => { append.run(sessionId, item.seq, item.ts, JSON.stringify(item)); },
     lastSeq: sessionId => ((last.get(sessionId) as { m: number | null }).m ?? -1),
+    *handoffItems(sessionId) {
+      for (const row of newestItems.iterate(sessionId)) {
+        try {
+          const item = storedChatItem.safeParse(JSON.parse(row.json as string));
+          if (item.success) yield item.data;
+        } catch { /* Skip invalid JSON. */ }
+      }
+    },
     page: (sessionId, beforeSeq, limit) => {
       const rows = (beforeSeq === null ? pageAll.all(sessionId, limit + 1) : pageBefore.all(sessionId, beforeSeq, limit + 1)) as unknown as { json: string }[];
       const hasMore = rows.length > limit;

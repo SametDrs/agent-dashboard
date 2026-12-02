@@ -1778,3 +1778,62 @@ it('agy startup failure accounts for the first accepted prompt before queued pro
     { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
   ])
 })
+
+it('agy completed diff records all paths', { timeout: T }, async () => {
+  const update = (data: object) => ({
+    dir: 'out',
+    msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: data } },
+  })
+  const content = [
+    { type: 'diff', path: 'a.ts', oldText: '', newText: 'a' },
+    { type: 'content', content: { type: 'text', text: 'not-an-edit.ts' } },
+    { type: 'diff', path: 'b.ts', oldText: '', newText: 'b' },
+  ]
+  const fixture = writeSyntheticFixture(tmp(), 'completed-diff-paths.ndjson', [
+    { dir: 'in', msg: { id: 1, method: 'initialize' } }, initOut(),
+    { dir: 'in', msg: { id: 2, method: 'session/new' } }, newSessionOut(),
+    { dir: 'in', msg: { id: 3, method: 'session/prompt' } },
+    update({ sessionUpdate: 'tool_call', toolCallId: 'a', kind: 'edit', args: { Path: 'args.ts' } }),
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'completed', content }),
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'failed', status: 'failed', content }),
+    { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
+    { dir: 'exit', code: 0 },
+  ])
+  const r = run(fixture)
+  await r.next('init')
+  expect(r.session.send('edit the files')).toBe(true)
+  await r.next('turn.end')
+  const [result, failed] = r.events.filter(e => e.type === 'tool.result')
+  expect(result.editedFiles).toEqual(['a.ts', 'b.ts'])
+  expect(failed.editedFiles).toBeUndefined()
+  await r.session.close()
+})
+
+it('agy retains diff paths from the call and progress updates until successful completion', { timeout: T }, async () => {
+  const update = (data: object) => ({
+    dir: 'out',
+    msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: data } },
+  })
+  const diffs = (...paths: string[]) => paths.map(path => ({ type: 'diff', path, oldText: '', newText: '+' }))
+  const fixture = writeSyntheticFixture(tmp(), 'progress-diff-paths.ndjson', [
+    { dir: 'in', msg: { id: 1, method: 'initialize' } }, initOut(),
+    { dir: 'in', msg: { id: 2, method: 'session/new' } }, newSessionOut(),
+    { dir: 'in', msg: { id: 3, method: 'session/prompt' } },
+    update({ sessionUpdate: 'tool_call', toolCallId: 'edit', kind: 'edit', content: diffs('call.ts') }),
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'edit', status: 'in_progress', content: diffs('a.ts', 'b.ts') }),
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'edit', status: 'in_progress', content: diffs('b.ts', 'c.ts') }),
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'edit', status: 'completed' }),
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'failed', status: 'in_progress', content: diffs('failed.ts') }),
+    update({ sessionUpdate: 'tool_call_update', toolCallId: 'failed', status: 'failed' }),
+    { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
+    { dir: 'exit', code: 0 },
+  ])
+  const r = run(fixture)
+  await r.next('init')
+  expect(r.session.send('edit the files')).toBe(true)
+  await r.next('turn.end')
+  const [result, failed] = r.events.filter(e => e.type === 'tool.result')
+  expect(result.editedFiles).toEqual(['call.ts', 'a.ts', 'b.ts', 'c.ts'])
+  expect(failed.editedFiles).toBeUndefined()
+  await r.session.close()
+})

@@ -7,7 +7,7 @@ import { createRpcPeer, NO_RPC_REPLY, RpcError } from '../jsonrpc'
 import { createLineReader } from '../ndjson'
 import { AssistantOutputBudget, capToolOutput, outputHead, ToolOutputBuffer, TRUNCATION_MARKER } from '../outputLimits'
 import { killProcessTree, trackProcessTree } from '../processTree'
-import { NeedsRestartError, type AdapterEvent, type ApprovalAnswer, type ApprovalAsk, type PermissionMode, type ProviderAdapter, type ProviderSession, type Question, type StartOptions } from '../types'
+import { boundedEditedFiles, NeedsRestartError, type AdapterEvent, type ApprovalAnswer, type ApprovalAsk, type PermissionMode, type ProviderAdapter, type ProviderSession, type Question, type StartOptions } from '../types'
 import type { InitializeParams } from './generated/InitializeParams'
 import type { RequestId } from './generated/RequestId'
 import type { FileChangeApprovalDecision } from './generated/v2/FileChangeApprovalDecision'
@@ -76,6 +76,13 @@ const ignoredNotifications = new Set([
   'mcpServer/startupStatus/updated', 'remoteControl/status/changed',
   'account/updated', 'account/rateLimits/updated', 'item/commandExecution/outputDelta',
 ])
+
+function* fileChangePaths(changes: FileUpdateChange[]): Iterable<string | null> {
+  for (const { path, kind } of changes) {
+    yield path
+    if (kind.type === 'update') yield kind.move_path
+  }
+}
 
 function previewFileChanges(changes: FileUpdateChange[], limit: number) {
   const value: FileUpdateChange[] = []
@@ -639,7 +646,9 @@ function startSession(
           const preview = changes.take(item.id)
           const diffs = (preview?.truncated ? preview.value : item.changes).map(change => change.diff).join('\n')
           const text = preview?.truncated ? diffs : capToolOutput(diffs)
-          emit({ type: 'tool.result', toolUseId: item.id, ok: item.status === 'completed', text })
+          const ok = item.status === 'completed'
+          const editedFiles = ok ? boundedEditedFiles(fileChangePaths(item.changes)) : []
+          emit({ type: 'tool.result', toolUseId: item.id, ok, text, ...(editedFiles.length > 0 && { editedFiles }) })
         }
         break
       }

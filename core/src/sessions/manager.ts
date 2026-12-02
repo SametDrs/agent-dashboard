@@ -8,7 +8,7 @@ import type {
   Question, WorkspaceHistoryEntry,
 } from '../../../shared/types';
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../providers/capabilities';
-import { NeedsRestartError, type AdapterEvent, type ApprovalAsk, type ProviderAdapter, type ProviderSession } from '../providers/types';
+import { boundedEditedFiles, NeedsRestartError, type AdapterEvent, type ApprovalAsk, type ProviderAdapter, type ProviderSession } from '../providers/types';
 import { lineDiff } from '../readers/claude';
 import { existingWorkspacePath } from '../workspaces/path';
 import type { WorkspaceRepo } from '../workspaces/repo';
@@ -31,7 +31,7 @@ type AdapterSource = ProviderAdapter | null | (() => ProviderAdapter | null);
 type ItemBody = ChatItem extends infer T ? T extends ChatItem ? Omit<T, 'seq' | 'ts'> : never : never;
 
 export interface SessionManagerOptions {
-  repo: SessionRepo;
+  repo: Omit<SessionRepo, 'handoffItems'>;
   workspaces: WorkspaceRepo;
   workspaceChanged: () => void;
   /** Per provider: an adapter, or a function resolving one at create/resume time (null = binary not found). */
@@ -221,6 +221,21 @@ export function approvalSummary(tool: string, input: unknown): string {
     : tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' ? str(i.file_path)
     : tool === 'edit' ? str(obj(editEntries(i)[0]).path) : null;
   return clip(pick || tool);
+}
+
+function editedCallPaths(provider: Provider, name: string, input: unknown): string[] {
+  const data = obj(input);
+  if (provider === 'claude' && (name === 'Edit' || name === 'Write' || name === 'MultiEdit')) {
+    return boundedEditedFiles([data.file_path]);
+  }
+  if (name !== 'edit') return [];
+  if (provider === 'codex' && Array.isArray(data.changes)) {
+    return boundedEditedFiles(data.changes.map(change => obj(change).path));
+  }
+  if (provider === 'agy') {
+    return boundedEditedFiles([data.Path, obj(data.rawInput).Path, obj(data.args).Path]);
+  }
+  return [];
 }
 
 function editEntries(input: Record<string, unknown>): unknown[] {
@@ -1308,14 +1323,24 @@ export class SessionManager {
         this.emitDelta(rt, '');
         return;
       }
-      case 'tool.call':
+      case 'tool.call': {
         this.activity(rt);
-        this.append(rt, { kind: 'tool', toolUseId: e.toolUseId, name: e.name, summary: approvalSummary(e.name, e.input) });
+        const editedFiles = editedCallPaths(rt.rec.provider, e.name, e.input);
+        this.append(rt, {
+          kind: 'tool', toolUseId: e.toolUseId, name: e.name, summary: approvalSummary(e.name, e.input),
+          ...(editedFiles.length > 0 && { editedFiles }),
+        });
         return;
-      case 'tool.result':
+      }
+      case 'tool.result': {
         this.activity(rt);
-        this.append(rt, { kind: 'toolResult', toolUseId: e.toolUseId, ok: e.ok, ...capped(e.text) });
+        const editedFiles = e.ok ? boundedEditedFiles(e.editedFiles ?? []) : [];
+        this.append(rt, {
+          kind: 'toolResult', toolUseId: e.toolUseId, ok: e.ok, ...capped(e.text),
+          ...(editedFiles.length > 0 && { editedFiles }),
+        });
         return;
+      }
       case 'approval.request': {
         if (rt.pending.some(p => p.id === e.ask.id)) return;
         rt.cancelled.delete(e.ask.id);

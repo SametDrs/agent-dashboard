@@ -2236,3 +2236,40 @@ test('two rejected live model changes preserve the last model resolved by init',
   expect(await older).toBeNull();
   expect(lastState(id)).toMatchObject({ model: null, resolvedModel: 'resolved-model' });
 });
+
+test('persists bounded edit path metadata from provider tool events', async () => {
+  const claude = fakeAdapter();
+  const codex = fakeAdapter({ provider: 'codex' });
+  const agy = fakeAdapter({ provider: 'agy', capabilities: agyCaps });
+  const m = makeManagerWith({ claude: claude.adapter, codex: codex.adapter, agy: agy.adapter });
+
+  const claudeId = await created(m);
+  claude.last().emit({ type: 'tool.call', toolUseId: 'c', name: 'MultiEdit', input: { file_path: 'claude.ts', new_string: 'source' } });
+  claude.last().emit({ type: 'tool.call', toolUseId: 'read', name: 'Read', input: { file_path: 'read-only.ts' } });
+  expect(items(claudeId)).toEqual([
+    expect.objectContaining({ kind: 'tool', editedFiles: ['claude.ts'] }),
+    expect.not.objectContaining({ editedFiles: expect.anything() }),
+  ]);
+
+  const codexId = await created(m, { provider: 'codex' });
+  codex.last().emit({
+    type: 'tool.call', toolUseId: 'd', name: 'edit',
+    input: { changes: [{ path: 'a.ts' }, { path: 'b.ts' }, { path: 'b.ts' }, null,
+      { path: 'bad\npath' }, { path: 'x'.repeat(20_000) }, { path: 9 }] },
+  });
+  expect(items(codexId)).toEqual([expect.objectContaining({ kind: 'tool', editedFiles: ['a.ts', 'b.ts'] })]);
+
+  const agyId = await created(m, { provider: 'agy' });
+  for (const input of [{ Path: 'flat.ts' }, { rawInput: { Path: 'raw.ts' } }, { args: { Path: 'args.ts' } }]) {
+    agy.last().emit({ type: 'tool.call', toolUseId: 'g', name: 'edit', input });
+  }
+  agy.last().emit({ type: 'tool.result', toolUseId: 'g', ok: true, text: '', editedFiles: ['completed.ts', 'bad\0path'] });
+  agy.last().emit({ type: 'tool.result', toolUseId: 'failed', ok: false, text: '', editedFiles: ['failed.ts'] });
+  expect(items(agyId)).toEqual([
+    expect.objectContaining({ kind: 'tool', editedFiles: ['flat.ts'] }),
+    expect.objectContaining({ kind: 'tool', editedFiles: ['raw.ts'] }),
+    expect.objectContaining({ kind: 'tool', editedFiles: ['args.ts'] }),
+    expect.objectContaining({ kind: 'toolResult', editedFiles: ['completed.ts'] }),
+    expect.not.objectContaining({ editedFiles: expect.anything() }),
+  ]);
+});

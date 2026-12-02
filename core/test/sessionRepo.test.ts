@@ -197,3 +197,23 @@ test('update ignores inherited property names', () => {
   expect(() => repo.update('a', { toString: 'x', title: 'T' } as never)).not.toThrow();
   expect(repo.open()[0].title).toBe('T');
 });
+
+test('handoff streams newest sequence first and skips corrupt and unsupported rows', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  repo.insert(rec('source', { endedAt: 2000 }));
+  repo.insert(rec('other'));
+  repo.appendItem('source', user(0, 'first'));
+  repo.appendItem('other', user(0, 'other session'));
+  const insert = db.raw().prepare('INSERT INTO chat_items (session_id, seq, ts, json) VALUES (?, ?, ?, ?)');
+  insert.run('source', 1, 4, '{invalid');
+  insert.run('source', 2, 3, JSON.stringify({ seq: 2, ts: 3, kind: 'unknown', text: 'unsupported' }));
+  insert.run('source', 3, 2, JSON.stringify({ seq: 3, ts: 2, kind: 'user', text: 3 }));
+  insert.run('source', 4, 1, JSON.stringify({ seq: 4, ts: 1, kind: 'toolResult', toolUseId: 'a', ok: 'true', text: '' }));
+  repo.appendItem('source', { seq: 5, ts: 0, kind: 'tool', toolUseId: 'b', name: 'Edit', summary: 'legacy.ts' });
+  expect([...repo.handoffItems('source')]).toMatchObject([
+    { seq: 5, kind: 'tool', summary: 'legacy.ts' },
+    { seq: 0, kind: 'user', text: 'first' },
+  ]);
+  expect([...repo.handoffItems('missing')]).toEqual([]);
+});

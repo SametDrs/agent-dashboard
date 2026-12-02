@@ -5,6 +5,19 @@ export type { ApprovalAnswer, PermissionMode, Provider, ProviderCapabilities, Qu
 
 export const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'acceptEdits', 'plan', 'bypass']
 
+export const EDITED_FILE_LIMIT = 40
+
+/** Keep only complete, printable paths. A truncated path would identify a different file. */
+export function boundedEditedFiles(paths: Iterable<unknown>): string[] {
+  const files = new Set<string>()
+  for (const path of paths) {
+    if (typeof path !== 'string' || path.length > 4096 || !path.trim() || /[\x00-\x1f\x7f]/u.test(path)) continue
+    files.add(path)
+    if (files.size === EDITED_FILE_LIMIT) break
+  }
+  return [...files]
+}
+
 export interface StartOptions {
   cwd: string
   model: string | null
@@ -48,7 +61,7 @@ export type AdapterEvent =
   | { type: 'delta'; text: string }
   | { type: 'assistant'; text: string }
   | { type: 'tool.call'; toolUseId: string; name: string; input: unknown }
-  | { type: 'tool.result'; toolUseId: string; ok: boolean; text: string }
+  | { type: 'tool.result'; toolUseId: string; ok: boolean; text: string; editedFiles?: string[] }
   | { type: 'approval.request'; ask: ApprovalAsk }
   /** The CLI resolved or withdrew a pending approval itself: it can no longer be answered. Unknown ids are ignored. */
   | { type: 'approval.cancelled'; id: string }

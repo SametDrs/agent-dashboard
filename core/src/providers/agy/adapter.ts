@@ -14,6 +14,7 @@ import { createRpcPeer, RpcError } from '../jsonrpc'
 import { createLineReader } from '../ndjson'
 import { AssistantOutputBudget, capToolOutput, outputHead, ToolOutputBuffer, TRUNCATION_MARKER } from '../outputLimits'
 import {
+  boundedEditedFiles,
   NeedsRestartError,
   PERMISSION_MODES,
   type AdapterEvent,
@@ -48,6 +49,7 @@ import {
   type ResumeSessionRequest,
   type SetSessionConfigOptionRequest,
   type SetSessionModeRequest,
+  type ToolContentItem,
 } from './protocol'
 
 export const AGY_EFFORTS = KNOWN_EFFORTS.agy
@@ -226,6 +228,7 @@ function startSession(
   const approvals = new Map<string, PendingApproval>()
   const pendingWireIds = new Set<string>()
   const toolOutputBuf = new ToolOutputBuffer<string>()
+  const toolDiffPaths = new ToolOutputBuffer<string[]>()
   const exitWaiters: (() => void)[] = []
   const droppedUpdates = new Set<string>()
   const droppedNotifs = new Set<string>()
@@ -294,6 +297,22 @@ function startSession(
     toolOutputBuf.update(id, limit => {
       const value = outputHead(text, limit)
       return { value, size: value.length, truncated: text.length > limit }
+    })
+  }
+
+  function bufferDiffPaths(id: string, content: ToolContentItem[] | null | undefined): void {
+    const paths = extractDiffs(content).map(diff => diff.path)
+    if (paths.length === 0) return
+    const prior = toolDiffPaths.get(id)?.value ?? []
+    toolDiffPaths.update(id, limit => {
+      const value: string[] = []
+      let size = 0
+      for (const path of boundedEditedFiles([...prior, ...paths])) {
+        if (size + path.length > limit) continue
+        value.push(path)
+        size += path.length
+      }
+      return { value, size, truncated: false }
     })
   }
 
@@ -461,6 +480,7 @@ function startSession(
     cancellingPromptSeq = null
     textBuf = ''
     toolOutputBuf.clear()
+    toolDiffPaths.clear()
     cancelPendingApprovals(false)
     const e: AdapterEvent = { type: 'exit', code, stderrTail }
     // Set before the listener runs: anything it triggers re-entrantly is a no-op.
@@ -552,6 +572,7 @@ function startSession(
         const name = u.kind || u.title || u.name || 'tool'
         const input = u.rawInput !== undefined ? u.rawInput : (u.args ?? {})
         bufferToolOutput(u.toolCallId, formatToolContent(u.content))
+        bufferDiffPaths(u.toolCallId, u.content)
         emit({ type: 'tool.call', toolUseId: u.toolCallId, name, input })
         return
       }
@@ -559,16 +580,22 @@ function startSession(
         const updateText = formatToolContent(u.content, u.rawOutput)
         if (u.status === 'completed' || u.status === 'failed') {
           const prior = toolOutputBuf.take(u.toolCallId)
+          const priorPaths = toolDiffPaths.take(u.toolCallId)?.value ?? []
           const text = prior?.truncated ? prior.value + TRUNCATION_MARKER
             : capToolOutput(updateText || (prior?.value ?? (toolOutputBuf.droppedEntries ? TRUNCATION_MARKER : '')))
+          const editedFiles = u.status === 'completed'
+            ? boundedEditedFiles([...priorPaths, ...extractDiffs(u.content).map(diff => diff.path)])
+            : []
           emit({
             type: 'tool.result',
             toolUseId: u.toolCallId,
             ok: u.status === 'completed',
             text,
+            ...(editedFiles.length > 0 && { editedFiles }),
           })
         } else {
           bufferToolOutput(u.toolCallId, updateText)
+          bufferDiffPaths(u.toolCallId, u.content)
         }
         return
       }
@@ -734,6 +761,7 @@ function startSession(
     cancellingPromptSeq = null
     assistantBudget.reset()
     toolOutputBuf.clear()
+    toolDiffPaths.clear()
     const startedAt = Date.now()
     const req: PromptRequest = { sessionId, prompt: [{ type: 'text', text }] }
     peer.request('session/prompt', req, { timeoutMs: 0 }).then(
@@ -742,6 +770,7 @@ function startSession(
         flushAssistant()
         cancelPendingApprovals(false)
         toolOutputBuf.clear()
+        toolDiffPaths.clear()
         cancellingPromptSeq = null
         const parsed = parsePromptResult(rawResult)
         if (!parsed) log('malformed session/prompt response')
@@ -769,6 +798,7 @@ function startSession(
         flushAssistant()
         cancelPendingApprovals(false)
         toolOutputBuf.clear()
+        toolDiffPaths.clear()
         promptInFlight = false
         emit({
           type: 'turn.end',

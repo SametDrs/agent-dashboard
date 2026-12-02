@@ -158,8 +158,8 @@ export type ChatItem = { seq: number; ts: number } & (
   | { kind: 'user'; text: string; truncated?: true; undelivered?: true }
   /** Legacy provider warnings are stored as assistant items with a warning marker. */
   | { kind: 'assistant'; text: string; truncated?: true; notice?: 'warning' }
-  | { kind: 'tool'; toolUseId: string; name: string; summary: string }
-  | { kind: 'toolResult'; toolUseId: string; ok: boolean; text: string; truncated?: true }
+  | { kind: 'tool'; toolUseId: string; name: string; summary: string; editedFiles?: string[] }
+  | { kind: 'toolResult'; toolUseId: string; ok: boolean; text: string; truncated?: true; editedFiles?: string[] }
   | { kind: 'approval'; approvalId: string; tool: string; summary: string; decision: 'allow' | 'allowSession' | 'deny' | 'answer' | 'cancelled' }
   | { kind: 'turn'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null }
   | { kind: 'notice'; code: 'exited' | 'resumed' | 'forked' | 'spawnFailed' | 'resumeFailed' | 'versionMismatch' | 'warning'; detail?: string }

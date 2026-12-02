@@ -301,6 +301,29 @@ it('uses the file-change item diff in the approval and chat detail', async () =>
   expect(await r.next('tool.result')).toMatchObject({ ok: true, toolUseId: call.toolUseId })
 })
 
+it('reports all bounded file paths and rename endpoints independently of the diff preview', async () => {
+  const r = harness()
+  await r.ready()
+  r.session.send('edit the files')
+  const changes = [
+    { path: 'generated.json', kind: { type: 'add' }, diff: 'x'.repeat(300 * 1024) },
+    { path: 'src/app.ts', kind: { type: 'add' }, diff: '+ line' },
+    { path: 'before.ts', kind: { type: 'update', move_path: 'after.ts' }, diff: '' },
+  ]
+  r.out(
+    r.reply(4, { turn: { id: scope.turnId } }), r.began,
+    r.notify('item/started', { ...scope, item: { type: 'fileChange', id: 'edit', status: 'inProgress', changes } }),
+    r.notify('item/completed', { ...scope, item: { type: 'fileChange', id: 'edit', status: 'completed', changes } }),
+    r.notify('item/completed', { ...scope, item: { type: 'fileChange', id: 'failed', status: 'failed', changes } }),
+    r.ended(),
+  )
+  await r.next('turn.end')
+  expect(await r.next('tool.call')).toMatchObject({ input: { changes: [expect.objectContaining({ path: 'generated.json' })] } })
+  const [completed, failed] = r.events.filter(event => event.type === 'tool.result')
+  expect(completed.editedFiles).toEqual(['generated.json', 'src/app.ts', 'before.ts', 'after.ts'])
+  expect(failed.editedFiles).toBeUndefined()
+})
+
 it('cancels an approval the server resolved and refuses a late response', async () => {
   const r = harness()
   await r.ready()

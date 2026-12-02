@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 6: hand-off fallback summary, edited files and git diff summary
+
+- Commit: see git log: feat(core): hand-off fallback summary, edited files and git diff summary.
+- Writer: Codex Sol high (in the main checkout, in parallel with Task 5 in a worktree). Reviewer: Neon high, 2 rounds. Round 1 found 11 issues; all fixed: Edited files list could be cut by the diff; git quoting, colour and NUL parsing; maxBuffer losing the stat; timeout not aborting git; English-only unborn-HEAD detection; empty/duplicate toolUseId pairing; Codex edited paths lost on big diffs and renames; lone surrogate dropping older messages; agy diff paths from progress updates; a test that could not fail; no real git coverage. Round 2: all 11 confirmed fixed, no new findings.
+- Tests: vitest 831 passed, 4 skipped; `tsc -b` clean.
+
 ## 2026-12-03 — Phase 4 Task 4: workspace top bar, session tabs and saved selection
 
 - Commit: see git log: feat(ui): workspace top bar, session tabs and saved selection.
