@@ -96,7 +96,10 @@ export class CoreHub {
   private stopping: Promise<void> | undefined;
   private readonly broadcast = (message: ServerMsg) => {
     if (!this.ready) return;
-    for (const client of [...this.subscriptions.keys()]) this.send(client, message);
+    for (const client of [...this.subscriptions.keys()]) {
+      if (!this.ready) return;
+      this.send(client, message);
+    }
   };
 
   constructor(opts: HubOptions) {
@@ -118,6 +121,7 @@ export class CoreHub {
 
   /** Loads settings, starts the watcher, the agy poller and the 5 s tick. */
   start(signal?: AbortSignal): Promise<void> {
+    if (this.stopping && !this.starting) return Promise.reject(this.abort.signal.reason);
     return this.starting ??= this.initialize(signal);
   }
 
@@ -438,6 +442,14 @@ export class CoreHub {
             });
           return;
         }
+        case 'ctlHandoff': {
+          const { requestId, sessionId, provider } = msg;
+          const error = manager.handoff(sessionId, provider, requestId);
+          answer(error === null
+            ? { type: 'ctlReply', requestId, ok: true, sessionId }
+            : { type: 'ctlReply', requestId, ok: false, error, ...(error === 'cli-not-found' && { detail: provider }) });
+          return;
+        }
         case 'ctlSend': reply(msg.requestId, manager.send(msg.sessionId, msg.text), msg.sessionId); return;
         case 'ctlApprove': reply(msg.requestId, manager.approve(msg.sessionId, msg.approvalId, msg.answer), msg.sessionId); return;
         case 'ctlInterrupt': confirmed(msg.requestId, msg.sessionId, manager.interruptConfirmed(msg.sessionId)); return;
@@ -472,7 +484,8 @@ export class CoreHub {
     } catch (error) {
       // A throwing manager call (e.g. a database error) must still answer the request.
       console.error(`CoreHub: ${msg.type} failed:`, error);
-      if (requestId !== undefined) this.send(client, { type: 'ctlReply', requestId, ok: false, detail: error instanceof Error ? error.message : String(error) });
+      if (msg.type === 'ctlHandoff') answer({ type: 'ctlReply', requestId: msg.requestId, ok: false, error: 'spawn-failed' });
+      else if (requestId !== undefined) this.send(client, { type: 'ctlReply', requestId, ok: false, detail: error instanceof Error ? error.message : String(error) });
     }
   }
 
@@ -533,6 +546,7 @@ export class CoreHub {
       publish: session => this.broadcast({ type: 'ctl', session }),
       chat: this.pushChat,
       delta: this.pushDelta,
+      handoffDone: this.broadcast,
     });
     this.manager.load();
     this.store.applySettings(this.settings);
@@ -558,11 +572,17 @@ export class CoreHub {
   private async dispose() {
     this.ready = false;
     this.abort.abort();
-    await this.starting?.catch(() => {});
     const errors: unknown[] = [];
     const attempt = async (fn: () => unknown) => {
       try { await fn(); } catch (error) { errors.push(error); }
     };
+    // Cancel hand-offs immediately and keep the db open until the provider processes have closed.
+    const manager = this.manager;
+    const closeManager = attempt(() => manager?.closeAll());
+    // start() may be assigning its startup promise in the same turn as stop().
+    await Promise.resolve();
+    await this.starting?.catch(() => {});
+    if (this.manager !== manager) await attempt(() => this.manager?.closeAll());
     clearInterval(this.tick);
     this.store.off('msg', this.broadcast);
     // Restore the user's statusline first, once any pending install has finished.
@@ -571,8 +591,7 @@ export class CoreHub {
       this.owner = false;
       await attempt(() => uninstallBridge(this.roots.statuslinePs1, this.backup));
     }
-    // Live CLI processes write chat items until they exit: close them before the db.
-    await attempt(() => this.manager?.closeAll());
+    await closeManager;
     await attempt(() => this.poller?.stop());
     await attempt(() => this.watcher?.close());
     await attempt(() => this.daily?.save());

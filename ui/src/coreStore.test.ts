@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
-import type { Agent, ChatItem, ClientMsg, ControlledSession, ConvLine, ServerMsg, Session } from '@shared/types';
+import type { Agent, ChatItem, ClientMsg, ControlledSession, ConvLine, HandoffDoneMsg, ServerMsg, Session } from '@shared/types';
 import { createCoreStore, dashReducer, initialDashState } from './coreStore';
 import type { Transport } from './coreStore';
 
@@ -224,7 +224,7 @@ test('an older reply without a requestId is dropped', () => {
 
 const ctl: ControlledSession = {
   id: 'c1', provider: 'claude', nativeId: 'n1', cwd: '/w', title: 'T', model: null, resolvedModel: null, effort: null,
-  workspaceId: null,
+  workspaceId: null, handoffSourceSessionId: null, handoffPending: false,
   permissionMode: 'ask', status: 'idle', live: true, models: [], efforts: [], pending: [], costUsd: null, createdAt: 1, endedAt: null,
   capabilities: { permissionModes: ['ask', 'acceptEdits', 'plan', 'bypass'], liveModel: true, liveEffort: false, livePermissionMode: true, allowSession: true, chooseSessionId: true },
   tokens: null, contextWindow: null,
@@ -323,6 +323,53 @@ test('request resolves on ctlReply, rejects on timeout and on disconnect', async
   } finally {
     vi.useRealTimers();
   }
+});
+
+test('hand-off acceptance resolves the request and completion notifies subscribers after the target is available', async () => {
+  const { t, store } = connected();
+  const notify = vi.fn((message: HandoffDoneMsg) => {
+    expect(store.getSnapshot().controlled).toContainEqual(expect.objectContaining({ id: message.targetSessionId, handoffSourceSessionId: 'c1' }));
+  });
+  const unsubscribe = store.onHandoffDone(notify);
+  const accepted = store.request({ type: 'ctlHandoff', sessionId: 'c1', provider: 'codex' });
+  const sent = t.sent.at(-1) as Extract<ClientMsg, { type: 'ctlHandoff' }>;
+  expect(sent).toEqual({ type: 'ctlHandoff', sessionId: 'c1', provider: 'codex', requestId: expect.any(Number) });
+  t.receive({ type: 'ctl', session: { ...ctl, handoffPending: true } });
+  t.receive({ type: 'ctlReply', requestId: sent.requestId, ok: true, sessionId: 'c1' });
+  await expect(accepted).resolves.toMatchObject({ ok: true });
+  expect(store.getSnapshot().controlled[0].handoffPending).toBe(true);
+  expect(notify).not.toHaveBeenCalled();
+  t.receive({ type: 'ctl', session: { ...ctl, id: 'target', provider: 'codex', handoffSourceSessionId: 'c1' } });
+  t.receive({ type: 'ctl', session: ctl });
+  const done: HandoffDoneMsg = { type: 'handoffDone', requestId: sent.requestId, sourceSessionId: 'c1', targetSessionId: 'target', error: null };
+  t.receive(done);
+  expect(notify).toHaveBeenCalledExactlyOnceWith(done);
+  unsubscribe();
+  t.receive(done);
+  expect(notify).toHaveBeenCalledTimes(1);
+});
+
+test('broadcast hand-off results notify only the store that accepted the matching request', async () => {
+  const first = connected();
+  const second = connected();
+  const firstDone = vi.fn();
+  const secondDone = vi.fn();
+  first.store.onHandoffDone(firstDone);
+  second.store.onHandoffDone(secondDone);
+  const firstReply = first.store.request({ type: 'ctlHandoff', sessionId: 'c1', provider: 'codex' });
+  const secondReply = second.store.request({ type: 'ctlHandoff', sessionId: 'c1', provider: 'codex' });
+  const firstRequest = first.t.sent.at(-1) as Extract<ClientMsg, { type: 'ctlHandoff' }>;
+  const secondRequest = second.t.sent.at(-1) as Extract<ClientMsg, { type: 'ctlHandoff' }>;
+  first.t.receive({ type: 'ctlReply', requestId: firstRequest.requestId, ok: true, sessionId: 'c1' });
+  second.t.receive({ type: 'ctlReply', requestId: secondRequest.requestId, ok: true, sessionId: 'c1' });
+  await Promise.all([firstReply, secondReply]);
+  expect(firstRequest.requestId).not.toBe(secondRequest.requestId);
+  const done: HandoffDoneMsg = { type: 'handoffDone', requestId: firstRequest.requestId, sourceSessionId: 'c1', targetSessionId: 'target', error: null };
+  first.t.receive(done);
+  second.t.receive(done);
+  first.t.receive(done);
+  expect(firstDone).toHaveBeenCalledExactlyOnceWith(done);
+  expect(secondDone).not.toHaveBeenCalled();
 });
 
 test('every snapshot bumps snapshotEpoch and drops chat subscriptions', () => {

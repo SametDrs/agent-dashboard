@@ -15,6 +15,7 @@ const requestId = z.number().refine(isRequestId);
 const sessionId = z.string().min(1).max(128);
 const workspaceId = z.string().min(1).max(128).refine(s => noNul(s) && !/\s/.test(s));
 const folderPath = z.string().min(1).max(4096).refine(noNul);
+const provider = z.enum(['claude', 'codex', 'agy']);
 const permissionMode = z.enum(['ask', 'acceptEdits', 'plan', 'bypass']);
 /** No leading whitespace or `-` (never mistaken for a CLI flag), no NUL. */
 const model = z.string().min(1).max(256).refine(s => noNul(s) && !/^[\s-]/.test(s));
@@ -43,10 +44,11 @@ const schemas = {
   ctlWorkspaceHistory: z.object({ type: z.literal('ctlWorkspaceHistory'), requestId, workspaceId, query: z.string().max(256) }),
   ctlHistoryResume: z.object({ type: z.literal('ctlHistoryResume'), requestId, workspaceId, sessionId }),
   ctlCreate: z.object({
-    type: z.literal('ctlCreate'), requestId, provider: z.enum(['claude', 'codex', 'agy']),
+    type: z.literal('ctlCreate'), requestId, provider,
     cwd: folderPath,
     model: model.nullable(), effort: effort.nullable(), permissionMode,
   }),
+  ctlHandoff: z.object({ type: z.literal('ctlHandoff'), requestId, sessionId, provider }),
   ctlSend: z.object({ type: z.literal('ctlSend'), sessionId, text: z.string().min(1).max(MAX_SEND), requestId: requestId.optional() }),
   ctlApprove: z.object({
     type: z.literal('ctlApprove'), sessionId, approvalId: z.string().min(1).max(256), answer, requestId: requestId.optional(),

@@ -200,6 +200,49 @@ it('streams text, usage and one completed turn', async () => {
   expect(await r.next('usage')).toEqual({ type: 'usage', totalTokens: tokenUsage.total.totalTokens, contextWindow: tokenUsage.modelContextWindow })
 })
 
+it('scopes an ask-safe policy and turn boundary to hand-off capture in bypass mode', async () => {
+  const r = harness({ permissionMode: 'bypass' })
+  await r.ready()
+  expect(r.session.send('capture summary', { handoff: true })).toBe(true)
+  expect(r.wire().at(-1)).toMatchObject({ method: 'turn/start', params: {
+    approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false },
+  } })
+  expect(r.events.some(event => event.type === 'turn.start')).toBe(false)
+  r.out(r.reply(4, { turn: { id: scope.turnId } }), r.began, r.ended())
+  expect(await r.next('turn.end')).toMatchObject({ ok: true, handoff: true })
+  expect(r.events.map(event => event.type)).toEqual(['init', 'turn.start', 'turn.end'])
+  expect(r.session.send('ordinary prompt')).toBe(true)
+  expect(r.wire().at(-1)).toMatchObject({ method: 'turn/start', params: {
+    approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' },
+  } })
+})
+
+it('ignores stale Codex events from the preceding turn during live capture', async () => {
+  const r = harness()
+  await r.ready()
+  r.session.send('previous prompt')
+  r.out(r.reply(4, { turn: { id: scope.turnId } }), r.began, r.ended())
+  await r.next('turn.end')
+  r.events.length = 0
+
+  r.session.send('capture summary', { handoff: true })
+  r.out(r.began, r.ended('interrupted'),
+    r.notify('item/completed', { ...scope, item: { type: 'agentMessage', id: 'old', text: 'old reply' } }))
+  expect(r.events).toEqual([])
+  const capture = { ...scope, turnId: 'capture' }
+  r.out(r.reply(5, { turn: { id: capture.turnId } }),
+    r.notify('turn/started', { threadId: capture.threadId, turn: { id: capture.turnId } }),
+    r.notify('item/completed', { ...scope, item: { type: 'agentMessage', id: 'old', text: 'late reply' } }),
+    r.notify('item/completed', { ...capture, item: { type: 'agentMessage', id: 'new', text: 'summary' } }),
+    r.ended('completed', capture.turnId))
+  await r.next('turn.end')
+  expect(r.events).toEqual([
+    { type: 'turn.start' },
+    { type: 'assistant', text: 'summary' },
+    expect.objectContaining({ type: 'turn.end', ok: true, handoff: true }),
+  ])
+})
+
 it('keeps the head of oversized assistant and command output and completes the turn', async () => {
   const r = harness()
   await r.ready()

@@ -18,10 +18,11 @@ export type SessionRuntimeData = z.infer<typeof runtimeData>;
 
 const chatBase = z.object({ seq: z.number().int().nonnegative(), ts: z.number() });
 const chatText = { text: z.string(), truncated: z.literal(true).optional() };
+const handoffCapture = z.literal(true).optional();
 const chatTool = { toolUseId: z.string(), editedFiles: z.array(z.string()).optional() };
 const storedChatItem = z.union([
-  chatBase.extend({ kind: z.literal('user'), ...chatText, undelivered: z.literal(true).optional() }),
-  chatBase.extend({ kind: z.literal('assistant'), ...chatText, notice: z.literal('warning').optional() }),
+  chatBase.extend({ kind: z.literal('user'), ...chatText, undelivered: z.literal(true).optional(), handoffCapture }),
+  chatBase.extend({ kind: z.literal('assistant'), ...chatText, notice: z.literal('warning').optional(), handoffCapture }),
   chatBase.extend({ kind: z.literal('tool'), ...chatTool, name: z.string(), summary: z.string() }),
   chatBase.extend({ kind: z.literal('toolResult'), ...chatTool, ...chatText, ok: z.boolean() }),
   chatBase.extend({

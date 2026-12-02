@@ -2,15 +2,17 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import type { ChatItem, ControlledSession, Provider, ProviderCapabilities } from '../../shared/types';
+import type { ChatItem, ControlledSession, HandoffDoneMsg, Provider, ProviderCapabilities } from '../../shared/types';
 import { openAppDb, type AppDb } from '../src/db';
 import { NeedsRestartError, type AdapterEvent, type ApprovalAnswer, type PermissionMode, type ProviderAdapter, type ProviderSession, type StartOptions } from '../src/providers/types';
-import { approvalSummary, SessionManager, TEXT_CAP, type CreateRequest } from '../src/sessions/manager';
+import { appendHandoffDiff, buildHandoffFallback, HANDOFF_TEXT_CAP } from '../src/sessions/handoffSummary';
+import { approvalSummary, HANDOFF_CAPTURE_MS, SessionManager, TEXT_CAP, type CreateRequest, type SessionManagerOptions } from '../src/sessions/manager';
 import { createSessionRepo, type SessionRepo } from '../src/sessions/repo';
 import { existingWorkspacePath } from '../src/workspaces/path';
 import { createWorkspaceRepo, type WorkspaceRepo } from '../src/workspaces/repo';
 
 class FakeSession implements ProviderSession {
+  readonly handoffCapture = 'ask';
   sent: string[] = [];
   responses: { id: string; answer: ApprovalAnswer }[] = [];
   interrupts = 0;
@@ -22,10 +24,12 @@ class FakeSession implements ProviderSession {
   exited = false;
   /** The child exited but its exit event is not delivered yet: writes fail. */
   dead = false;
+  private capturing = false;
   private open = new Set<string>();
   constructor(private readonly onEvent: (e: AdapterEvent) => void, readonly synchronousRestartCheck = true) {}
   emit(e: AdapterEvent) {
     if (e.type === 'exit') this.exited = true;
+    if (e.type === 'exit' || e.type === 'turn.end') this.capturing = false;
     if (e.type === 'turn.end') this.open.clear();
     this.onEvent(e);
   }
@@ -37,9 +41,13 @@ class FakeSession implements ProviderSession {
     const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'tool';
     this.emit({ type: 'approval.request', ask: { id, tool, toolUseId: null, kind, input, canAllowSession } });
   }
-  send(text: string) {
+  send(text: string, options?: { handoff?: boolean }) {
     if (this.dead || this.exited) return false;
     this.sent.push(text);
+    if (options?.handoff) {
+      this.capturing = true;
+      this.emit({ type: 'turn.start' });
+    }
     return true;
   }
   respond(id: string, answer: ApprovalAnswer) {
@@ -48,7 +56,13 @@ class FakeSession implements ProviderSession {
     this.responses.push({ id, answer });
     return true;
   }
-  async interrupt() { this.interrupts++; }
+  async interrupt() {
+    this.interrupts++;
+    if (this.capturing) {
+      await Promise.resolve();
+      if (this.capturing) this.emit({ ...result, ok: false, interrupted: true });
+    }
+  }
   async setModel(model: string) { this.models.push(model); }
   async setPermissionMode(mode: PermissionMode) { this.modes.push(mode); }
   close() {
@@ -104,7 +118,8 @@ type Source = ProviderAdapter | null | (() => ProviderAdapter | null);
 function makeManager(adapter: Source) {
   return makeManagerWith({ claude: adapter });
 }
-function makeManagerWith(adapters: Partial<Record<Provider, Source>>, log = (_msg: string) => {}, workspaceChanged = () => {}) {
+function makeManagerWith(adapters: Partial<Record<Provider, Source>>, log = (_msg: string) => {}, workspaceChanged = () => {},
+  handoffOptions: Partial<Pick<SessionManagerOptions, 'readDiff' | 'handoffDone' | 'publish'>> = {}) {
   const m = new SessionManager({
     repo, adapters: { claude: null, codex: null, agy: null, ...adapters }, now: () => ++clock,
     workspaces, workspaceChanged,
@@ -112,6 +127,7 @@ function makeManagerWith(adapters: Partial<Record<Provider, Source>>, log = (_ms
     chat: (sessionId, items) => { chats.push({ sessionId, items }); },
     delta: (sessionId, text) => { deltas.push({ sessionId, text }); },
     log,
+    ...handoffOptions,
   });
   managers.push(m);
   return m;
@@ -160,6 +176,601 @@ test('create persists and publishes starting→idle', async () => {
   f.last().init(id);
   expect(lastState(id)).toMatchObject({ status: 'idle', live: true, models: [{ value: 'opus', label: 'Opus' }] });
   expect(m.list()).toEqual([lastState(id)]);
+});
+
+const summaryPrompt = 'Summarize this conversation for a developer taking over. Include the goal, decisions, work done, open work, and changed files. Reply with the summary only. Do not use tools.';
+const result = { type: 'turn.end', ok: true, interrupted: false, durationMs: null, costUsd: null } as const;
+
+async function handoffSetup(readDiff: NonNullable<SessionManagerOptions['readDiff']> = async () => null, options: {
+  permissionMode?: PermissionMode; targetInit?: boolean; workspaceChanged?: () => void; publish?: SessionManagerOptions['publish'];
+} = {}) {
+  const source = fakeAdapter();
+  const target = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  if (options.targetInit !== false) {
+    const start = target.adapter.start;
+    target.adapter.start = (opts, emit) => {
+      const session = start(opts, emit) as FakeSession;
+      session.init('target-thread');
+      return session;
+    };
+  }
+  const done = vi.fn<(msg: HandoffDoneMsg) => void>();
+  const manager = makeManagerWith({ claude: source.adapter, codex: target.adapter }, undefined, options.workspaceChanged,
+    { readDiff, handoffDone: done, ...(options.publish && { publish: options.publish }) });
+  const id = await created(manager, { model: 'source-model', effort: 'high', permissionMode: options.permissionMode ?? 'ask' });
+  const proc = source.last();
+  proc.init(id);
+  expect(manager.send(id, 'original request')).toBeNull();
+  proc.emit({ type: 'assistant', text: 'original response' });
+  proc.emit(result);
+  const fallback = buildHandoffFallback(repo.handoffItems(id));
+  return { manager, source, target, done, id, proc, fallback };
+}
+
+test('hand-off waits for an assigned native id before committing or exposing the target', async () => {
+  const { manager, target, done, id, proc } = await handoffSetup(undefined, { targetInit: false });
+  expect(manager.handoff(id, 'codex', 41)).toBeNull();
+  proc.emit({ type: 'assistant', text: 'summary' });
+  proc.emit(result);
+  await vi.waitFor(() => expect(target.starts).toHaveLength(1));
+  expect(manager.list()).toEqual([expect.objectContaining({ id, handoffPending: true })]);
+  expect(repo.open().filter(r => r.workspaceId !== null).map(r => r.id)).toEqual([id]);
+  expect(done).not.toHaveBeenCalled();
+  target.last().init('resumable-target');
+  await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ requestId: 41, error: null })));
+  const targetId = done.mock.calls[0][0].targetSessionId!;
+  expect(repo.get(targetId)).toMatchObject({ nativeId: 'resumable-target', workspaceId: repo.get(id)!.workspaceId });
+  expect(strip(items(targetId))).toEqual([{ kind: 'user', text: 'summary' }]);
+});
+
+test('shutdown while waiting for target init closes the staged process and discards its row', async () => {
+  const { manager, target, done, id, proc } = await handoffSetup(undefined, { targetInit: false });
+  manager.handoff(id, 'codex');
+  proc.emit(result);
+  await vi.waitFor(() => expect(target.starts).toHaveLength(1));
+  await manager.closeAll();
+  expect(target.last().closed).toBe(1);
+  target.last().init('too-late');
+  expect(repo.open().map(r => r.id)).toEqual([id]);
+  expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'ended', targetSessionId: null }));
+});
+
+test('target startup failure immediately after assigned init rolls back the staged row', async () => {
+  const { manager, target, done, id, proc } = await handoffSetup(undefined, { targetInit: false });
+  manager.handoff(id, 'codex');
+  proc.emit(result);
+  await vi.waitFor(() => expect(target.starts).toHaveLength(1));
+  target.last().init('assigned-before-exit');
+  target.last().emit({ type: 'exit', code: 1, stderrTail: '' });
+  await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'spawn-failed', targetSessionId: null })));
+  expect(repo.open().map(r => r.id)).toEqual([id]);
+  expect(published.every(s => s.id === id)).toBe(true);
+});
+
+test('ending the source from the workspace callback discards the unpublished target', async () => {
+  let endSource: (() => void) | undefined;
+  const { manager, target, done, id, proc } = await handoffSetup(undefined, { workspaceChanged: () => endSource?.() });
+  endSource = () => { expect(manager.end(id)).toBeNull(); };
+  manager.handoff(id, 'codex');
+  proc.emit(result);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'ended', targetSessionId: null })));
+  expect(target.last().closed).toBe(1);
+  expect(repo.open()).toEqual([]);
+  expect(published.every(s => s.id === id)).toBe(true);
+});
+
+test('ending and reopening the source during its settlement publication preserves the committed target', async () => {
+  let settle: ((session: ControlledSession) => void) | undefined;
+  const { manager, done, id, proc } = await handoffSetup(undefined, {
+    publish: session => { published.push(session); settle?.(session); },
+  });
+  settle = session => {
+    if (session.id !== id || session.handoffPending) return;
+    settle = undefined;
+    expect(manager.end(id)).toBeNull();
+    expect(manager.reopen(session.workspaceId!, id)).toEqual({ ok: true, sessionId: id });
+  };
+  manager.handoff(id, 'codex');
+  proc.emit(result);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    error: null, targetSessionId: expect.any(String),
+  })));
+  expect(repo.open().map(r => r.id)).toEqual(expect.arrayContaining([id, done.mock.calls[0][0].targetSessionId]));
+});
+
+test('capture interrupts and cancels approvals before falling back', async () => {
+  const { manager, target, done, id, proc, fallback } = await handoffSetup();
+  expect(manager.handoff(id, 'codex')).toBeNull();
+  proc.ask('capture-tool', 'Write', { file_path: 'a.ts' });
+  expect(proc.interrupts).toBe(1);
+  expect(lastState(id).pending).toEqual([]);
+  expect(manager.approve(id, 'capture-tool', { decision: 'allow' })).toBe('invalid-input');
+  proc.emit(result);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(target.last().sent).toEqual([fallback]);
+  expect(proc.responses.every(({ answer }) => answer.decision === 'deny')).toBe(true);
+});
+
+test('capture error before its start is counted and a following user turn is ordinary', async () => {
+  const { manager, target, done, id, proc, fallback } = await handoffSetup();
+  vi.spyOn(proc, 'send').mockReturnValueOnce(true);
+  manager.handoff(id, 'codex');
+  proc.emit({ ...result, ok: false });
+  expect(lastState(id).status).toBe('idle');
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(target.last().sent).toEqual([fallback]);
+  expect(manager.send(id, 'following request')).toBeNull();
+  proc.ask('ordinary-tool', 'Write', { file_path: 'a.ts' });
+  expect(manager.approve(id, 'ordinary-tool', { decision: 'allow' })).toBeNull();
+  proc.emit({ type: 'assistant', text: 'following reply' });
+  proc.emit(result);
+  expect(strip(items(id))).toContainEqual({ kind: 'assistant', text: 'following reply' });
+  expect(lastState(id).status).toBe('idle');
+});
+
+test('capture timeout waits for its interrupt and leaves the first queued user turn alone', async () => {
+  vi.useFakeTimers();
+  const { manager, target, done, id, proc, fallback } = await handoffSetup();
+  let acknowledge!: () => void;
+  const interrupt = vi.spyOn(proc, 'interrupt').mockImplementationOnce(() => new Promise(resolve => {
+    acknowledge = resolve;
+  }));
+  manager.handoff(id, 'codex');
+  await vi.advanceTimersByTimeAsync(HANDOFF_CAPTURE_MS);
+  expect(interrupt).toHaveBeenCalledTimes(1);
+  expect(done).not.toHaveBeenCalled();
+  expect(manager.send(id, 'too early')).toBe('busy');
+  proc.emit({ ...result, ok: false, interrupted: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(done).not.toHaveBeenCalled();
+  acknowledge();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(done).toHaveBeenCalledTimes(1);
+  expect(target.last().sent).toEqual([fallback]);
+  expect(manager.send(id, 'next request')).toBeNull();
+  proc.ask('next-approval', 'Write', { file_path: 'a.ts' });
+  expect(manager.approve(id, 'next-approval', { decision: 'allow' })).toBeNull();
+  proc.emit({ type: 'assistant', text: 'next response' });
+  proc.emit(result);
+  expect(lastState(id).status).toBe('idle');
+  expect(interrupt).toHaveBeenCalledTimes(1);
+  expect(strip(items(id))).toContainEqual({ kind: 'assistant', text: 'next response' });
+});
+
+test('concurrent capture interrupts share the failure and a capture approval retires the process', async () => {
+  const { manager, target, done, id, proc, fallback } = await handoffSetup();
+  let reject!: (error: Error) => void;
+  const interrupt = vi.spyOn(proc, 'interrupt').mockImplementationOnce(() => new Promise((_resolve, fail) => {
+    reject = fail;
+  }));
+  manager.handoff(id, 'codex');
+  const first = manager.interruptConfirmed(id);
+  const observed = vi.fn();
+  const second = manager.interruptConfirmed(id).then(result => { observed(result); return result; });
+  proc.ask('during-stop', 'Write', { file_path: 'a.ts' });
+  expect(interrupt).toHaveBeenCalledTimes(1);
+  expect(proc.responses).toEqual([{ id: 'during-stop', answer: { decision: 'deny' } }]);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(observed).not.toHaveBeenCalled();
+  reject(new Error('interrupt refused'));
+  await expect(first).resolves.toEqual({ detail: 'interrupt refused' });
+  await expect(second).resolves.toEqual({ detail: 'interrupt refused' });
+  expect(proc.closed).toBe(1);
+  expect(lastState(id)).toMatchObject({ status: 'idle', live: false });
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(target.last().sent).toEqual([fallback]);
+});
+
+test('a source settlement listener can immediately send a prompt', async () => {
+  let onSettle: ((session: ControlledSession) => void) | undefined;
+  const { manager, done, id, proc } = await handoffSetup(undefined, {
+    publish: s => { published.push(s); onSettle?.(s); },
+  });
+  const accepted = vi.fn();
+  onSettle = s => {
+    if (s.id !== id || s.handoffPending) return;
+    onSettle = undefined;
+    accepted(manager.send(id, 'after settlement'));
+  };
+  manager.handoff(id, 'codex');
+  proc.emit(result);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(accepted).toHaveBeenCalledExactlyOnceWith(null);
+  expect(proc.sent.at(-1)).toBe('after settlement');
+});
+
+test.each(['startup replay', 'target publish', 'source settled publish'])(
+  'ending the source in %s reports the committed target', async phase => {
+    let onPublish: ((session: ControlledSession) => void) | undefined;
+    let targetPublications = 0;
+    const { manager, target, done, id, proc } = await handoffSetup(undefined, {
+      publish: s => { published.push(s); onPublish?.(s); },
+    });
+    onPublish = s => {
+      if (s.id !== id) targetPublications++;
+      if (!(phase === 'source settled publish' ? s.id === id && !s.handoffPending
+        : s.id !== id && targetPublications === (phase === 'startup replay' ? 1 : 3))) return;
+      onPublish = undefined;
+      expect(manager.end(id)).toBeNull();
+    };
+    const start = target.adapter.start;
+    vi.spyOn(target.adapter, 'start').mockImplementationOnce((opts, emit) => {
+      const session = start(opts, emit) as FakeSession;
+      session.emit({ ...result, costUsd: 1 });
+      return session;
+    });
+    manager.handoff(id, 'codex');
+    proc.emit(result);
+    await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      error: null, targetSessionId: expect.any(String),
+    })));
+    expect(repo.open().map(r => r.id)).toEqual([done.mock.calls[0][0].targetSessionId]);
+    expect(target.last().closed).toBe(0);
+  },
+);
+
+test('an approval during the timeout interrupt is refused before the summary falls back', async () => {
+  vi.useFakeTimers();
+  const { manager, done, id, proc } = await handoffSetup();
+  let acknowledge!: () => void;
+  vi.spyOn(proc, 'interrupt').mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }));
+  manager.handoff(id, 'codex');
+  await vi.advanceTimersByTimeAsync(HANDOFF_CAPTURE_MS);
+  expect(done).not.toHaveBeenCalled();
+  proc.ask('late-capture-tool', 'Write', { file_path: 'a.ts' });
+  expect(proc.interrupt).toHaveBeenCalledTimes(1);
+  expect(proc.responses).toEqual([{ id: 'late-capture-tool', answer: { decision: 'deny' } }]);
+  expect(lastState(id).pending).toEqual([]);
+  expect(manager.approve(id, 'late-capture-tool', { decision: 'allow' })).toBe('invalid-input');
+  proc.emit({ ...result, ok: false, interrupted: true });
+  acknowledge();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(done).toHaveBeenCalledTimes(1);
+});
+
+test('capture ignores assistant text before its own start', async () => {
+  const { manager, target, done, id, proc } = await handoffSetup();
+  vi.spyOn(proc, 'send').mockReturnValueOnce(true);
+  manager.handoff(id, 'codex');
+  proc.emit({ type: 'assistant', text: 'old text' });
+  await Promise.resolve();
+  expect(lastState(id)).toMatchObject({ status: 'running', handoffPending: true });
+  expect(target.starts).toHaveLength(0);
+  proc.emit({ type: 'turn.start' });
+  proc.emit({ type: 'assistant', text: 'fresh summary' });
+  proc.emit(result);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(target.last().sent).toEqual(['fresh summary']);
+});
+
+test('uses transcript fallback when a bypass source lacks an ask-safe capture turn', async () => {
+  const { manager, target, done, id, proc, fallback } = await handoffSetup(undefined, { permissionMode: 'bypass' });
+  manager.handoff(id, 'codex');
+  expect(proc.sent).toEqual(['original request']);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(target.last().sent).toEqual([fallback]);
+});
+
+test('subsequent transcript fallback excludes capture prompts and replies', async () => {
+  const { manager, target, done, id, proc, fallback } = await handoffSetup();
+  manager.handoff(id, 'codex');
+  proc.emit({ type: 'assistant', text: 'generated summary' });
+  proc.emit(result);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  const close = vi.spyOn(proc, 'send').mockReturnValueOnce(false);
+  manager.handoff(id, 'codex');
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(2));
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(target.last().sent).toEqual([fallback]);
+});
+
+test('a stuck diff read times out and is aborted without blocking completion', async () => {
+  vi.useFakeTimers();
+  let signal: AbortSignal | undefined;
+  const { manager, target, done, id, proc, fallback } = await handoffSetup((_cwd, readSignal) => {
+    signal = readSignal;
+    return new Promise(() => {});
+  });
+  manager.handoff(id, 'codex');
+  proc.emit(result);
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(signal?.aborted).toBe(true);
+  expect(target.last().sent).toEqual([fallback]);
+  expect(done).toHaveBeenCalledTimes(1);
+});
+
+test.each(['workspace callback', 'target publish', 'source settled publish'])('reentrant shutdown in %s closes the target and reports its commit outcome', async phase => {
+  let active = false;
+  let closing: Promise<void> | undefined;
+  const { manager, target, done, id, proc } = await handoffSetup(undefined, {
+    workspaceChanged: () => {
+      if (active && phase === 'workspace callback') closing ??= manager.closeAll();
+    },
+    publish: s => {
+      published.push(s);
+      if (active && (phase === 'target publish' && s.id !== id ||
+          phase === 'source settled publish' && s.id === id && !s.handoffPending)) {
+        active = false;
+        closing ??= manager.closeAll();
+      }
+    },
+  });
+  active = true;
+  manager.handoff(id, 'codex');
+  proc.emit(result);
+  await vi.waitFor(() => expect(closing).toBeDefined());
+  await closing;
+  expect(target.last().closed).toBe(1);
+  if (phase === 'workspace callback') {
+    expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: 'ended', targetSessionId: null }));
+    expect(repo.open().map(r => r.id)).toEqual([id]);
+  } else {
+    expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: null, targetSessionId: expect.any(String) }));
+    expect(repo.open().map(r => r.id)).toEqual(expect.arrayContaining([id, done.mock.calls[0][0].targetSessionId]));
+  }
+});
+
+test('live hand-off captures exactly one turn and rejects concurrent source sends', async () => {
+  const { manager, target, done, id, proc } = await handoffSetup();
+  expect(manager.handoff(id, 'codex')).toBeNull();
+  expect(lastState(id).handoffPending).toBe(true);
+  expect(proc.sent).toEqual(['original request', summaryPrompt]);
+  expect(manager.send(id, 'racing')).toBe('busy');
+  expect(manager.set(id, { model: 'racing' })).toBe('busy');
+  await expect(manager.setConfirmed(id, { model: 'racing' })).resolves.toEqual({ error: 'busy' });
+  expect(manager.restart(id)).toBe('busy');
+  expect(manager.handoff(id, 'codex')).toBe('busy');
+  expect(target.starts).toEqual([]);
+  proc.emit({ type: 'delta', text: 'ignored partial' });
+  proc.emit({ type: 'assistant', text: 'Goal: ...' });
+  proc.emit(result);
+  proc.emit({ type: 'assistant', text: 'after the result' });
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(target.last().sent).toEqual(['Goal: ...']);
+  expect(proc.closed).toBe(0);
+  const targetId = done.mock.calls[0][0].targetSessionId!;
+  expect(lastState(id).handoffPending).toBe(false);
+  expect(lastState(targetId)).toMatchObject({ status: 'running', handoffSourceSessionId: id });
+  expect(strip(items(targetId))).toEqual([{ kind: 'user', text: 'Goal: ...' }]);
+  expect(repo.get(targetId)).toMatchObject({ workspaceId: repo.get(id)!.workspaceId, handoffSourceSessionId: id });
+  target.last().init('target-thread');
+  await manager.closeAll();
+  const restored = makeManager(null);
+  restored.load();
+  expect(restored.list()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id, live: false, handoffPending: false, endedAt: null }),
+    expect.objectContaining({ id: targetId, live: false, handoffPending: false, handoffSourceSessionId: id }),
+  ]));
+});
+
+test('a completion emitted inside send is counted and fixes the summary at the first result', async () => {
+  const { manager, target, done, id, proc } = await handoffSetup();
+  vi.spyOn(proc, 'send').mockImplementationOnce(() => {
+    proc.emit({ type: 'turn.start' });
+    proc.emit({ type: 'assistant', text: 'Goal: change' });
+    proc.emit({ type: 'assistant', text: 'Files: a.ts' });
+    proc.emit(result);
+    proc.emit(result);
+    return true;
+  });
+  expect(manager.handoff(id, 'codex')).toBeNull();
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(target.last().sent).toEqual(['Goal: change\n\nFiles: a.ts']);
+  expect(strip(items(id).slice(-5)).map(item => item.kind)).toEqual(['user', 'assistant', 'assistant', 'turn', 'turn']);
+  expect(lastState(id)).toMatchObject({ status: 'idle', handoffPending: false });
+});
+
+test('time-out uses stored chat once despite a late successful source reply', async () => {
+  vi.useFakeTimers();
+  const { manager, target, done, id, proc, fallback } = await handoffSetup();
+  let acknowledge!: () => void;
+  vi.spyOn(proc, 'interrupt').mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }));
+  expect(manager.handoff(id, 'codex')).toBeNull();
+  await vi.advanceTimersByTimeAsync(HANDOFF_CAPTURE_MS);
+  expect(target.starts).toHaveLength(0);
+  proc.emit({ type: 'assistant', text: 'late summary' });
+  proc.emit(result);
+  acknowledge();
+  await vi.advanceTimersByTimeAsync(HANDOFF_CAPTURE_MS);
+  expect(done).toHaveBeenCalledTimes(1);
+  expect(target.starts).toHaveLength(1);
+  expect(target.last().sent).toEqual([fallback]);
+  expect(strip(items(id))).toContainEqual({ kind: 'assistant', text: 'late summary', handoffCapture: true });
+  expect(manager.send(id, 'next prompt')).toBeNull();
+});
+
+test('preaccepted controls drain while a hand-off from a busy source waits for its diff', async () => {
+  let finishDiff!: (text: string | null) => void;
+  const { manager, target, done, id, proc, fallback } = await handoffSetup(() => new Promise(resolve => { finishDiff = resolve; }));
+  Object.defineProperty(proc, 'synchronousRestartCheck', { value: false });
+  let finishSet!: () => void;
+  vi.spyOn(proc, 'setModel').mockReturnValueOnce(new Promise(resolve => { finishSet = resolve; }));
+  const model = manager.setConfirmed(id, { model: 'updated-model' });
+  const mode = manager.setConfirmed(id, { permissionMode: 'ask' });
+  expect(manager.send(id, 'already queued')).toBeNull();
+  expect(manager.handoff(id, 'codex')).toBeNull();
+  finishSet();
+  await expect(model).resolves.toBeNull();
+  await expect(mode).resolves.toBeNull();
+  expect(proc.sent).toEqual(['original request', 'already queued']);
+  expect(lastState(id)).toMatchObject({ handoffPending: true, permissionMode: 'ask' });
+  finishDiff(null);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(target.last().sent).toEqual([fallback]);
+});
+
+test.each(['non-live', 'busy', 'failed', 'empty', 'exited', 'refused', 'threw', 'stopped'] as const)(
+  '%s source uses the pre-prompt fallback without starting a new source process', async kind => {
+    const setup = await handoffSetup();
+    const { source, target, done, id, proc } = setup;
+    let { manager, fallback } = setup;
+    if (kind === 'non-live') {
+      await manager.closeAll();
+      manager = makeManagerWith({ claude: source.adapter, codex: target.adapter }, undefined, undefined, { readDiff: async () => null, handoffDone: done });
+      manager.load();
+    }
+    if (kind === 'busy') {
+      expect(manager.send(id, 'outstanding request')).toBeNull();
+      proc.ask('approval', 'Write', { file_path: 'a.ts' });
+      fallback = buildHandoffFallback(repo.handoffItems(id));
+    }
+    const prompts = [...proc.sent];
+    if (kind === 'refused') vi.spyOn(proc, 'send').mockReturnValueOnce(false);
+    if (kind === 'threw') vi.spyOn(proc, 'send').mockImplementationOnce(() => { throw new Error('write failed'); });
+    expect(manager.handoff(id, 'codex')).toBeNull();
+    if (kind === 'busy') {
+      expect(manager.approve(id, 'approval', { decision: 'allow' })).toBeNull();
+      expect(proc.responses).toHaveLength(1);
+    }
+    if (kind === 'failed' || kind === 'empty') {
+      proc.emit({ type: 'assistant', text: kind === 'failed' ? 'failed summary' : ' \n ' });
+      proc.emit({ ...result, ok: kind === 'empty' });
+    }
+    if (kind === 'exited') proc.emit({ type: 'exit', code: 1, stderrTail: '' });
+    if (kind === 'stopped') {
+      expect(manager.interrupt(id)).toBeNull();
+      expect(proc.interrupts).toBe(1);
+      proc.emit({ type: 'assistant', text: 'raced with stop' });
+      proc.emit(result);
+    }
+    await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+    expect(source.starts).toHaveLength(1);
+    expect(target.starts[0].opts).toMatchObject({ cwd, model: null, effort: null, permissionMode: 'ask' });
+    expect(target.last().sent).toEqual([fallback]);
+    if (kind === 'non-live' || kind === 'busy') expect(proc.sent).toEqual(prompts);
+  },
+);
+
+test.each([false, true])('hand-off starts reading the diff before capture settles (rejects %s)', async rejects => {
+  const diff = 'a.ts | 2 ++';
+  const readDiff = vi.fn(async () => {
+    if (rejects) throw new Error('git failed');
+    return diff;
+  });
+  const { manager, target, done, id, proc } = await handoffSetup(readDiff);
+  expect(manager.handoff(id, 'codex')).toBeNull();
+  await vi.waitFor(() => expect(readDiff).toHaveBeenCalledExactlyOnceWith(cwd, expect.any(AbortSignal)));
+  expect(target.starts).toHaveLength(0);
+  const longSummary = '🌱'.repeat(HANDOFF_TEXT_CAP);
+  proc.emit({ type: 'assistant', text: longSummary });
+  proc.emit(result);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  const [text] = target.last().sent;
+  expect(text).toBe(appendHandoffDiff(longSummary.slice(0, HANDOFF_TEXT_CAP), rejects ? null : diff));
+  expect(text.includes('Workspace diff:')).toBe(!rejects);
+  expect(text.length).toBeLessThanOrEqual(HANDOFF_TEXT_CAP);
+});
+
+test.each(['end during capture', 'end during diff', 'shutdown during capture', 'shutdown during diff'])(
+  '%s cancels hand-off even after reopening or loading the source', async phase => {
+    let finishDiff!: (text: string | null) => void;
+    const readDiff = vi.fn((_cwd: string, _signal: AbortSignal) => new Promise<string | null>(resolve => { finishDiff = resolve; }));
+    const { manager, source, target, done, id, proc } = await handoffSetup(readDiff);
+    expect(manager.handoff(id, 'codex')).toBeNull();
+    await vi.waitFor(() => expect(readDiff).toHaveBeenCalledTimes(1));
+    if (phase.endsWith('diff')) {
+      proc.emit({ type: 'assistant', text: 'captured' });
+      proc.emit(result);
+      await Promise.resolve();
+    }
+    if (phase.startsWith('end')) {
+      expect(manager.end(id)).toBeNull();
+      expect(manager.reopen(repo.get(id)!.workspaceId!, id)).toEqual({ ok: true, sessionId: id });
+    } else {
+      await manager.closeAll();
+      const restored = makeManager(source.adapter);
+      restored.load();
+      expect(restored.list()).toEqual([expect.objectContaining({ id, live: false, handoffPending: false })]);
+    }
+    expect(readDiff.mock.calls[0][1]?.aborted).toBe(true);
+    expect(manager.list()).toEqual([expect.objectContaining({ id, handoffPending: false })]);
+    proc.emit({ type: 'assistant', text: 'late result' });
+    proc.emit(result);
+    await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sourceSessionId: id, targetSessionId: null, error: 'ended' })));
+    finishDiff('late diff');
+    await Promise.resolve();
+    expect(target.starts).toHaveLength(0);
+    expect(repo.open().map(r => r.id)).toEqual([id]);
+  },
+);
+
+test.each(['throw', 'early exit', 'refused', 'write throws', 'prompt persistence fails', 'exit in write', 'resume failure in write'])(
+  'target %s before accepting the summary leaves no target row or publication', async failure => {
+    const { manager, target, done, id, proc } = await handoffSetup();
+    const start = target.adapter.start;
+    vi.spyOn(target.adapter, 'start').mockImplementationOnce((opts, emit) => {
+      if (failure === 'throw') throw new Error('start failed');
+      const session = start(opts, emit) as FakeSession;
+      session.init('early-target-thread');
+      if (failure === 'early exit') session.emit({ type: 'exit', code: 1, stderrTail: '' });
+      else if (failure === 'prompt persistence fails') {
+        vi.spyOn(repo, 'appendItem').mockImplementationOnce(() => { throw new Error('disk I/O failed'); });
+      }
+      else vi.spyOn(session, 'send').mockImplementationOnce(() => {
+        if (failure === 'write throws') throw new Error('write failed');
+        if (failure === 'exit in write') {
+          session.emit({ type: 'exit', code: 1, stderrTail: '' });
+          return true;
+        }
+        if (failure === 'resume failure in write') {
+          session.emit({ type: 'notice', code: 'resumeFailed', detail: 'thread unavailable' });
+          return true;
+        }
+        return false;
+      });
+      return session;
+    });
+    expect(manager.handoff(id, 'codex')).toBeNull();
+    proc.emit({ type: 'assistant', text: 'summary' });
+    proc.emit(result);
+    await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sourceSessionId: id, targetSessionId: null, error: 'spawn-failed' })));
+    expect(lastState(id).handoffPending).toBe(false);
+    expect(published.every(s => s.id === id)).toBe(true);
+    expect(repo.open().map(r => r.id)).toEqual([id]);
+    if (failure !== 'throw') expect(target.last().closed).toBe(1);
+    expect(manager.send(id, 'still usable')).toBeNull();
+    expect(proc.sent.at(-1)).toBe('still usable');
+  },
+);
+
+test('a synchronous target reply is recorded after the accepted first prompt', async () => {
+  const { manager, target, done, id, proc } = await handoffSetup();
+  const start = target.adapter.start;
+  vi.spyOn(target.adapter, 'start').mockImplementationOnce((opts, emit) => {
+    const session = start(opts, emit) as FakeSession;
+    session.init('target-thread');
+    const send = session.send.bind(session);
+    vi.spyOn(session, 'send').mockImplementationOnce(text => {
+      const accepted = send(text);
+      session.emit({ type: 'assistant', text: 'continuing' });
+      session.emit(result);
+      return accepted;
+    });
+    return session;
+  });
+  expect(manager.handoff(id, 'codex')).toBeNull();
+  proc.emit({ type: 'assistant', text: 'summary' });
+  proc.emit(result);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  const targetId = done.mock.calls[0][0].targetSessionId!;
+  expect(target.last().sent).toEqual(['summary']);
+  expect(items(targetId).map(item => item.kind)).toEqual(['user', 'assistant', 'turn']);
+  expect(lastState(targetId)).toMatchObject({ status: 'idle', live: true, handoffSourceSessionId: id });
+});
+
+test('loading after an interrupted target commit discards its unattached row and preserves the source', async () => {
+  const { manager, id } = await handoffSetup();
+  await manager.closeAll();
+  const source = repo.get(id)!;
+  const targetId = 'uncommitted-target';
+  repo.insert({ ...source, id: targetId, nativeId: targetId, handoffSourceSessionId: id, workspaceId: null });
+  repo.appendItem(targetId, { seq: 0, ts: clock, kind: 'user', text: 'partially committed hand-off' });
+  const restored = makeManager(null);
+  restored.load();
+  expect(restored.list()).toEqual([expect.objectContaining({ id, handoffPending: false, endedAt: null })]);
+  expect(repo.get(targetId)).toBeNull();
+  expect(items(targetId)).toEqual([]);
 });
 
 test('reopen during close waits and keeps one native id and chat sequence', async () => {

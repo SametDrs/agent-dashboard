@@ -626,8 +626,9 @@ function startSession(
 
   return {
     synchronousRestartCheck: true,
-    send(text) {
-      if (exited) return false
+    send(text, options) {
+      // Results and approvals carry no prompt identifier in stream-json.
+      if (exited || options?.handoff) return false
       return write(encodeUserMessage(text))
     },
     respond(approvalId, answer) {

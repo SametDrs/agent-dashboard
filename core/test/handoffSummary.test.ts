@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { ChildProcess, execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -207,6 +207,45 @@ test('git diff preserves either half when the other command fails', async () => 
       throw Object.assign(new Error('stat failed'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
     },
   })).toBe('Untracked files:\nnew.txt');
+});
+
+test('caller cancellation forwards the abort to git and prevents later commands', async () => {
+  const controller = new AbortController();
+  let finish!: (output: string) => void;
+  const run = vi.fn((_args: string[], _cwd: string, _timeout: number, _signal: AbortSignal) =>
+    new Promise<string>(resolve => { finish = resolve; }));
+  const pending = readWorkspaceDiffSummary('workspace', { run, signal: controller.signal });
+  expect(run).toHaveBeenCalledTimes(1);
+  controller.abort();
+  expect(run.mock.calls[0][3].aborted).toBe(true);
+  expect(await pending).toBeNull();
+  finish('ignored late stat');
+  await Promise.resolve();
+  expect(run).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  { pid: undefined, settleOnAbort: true },
+  { pid: 123, settleOnAbort: true },
+  { pid: 123, settleOnAbort: false },
+])('git cancellation is bounded without close (pid $pid, rejects on abort $settleOnAbort)', async ({ pid, settleOnAbort }) => {
+  vi.useFakeTimers();
+  const git = vi.mocked(promisify(execFile));
+  const child = Object.assign(new ChildProcess(), { pid });
+  git.mockImplementationOnce((_file, _args, options) => Object.assign(new Promise<never>((_resolve, reject) => {
+    if (settleOnAbort) {
+      options?.signal?.addEventListener('abort', () => reject(new Error('git aborted')), { once: true });
+    }
+  }), { child }) as ReturnType<typeof git>);
+  try {
+    const result = vi.fn();
+    void readWorkspaceDiffSummary('workspace', { timeoutMs: 50 }).then(result);
+    await vi.advanceTimersByTimeAsync(pid === undefined ? 50 : 500);
+    expect(result).toHaveBeenCalledExactlyOnceWith(null);
+    expect(child.listenerCount('close')).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 function initGit(cwd: string) {

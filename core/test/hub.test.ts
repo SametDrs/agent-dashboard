@@ -11,12 +11,14 @@ import { CoreHub } from '../src/hub';
 import { paths } from '../src/paths';
 import * as binaries from '../src/providers/resolveBinary';
 import { resolveAgyBinary } from '../src/providers/resolveBinary';
+import * as handoffSummary from '../src/sessions/handoffSummary';
 import { SessionManager } from '../src/sessions/manager';
 import { createSessionRepo } from '../src/sessions/repo';
 import { JsonlTail } from '../src/util/jsonlTail';
 import { DatabaseSync } from '../src/util/sqlite';
 import { localDay } from '../src/watcher';
 import { existingWorkspacePath } from '../src/workspaces/path';
+import * as workspaceRepos from '../src/workspaces/repo';
 import { createWorkspaceRepo } from '../src/workspaces/repo';
 import { aiStep, buildAgyDb, errStep, genRow, userStep, type FixtureStep } from './helpers/agyFixture';
 import { memoryClient } from './helpers/memoryClient';
@@ -529,6 +531,116 @@ async function createSession(client: Conn, requestId = 1) {
   expect(reply).toMatchObject({ requestId, ok: true });
   return reply.sessionId!;
 }
+
+test('ctlHandoff replies before completion and broadcasts the published target using Claude transcript fallback', async () => {
+  let finishDiff!: (text: string | null) => void;
+  vi.spyOn(handoffSummary, 'readWorkspaceDiffSummary').mockReturnValue(new Promise(resolve => { finishDiff = resolve; }));
+  const helper = join(__dirname, 'helpers', 'fakeJsonRpc.mjs');
+  const codexFixture = join(__dirname, 'fixtures', 'codex-app-server', 'new-thread.ndjson');
+  hub = new CoreHub({ home, dataDir, claudeCommand: [process.execPath, fakeClaude, '--fixture', fixture('new-session.ndjson')],
+    codexCommand: [process.execPath, helper, '--fixture', codexFixture] });
+  await hub.start();
+  const client = await connect();
+  await client.next('snapshot');
+  const id = await createSession(client);
+  const source = await waitCtl(client, s => s.id === id && s.status === 'idle');
+  client.push({ type: 'ctlHandoff', sessionId: id, provider: 'invalid', requestId: 2 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: false, error: 'invalid-input' });
+  client.send({ type: 'ctlHandoff', sessionId: id, provider: 'codex', requestId: 3 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 3, ok: true });
+  expect(await waitCtl(client, s => s.id === id && s.handoffPending)).toBeDefined();
+  expect(client.inbox.some(msg => msg.type === 'handoffDone')).toBe(false);
+  client.send({ type: 'ctlHandoff', sessionId: id, provider: 'codex', requestId: 4 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 4, ok: false, error: 'busy' });
+  const other = await connect();
+  expect((await other.next('snapshot')).controlled).toEqual([expect.objectContaining({ id, handoffPending: true })]);
+  finishDiff(null);
+  const done = await client.next('handoffDone', 5000);
+  expect(done).toMatchObject({ requestId: 3, sourceSessionId: id, targetSessionId: expect.any(String), error: null });
+  await vi.waitFor(() => expect(other.inbox).toContainEqual(done));
+  const targetPublished = other.inbox.findIndex(msg => msg.type === 'ctl' && msg.session.id === done.targetSessionId);
+  expect(targetPublished).toBeGreaterThanOrEqual(0);
+  expect(targetPublished).toBeLessThan(other.inbox.findIndex(msg => msg.type === 'handoffDone'));
+  expect(await waitCtl(other, s => s.id === done.targetSessionId)).toMatchObject({ workspaceId: source.workspaceId, handoffSourceSessionId: id });
+  expect(await waitCtl(other, s => s.id === id && !s.handoffPending)).toMatchObject({ endedAt: null, live: true });
+  const manager = (hub as unknown as { manager: SessionManager }).manager;
+  expect(manager.page(id, null).items).toEqual([]);
+  expect(manager.page(done.targetSessionId!, null).items[0]).toMatchObject({
+    kind: 'user', text: 'No recent conversation was recorded.',
+  });
+});
+
+test('ctlHandoff acknowledges acceptance before reentrant cancellation can report completion', async () => {
+  vi.spyOn(binaries, 'resolveCodexBinary').mockReturnValue(process.execPath);
+  await startClaudeHub('new-session.ndjson');
+  const client = await connect();
+  const id = await createSession(client);
+  const send = client.client.send;
+  vi.spyOn(client.client, 'send').mockImplementation(message => {
+    send(message);
+    if (message.type === 'ctl' && message.session.id === id && message.session.handoffPending) {
+      client.send({ type: 'ctlEnd', sessionId: id });
+    }
+  });
+  client.send({ type: 'ctlHandoff', sessionId: id, provider: 'codex', requestId: 17 });
+  await vi.waitFor(() => expect(client.inbox.some(message => message.type === 'ctlReply' && message.requestId === 17)).toBe(true));
+  const replies = client.inbox.filter(message => message.type === 'ctlReply' || message.type === 'handoffDone');
+  expect(replies).toEqual([
+    { type: 'ctlReply', requestId: 17, ok: true, sessionId: id },
+    { type: 'handoffDone', requestId: 17, sourceSessionId: id, targetSessionId: null, error: 'ended' },
+  ]);
+});
+
+test('a failure in an accepted hand-off listener cannot turn acceptance into a refusal', async () => {
+  hub = new CoreHub({ home, dataDir, claudeCommand: [process.execPath, fakeClaude, '--fixture', fixture('new-session.ndjson')],
+    codexCommand: [process.execPath, join(__dirname, 'helpers', 'fakeJsonRpc.mjs'), '--fixture',
+      join(__dirname, 'fixtures', 'codex-app-server', 'new-thread.ndjson')] });
+  await hub.start();
+  const client = await connect();
+  const id = await createSession(client);
+  const manager = (hub as unknown as { manager: SessionManager }).manager;
+  const options = (manager as unknown as { opts: { publish: (session: ControlledSession) => void } }).opts;
+  const publish = options.publish;
+  vi.spyOn(options, 'publish').mockImplementation(session => {
+    if (session.id === id && session.handoffPending) throw new Error('publish listener failed');
+    publish(session);
+  });
+  const warn = console.warn;
+  vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+    if (String(args[0]).startsWith('[sessions] publish listener threw:')) throw new Error('logging listener failed');
+    warn(...args);
+  });
+  client.send({ type: 'ctlHandoff', sessionId: id, provider: 'codex', requestId: 18 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 18, ok: true, sessionId: id });
+  const done = await client.next('handoffDone', 5000);
+  expect(done).toMatchObject({ requestId: 18, sourceSessionId: id });
+});
+
+test('stop closes a manager constructed by an overlapping start', async () => {
+  hub = new CoreHub({ home, dataDir });
+  const load = vi.spyOn(SessionManager.prototype, 'load');
+  const close = vi.spyOn(SessionManager.prototype, 'closeAll');
+  let stop: Promise<void> | undefined;
+  const create = workspaceRepos.createWorkspaceRepo;
+  vi.spyOn(workspaceRepos, 'createWorkspaceRepo').mockImplementationOnce(db => {
+    stop = hub!.stop();
+    return create(db);
+  });
+  const start = hub.start();
+  await expect(start).rejects.toThrow();
+  await expect(stop).resolves.toBeUndefined();
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+test('a hand-off whose target CLI cannot be found names the target provider', async () => {
+  vi.spyOn(binaries, 'resolveCodexBinary').mockReturnValue(null);
+  await startClaudeHub('new-session.ndjson');
+  const client = await connect();
+  const id = await createSession(client);
+  client.send({ type: 'ctlHandoff', sessionId: id, provider: 'codex', requestId: 2 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: false, error: 'cli-not-found', detail: 'codex' });
+});
 
 test('workspace commands validate and broadcast', async () => {
   await startClaudeHub('approval-allow.ndjson');

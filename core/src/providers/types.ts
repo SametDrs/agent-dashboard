@@ -69,7 +69,9 @@ export type AdapterEvent =
   | { type: 'usage'; totalTokens: number | null; contextWindow: number | null }
   /** `resumeFailed` closes the process. `warning` reports a logged provider error. */
   | { type: 'notice'; code: 'versionMismatch' | 'resumeFailed' | 'warning'; detail: string }
-  | { type: 'turn.end'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null }
+  /** Start boundary for a live hand-off prompt, emitted after any trailing output from the previous turn. */
+  | { type: 'turn.start' }
+  | { type: 'turn.end'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null; handoff?: true }
   /**
    * The permission mode the CLI reports, in wire order: every mode it reports on its own (an `allowSession`
    * answer whose suggestion is `setMode`, or leaving plan mode after an approved ExitPlanMode) and the mode a
@@ -102,11 +104,13 @@ export class NeedsRestartError extends Error {
 export interface ProviderSession {
   /** True when a live setter's restart decision is always known synchronously, before it returns a promise. */
   readonly synchronousRestartCheck?: boolean
+  /** The adapter can attribute capture events to their prompt and interrupt it through its terminal event. */
+  readonly handoffCapture?: 'ask' | 'any'
   /**
    * Sends a user message. false = not written: the process exited (its `exit` event may still be pending,
    * e.g. while a grandchild holds the pipes) or stdin is closed.
    */
-  send(text: string): boolean
+  send(text: string, options?: { handoff?: true }): boolean
   /** false = unknown id, already answered, invalid answer, or the process is gone. Writes at most one response per id. */
   respond(approvalId: string, answer: ApprovalAnswer): boolean
   interrupt(): Promise<void>

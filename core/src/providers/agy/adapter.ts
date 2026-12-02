@@ -764,7 +764,8 @@ function startSession(
     toolDiffPaths.clear()
     const startedAt = Date.now()
     const req: PromptRequest = { sessionId, prompt: [{ type: 'text', text }] }
-    peer.request('session/prompt', req, { timeoutMs: 0 }).then(
+    const result = peer.request('session/prompt', req, { timeoutMs: 0 })
+    result.then(
       (rawResult) => {
         if (exitEmitted) return
         flushAssistant()
@@ -967,8 +968,9 @@ function startSession(
   }
 
   return {
-    send(text) {
-      if (processExited || exitEmitted || closing !== null || startupFailed) return false
+    send(text, options) {
+      // ACP session/update chunks carry no prompt identifier.
+      if (processExited || exitEmitted || closing !== null || startupFailed || options?.handoff) return false
       promptQueue.push(text)
       if (ready && !promptInFlight) startNextPrompt()
       return true

@@ -174,6 +174,16 @@ const newSessionOut = (sessionId = SID) => ({
   },
 })
 
+it('declines live capture when trailing ACP chunks have no prompt id', { timeout: T }, async () => {
+  const r = run('new-session.ndjson', { model: 'gemini-3.8-flash-low' })
+  await r.next('init')
+  expect(r.session.send('handoff summary', { handoff: true })).toBe(false)
+  expect(r.session.send('Reply with the single word ok. Do not use any tools.')).toBe(true)
+  expect(await r.next('turn.end')).toMatchObject({ ok: true })
+  expect(r.events.some(e => e.type === 'turn.start')).toBe(false)
+  expect(r.report().stdin.filter(msg => msg.method === 'session/prompt')).toHaveLength(1)
+})
+
 it('caps assistant text across flushes and limits both individual and total tool output', { timeout: T }, async () => {
   const head = 'a'.repeat(1024 * 1024)
   const toolHead = 'b'.repeat(256 * 1024)

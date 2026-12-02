@@ -46,7 +46,7 @@ export function buildHandoffFallback(items: Iterable<ChatItem>): string {
     if (!item) continue;
     if (dialogue.length < DIALOGUE_LIMIT &&
       ((item.kind === 'user' && !item.undelivered) || (item.kind === 'assistant' && !item.notice)) &&
-      typeof item.text === 'string' && item.text.trim()) {
+      !item.handoffCapture && typeof item.text === 'string' && item.text.trim()) {
       dialogue.push({ label: item.kind === 'user' ? 'User: ' : 'Assistant: ', text: item.text });
     }
     if (paths.size === EDITED_FILE_LIMIT || (item.kind !== 'toolResult' && item.kind !== 'tool')) continue;
@@ -92,13 +92,42 @@ type RunGit = (args: string[], cwd: string, timeoutMs: number, signal: AbortSign
 const git = promisify(execFile);
 const GIT_OPTIONS = ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'color.ui=never'];
 const DIFF_STAT = ['diff', '--stat', '--no-color'];
+const GIT_CLOSE_GRACE_MS = 100;
 
 const runGit: RunGit = async (args, cwd, timeout, signal) => {
-  const { stdout } = await git('git', args, {
+  const command = git('git', args, {
     cwd, shell: false, windowsHide: true, timeout, maxBuffer: 256 * 1024, signal,
     env: { ...process.env, LC_ALL: 'C' },
   });
-  return stdout;
+  const { child } = command;
+  let onClose!: () => void;
+  const closed = child.pid === undefined ? null : new Promise<void>(resolve => {
+    onClose = resolve;
+    child.once('close', onClose);
+  });
+  let onAbort!: () => void;
+  const aborted = new Promise<null>(resolve => { onAbort = () => resolve(null); });
+  signal.addEventListener('abort', onAbort, { once: true });
+  if (signal.aborted) onAbort();
+  try {
+    const output = await Promise.race([command, aborted]);
+    return signal.aborted ? null : output?.stdout ?? null;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    if (closed) {
+      if (signal.aborted) {
+        const timer = setTimeout(() => {
+          // A descendant may keep the pipes open after git exits.
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          onClose();
+        }, GIT_CLOSE_GRACE_MS);
+        await closed;
+        clearTimeout(timer);
+      }
+      child.removeListener('close', onClose);
+    }
+  }
 };
 
 function gitErrorCode(error: unknown): unknown {
@@ -121,13 +150,16 @@ function untrackedSection(stdout: string, limit: number): string {
 
 export async function readWorkspaceDiffSummary(
   cwd: string,
-  { timeoutMs = GIT_DIFF_TIMEOUT_MS, cap = GIT_DIFF_CAP, run = runGit }: { timeoutMs?: number; cap?: number; run?: RunGit } = {},
+  { timeoutMs = GIT_DIFF_TIMEOUT_MS, cap = GIT_DIFF_CAP, run = runGit, signal: parentSignal }: {
+    timeoutMs?: number; cap?: number; run?: RunGit; signal?: AbortSignal;
+  } = {},
 ): Promise<string | null> {
   const limit = Math.min(GIT_DIFF_CAP, Math.floor(cap));
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || !(limit > 0)) return null;
 
   const controller = new AbortController();
-  const { signal } = controller;
+  const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal;
+  if (signal.aborted) return null;
   const deadline = performance.now() + timeoutMs;
   const runNext = async (args: string[]) => {
     const remaining = Math.ceil(deadline - performance.now());
@@ -173,19 +205,17 @@ export async function readWorkspaceDiffSummary(
     return [diff, untracked].filter(Boolean).join('\n\n') || null;
   }
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<null>(resolve => {
-    timer = setTimeout(() => {
-      resolve(null);
-      controller.abort();
-    }, timeoutMs);
-  });
+  let abort!: () => void;
+  const aborted = new Promise<null>(resolve => { abort = () => resolve(null); });
+  signal.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const collecting = collect().catch(() => null);
   try {
-    return await Promise.race([collect(), timedOut]);
-  } catch {
-    return null;
+    return await Promise.race([aborted, collecting]);
   } finally {
     clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+    if (signal.aborted && run === runGit) await collecting;
   }
 }
 

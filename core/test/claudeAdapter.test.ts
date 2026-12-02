@@ -198,6 +198,16 @@ describe('claude adapter: spawn', () => {
 })
 
 describe('claude adapter: stream', () => {
+  it('declines live capture because a result without message_start cannot be attributed', { timeout: T }, async () => {
+    const r = run('new-session.ndjson')
+    await r.next('init')
+    expect(r.session.send('handoff summary', { handoff: true })).toBe(false)
+    expect(r.session.send(userText('new-session.ndjson'))).toBe(true)
+    expect(await r.next('turn.end')).toMatchObject({ ok: true })
+    expect(r.events.some(e => e.type === 'turn.start')).toBe(false)
+    expect(r.report().stdin.filter(msg => msg.type === 'user')).toHaveLength(1)
+  })
+
   it('emits init, deltas, assistant, turn.end for new-session.ndjson', { timeout: T }, async () => {
     // --keep-session-id: the fixture's own session_id differs from SID (a deliberate fork signal)
     const r = run('new-session.ndjson', {}, ['--keep-session-id'])

@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 7: live hand-off and target session creation
+
+- Commit: see git log: feat(core): hand off controlled sessions between providers.
+- Writer: Codex Sol high (main checkout), 3 rounds. Reviewers: Neon high + Claude reviewer-critical, 2 rounds each plus a final fix check. Round 1: 9 + 5 findings (target committed before native id, capture approvals stalling hand-off, stale prior-turn events, uncorrelated `handoffDone`, dispose race, startup failure after write, reentrant closeAll, unbounded git diff, reply ordering, capture pollution of fallbacks, capture with tools allowed, `handoffDone` to every window); all fixed. Round 2: 8 + 3 new findings in the capture state machine and git close wait; fixed by simplifying: live capture only for Codex, Claude/agy use the fallback (decision logged in BACKLOG). Final check: all fixed, no high regressions, 1 low logged in BACKLOG.
+- Tests: vitest 927 passed, 4 skipped; `tsc -b` clean; `npm run e2e` 24 passed.
+
 ## 2026-12-03 — Phase 4 Task 5: workspace history UI
 
 - Commit: see git log: feat(ui): workspace history search and resume.

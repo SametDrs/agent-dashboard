@@ -66,8 +66,12 @@ export type ServerMsg =
   | { type: 'chat'; sessionId: string; items: ChatItem[]; reset: boolean; older: boolean; hasMore: boolean; requestId?: number }
   // Accumulated partial text of the current assistant message; '' clears it. Never persisted.
   | { type: 'chatDelta'; sessionId: string; text: string }
+  | HandoffDoneMsg
   | { type: 'ctlReply'; requestId: number; ok: boolean; sessionId?: string; error?: CtlError; detail?: string;
       workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[]; history?: WorkspaceHistoryEntry[] };
+export interface HandoffDoneMsg {
+  type: 'handoffDone'; requestId: number; sourceSessionId: string; targetSessionId: string | null; error: CtlError | null; detail?: string;
+}
 export type ClientMsg =
   | { type: 'subscribe'; targetId: string } | { type: 'unsubscribe'; targetId: string }
   | { type: 'older'; targetId: string; beforeSeq: number; requestId?: number }
@@ -80,6 +84,7 @@ export type ClientMsg =
   | { type: 'ctlHistoryResume'; requestId: number; workspaceId: string; sessionId: string }
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.
   | { type: 'ctlCreate'; requestId: number; provider: Provider; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
+  | { type: 'ctlHandoff'; requestId: number; sessionId: string; provider: Provider }
   | { type: 'ctlSend'; sessionId: string; text: string; requestId?: number }
   | { type: 'ctlApprove'; sessionId: string; approvalId: string; answer: ApprovalAnswer; requestId?: number }
   | { type: 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart'; sessionId: string; requestId?: number }
@@ -133,6 +138,8 @@ export interface WorkspaceHistoryEntry {
 export interface ControlledSession {
   id: string; provider: Provider; nativeId: string; cwd: string; title: string;
   workspaceId: string | null;
+  handoffSourceSessionId: string | null;
+  handoffPending: boolean;
   model: string | null;
   /** Model the CLI reported at init (display only); null until known or after a model change. */
   resolvedModel: string | null;
@@ -155,9 +162,9 @@ export const DEFAULT_SETTINGS: ServerSettings = {
 /** Persisted chat timeline entry of a controlled session. seq is assigned by the caller (previous max + 1). */
 export type ChatItem = { seq: number; ts: number } & (
   /** undelivered: the prompt never reached the CLI (dropped before its process started or after it died). */
-  | { kind: 'user'; text: string; truncated?: true; undelivered?: true }
+  | { kind: 'user'; text: string; truncated?: true; undelivered?: true; handoffCapture?: true }
   /** Legacy provider warnings are stored as assistant items with a warning marker. */
-  | { kind: 'assistant'; text: string; truncated?: true; notice?: 'warning' }
+  | { kind: 'assistant'; text: string; truncated?: true; notice?: 'warning'; handoffCapture?: true }
   | { kind: 'tool'; toolUseId: string; name: string; summary: string; editedFiles?: string[] }
   | { kind: 'toolResult'; toolUseId: string; ok: boolean; text: string; truncated?: true; editedFiles?: string[] }
   | { kind: 'approval'; approvalId: string; tool: string; summary: string; decision: 'allow' | 'allowSession' | 'deny' | 'answer' | 'cancelled' }

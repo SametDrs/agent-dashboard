@@ -63,6 +63,7 @@ type Stop = {
 }
 type Turn = {
   text: string
+  handoff?: true
   id?: string
   startSent?: true
   streamedText: AssistantOutputBudget
@@ -182,7 +183,7 @@ function startSession(
   let completing = false
   let awaitingCompletion: { turn: Turn; timer: NodeJS.Timeout } | undefined
   const endedTurnIds = new Set<string>()
-  const queue: string[] = []
+  const queue: Pick<Turn, 'text' | 'handoff'>[] = []
   const approvals = new Map<RequestId, PendingApproval>()
   const changes = new ToolOutputBuffer<FileUpdateChange[]>()
 
@@ -252,7 +253,8 @@ function startSession(
     queue.length = 0
     dropApprovals()
     changes.clear()
-    if (active) deliver({ type: 'turn.end', ok: false, interrupted, durationMs: null, costUsd: null })
+    if (active) deliver({ type: 'turn.end', ok: false, interrupted, durationMs: null, costUsd: null,
+      ...(active.handoff && { handoff: true }) })
     endQueuedTurns(queued)
   }
 
@@ -418,7 +420,9 @@ function startSession(
 
   async function startTurn(id: string, current: Turn): Promise<void> {
     current.startSent = true
-    const { approvalPolicy, sandboxPolicy } = policies[mode]
+    const { approvalPolicy, sandboxPolicy } = current.handoff
+      ? { approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false } } as const
+      : policies[mode]
     try {
       // App-server can spend longer than the ordinary RPC deadline starting the turn.
       const result = turnStartResult.parse(await peer.request('turn/start', {
@@ -441,15 +445,18 @@ function startSession(
   }
 
   function markTurnStarted(current: Turn, id: string): void {
-    current.id ??= id
+    if (current.id === undefined) {
+      current.id = id
+      if (current.handoff && turn === current) emit({ type: 'turn.start' })
+    }
     scheduleInterrupt(current)
   }
 
   function pump(): void {
     if (turn || awaitingCompletion || completing || !writable()) return
-    const text = queue.shift()
-    if (text === undefined) return
-    turn = { text, streamedText: new AssistantOutputBudget(), completedText: new AssistantOutputBudget() }
+    const prompt = queue.shift()
+    if (!prompt) return
+    turn = { ...prompt, streamedText: new AssistantOutputBudget(), completedText: new AssistantOutputBudget() }
     if (threadId) void startTurn(threadId, turn)
   }
 
@@ -460,9 +467,12 @@ function startSession(
     completing = true
     turn = undefined
     const stop = current.stop
+    const { handoff } = current
+    delete current.handoff
     const dropped = stop ? queue.splice(0, stop.queuedCount).length : 0
     clearTimeout(stop?.timer)
-    emit({ type: 'turn.end', ok: status === 'completed', interrupted: status === 'interrupted', durationMs, costUsd: null })
+    emit({ type: 'turn.end', ok: status === 'completed', interrupted: status === 'interrupted', durationMs, costUsd: null,
+      ...(handoff && { handoff: true }) })
     endQueuedTurns(dropped)
     completing = false
     stop?.resolve()
@@ -683,9 +693,10 @@ function startSession(
 
   return {
     synchronousRestartCheck: true,
-    send(text) {
+    handoffCapture: 'any',
+    send(text, options) {
       if (!writable()) return false
-      queue.push(text)
+      queue.push({ text, ...options })
       pump()
       return true
     },

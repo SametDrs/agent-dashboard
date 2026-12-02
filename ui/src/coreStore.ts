@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type {
   Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
-  Workspace,
+  HandoffDoneMsg, Workspace,
 } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
@@ -9,7 +9,7 @@ type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
 /** Timeline of one subscribed controlled session. */
 export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string }
 export type CtlReply = Extract<ServerMsg, { type: 'ctlReply' }>;
-type RequestType = 'ctlCreate' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
+type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
   | 'ctlWorkspaceList' | 'ctlWorkspaceRecent' | 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive'
   | 'ctlWorkspaceHistory' | 'ctlHistoryResume';
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -133,12 +133,18 @@ export function createCoreStore(transport: Transport) {
   const subscribers = new Set<() => void>();
   const events = new Set<(event: DashEvent, state: DashState) => void>();
   const terminals = new Set<(message: TerminalMessage) => void>();
+  const handoffs = new Set<(message: HandoffDoneMsg) => void>();
   // Outstanding `older` requests: requestId -> targetId. A reset for the target forgets them,
   // so a late `older` reply (which carries no reset generation) is dropped.
   const pendingOlder = new Map<number, string>();
   const pendingChatOlder = new Map<number, string>();
-  const pendingRequests = new Map<number, { resolve: (reply: CtlReply) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
-  let lastRequestId = 0;
+  const pendingRequests = new Map<number, {
+    resolve: (reply: CtlReply) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; handoffSource?: string;
+  }>();
+  const acceptedHandoffs = new Map<number, string>();
+  // Completion is broadcast across ports, so each store needs its own request ID range.
+  const [high, low] = crypto.getRandomValues(new Uint32Array(2));
+  let lastRequestId = (high & 0xffff) * 2 ** 32 + low;
   let state = initialDashState;
   let detach: (() => void) | undefined;
 
@@ -171,7 +177,14 @@ export function createCoreStore(transport: Transport) {
       if (!entry) return;
       pendingRequests.delete(message.requestId);
       clearTimeout(entry.timer);
+      if (message.ok && entry.handoffSource !== undefined) acceptedHandoffs.set(message.requestId, entry.handoffSource);
       entry.resolve(message);
+      return;
+    }
+    if (message.type === 'handoffDone') {
+      if (acceptedHandoffs.get(message.requestId) !== message.sourceSessionId) return;
+      acceptedHandoffs.delete(message.requestId);
+      handoffs.forEach(notify => notify(message));
       return;
     }
     if (message.type === 'chat') {
@@ -202,6 +215,7 @@ export function createCoreStore(transport: Transport) {
     forgetOlder();
     forgetChatOlder();
     failRequests('disconnected');
+    acceptedHandoffs.clear();
     if (connected) return; // Wait for the snapshot; it marks the state connected.
     if (state.connected) publish({ ...state, connected: false });
   }
@@ -254,7 +268,7 @@ export function createCoreStore(transport: Transport) {
           pendingRequests.delete(requestId);
           reject(new Error('timeout'));
         }, requestTimeoutMs);
-        pendingRequests.set(requestId, { resolve, reject, timer });
+        pendingRequests.set(requestId, { resolve, reject, timer, ...(message.type === 'ctlHandoff' && { handoffSource: message.sessionId }) });
         transport.send({ ...message, requestId } as ClientMsg);
       });
     },
@@ -265,6 +279,11 @@ export function createCoreStore(transport: Transport) {
     onTerminal(notify: (message: TerminalMessage) => void) {
       terminals.add(notify);
       return () => { terminals.delete(notify); };
+    },
+    /** Completions for hand-off requests accepted on this store's connection. */
+    onHandoffDone(notify: (message: HandoffDoneMsg) => void) {
+      handoffs.add(notify);
+      return () => { handoffs.delete(notify); };
     },
   };
 }
@@ -281,6 +300,7 @@ export const send = (message: ClientMsg) => appStore().send(message);
 export const request = (message: CtlRequest) => appStore().request(message);
 export const onEvent: CoreStore['onEvent'] = notify => appStore().onEvent(notify);
 export const onTerminal: CoreStore['onTerminal'] = notify => appStore().onTerminal(notify);
+export const onHandoffDone: CoreStore['onHandoffDone'] = notify => appStore().onHandoffDone(notify);
 
 export function useCore() {
   const core = appStore();
