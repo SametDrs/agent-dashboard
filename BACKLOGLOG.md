@@ -2,6 +2,31 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-02 — Phase 3 Tasks 5-7 (Codex adapter, agy adapter, control UI)
+
+- Built in parallel worktrees from `390128b` and merged into `v2` as `p3-t5`, `p3-t6` and `p3-t7`. The `core/src/hub.ts` `adapterFor` conflict was resolved by hand.
+- Task 5, Codex app-server adapter (`e3a23d5` + two fix commits):
+  - Writer: Codex Sol high.
+  - Round 1 review by Neon high (partial; it hit the print timeout).
+  - Round 2 review by reviewer-critical; Neon timed out again.
+  - Fixes in core: `jsonrpc.ts` `close()` returns a drain promise, and `NO_RPC_REPLY` was added.
+  - Fixes in the manager: shell/edit approval summaries; Codex answers are validated before the card is popped; the `warning` notice is shown as an assistant text item; the Codex mode is confirmed from the `setPermissionMode` promise.
+  - Fix in shared: `Question.secret?`.
+- Task 6, agy ACP adapter (`7ca05e6` + two fix commits):
+  - Writer: Neon high.
+  - Reviewer: Codex Sol high (ro), two rounds.
+  - Approval ids are `agy-<gen>-<seq>`. Startup fails on a `set_mode` error.
+  - A transport failure on stdout end, stdout error or stdin close closes the session.
+  - After Stop, only `stopReason: cancelled` or ACP error -32800 counts as interrupted.
+- Task 7, control UI (`7707000`):
+  - Writer: Neon high.
+  - Reviewer: the manager's checks only (UI-only diff, no review trigger).
+- Merged result: 714 tests passed, 4 skipped (51 files), run twice. `tsc --noEmit` and `npm run build` are clean.
+- Orchestration notes:
+  - Headless agy runs cannot run shell commands, because the `--settings` allow-list did not match. Tell agy not to run any, and the manager runs the tests.
+  - A `codex exec resume` session comes back read-only, so write fixes need a fresh `-s workspace-write` call.
+  - Neon high review runs time out at 9 minutes on adapter-sized diffs.
+
 ## 2026-12-02 — Phase 3 Task 4 review fixes
 
 - Commit: see git log: fix(core): phase 3 Task 4 review findings. Writers: coder-critical (Opus) for `jsonrpc.ts`; agy Hydrogen high, then Codex Sol high, for `resolveBinary.ts` and the test/fake items. The manager fixed the last med and low items after the second round. Reviewer: Neon high, two rounds.

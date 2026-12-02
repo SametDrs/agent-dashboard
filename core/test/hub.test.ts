@@ -10,6 +10,7 @@ import { openAppDb, type AppDb } from '../src/db';
 import { CoreHub } from '../src/hub';
 import { paths } from '../src/paths';
 import * as binaries from '../src/providers/resolveBinary';
+import { resolveAgyBinary } from '../src/providers/resolveBinary';
 import { SessionManager } from '../src/sessions/manager';
 import { createSessionRepo } from '../src/sessions/repo';
 import { JsonlTail } from '../src/util/jsonlTail';
@@ -738,7 +739,8 @@ test('snapshot lists providers with availability', async () => {
   const snap = await client.next('snapshot');
   expect(snap.providers.map(p => p.provider)).toEqual(['claude', 'codex', 'agy']);
   expect(snap.providers[0]).toEqual(claudeInfo);
-  expect(snap.providers.slice(1).map(p => p.available)).toEqual([false, false]);
+  expect(snap.providers[1].available).toBe(false);
+  expect(snap.providers[2].available).toBe(resolveAgyBinary('', process.env) !== null);
   for (const p of snap.providers) expect(p.capabilities.chooseSessionId).toBe(p.provider === 'claude');
   expect(snap.providers.find(p => p.provider === 'agy')!.capabilities.allowSession).toBe(false);
 });
@@ -752,14 +754,23 @@ test('providers re-sent after settings change', async () => {
   const settings = await client.next('settings');
   expect(settings.settings).toMatchObject({ claudePath: missing, codexPath: join(home, 'codex.exe'), agyPath: '' });
   const providers = await client.next('providers');
-  expect(providers.providers.map(p => [p.provider, p.available])).toEqual([['claude', false], ['codex', false], ['agy', false]]);
+  expect(providers.providers.map(p => [p.provider, p.available])).toEqual([
+    ['claude', false], ['codex', false], ['agy', resolveAgyBinary('', process.env) !== null],
+  ]);
+  const missingAgy = process.platform === 'win32' ? join(home, 'missing', 'agy.exe') : join(home, 'missing', 'agy');
+  client.send({ type: 'settings', settings: { ...settings.settings, agyPath: missingAgy } });
+  await client.next('settings');
+  expect((await client.next('providers')).providers.find(p => p.provider === 'agy')!.available).toBe(false);
 });
 
 test('ctlCreate accepts codex and agy', async () => {
   vi.spyOn(binaries, 'resolveCodexBinary').mockReturnValue(null);
   await startHub();
   const client = await connect();
-  await client.next('snapshot');
+  const snap = await client.next('snapshot');
+  const missingAgy = process.platform === 'win32' ? join(home, 'missing', 'agy.exe') : join(home, 'missing', 'agy');
+  client.send({ type: 'settings', settings: { ...snap.settings, agyPath: missingAgy } });
+  await client.next('settings');
   client.send({ type: 'ctlCreate', requestId: 1, provider: 'codex', cwd: home, model: null, effort: null, permissionMode: 'ask' });
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: false, error: 'cli-not-found', detail: 'codex' });
   client.send({ type: 'ctlCreate', requestId: 2, provider: 'agy', cwd: home, model: null, effort: null, permissionMode: 'ask' });

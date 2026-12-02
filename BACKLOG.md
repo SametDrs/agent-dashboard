@@ -10,8 +10,8 @@
 - Phase 3 plan written (`docs/superpowers/plans/2026-11-30-v2-phase3-codex-agy-control.md`). Phase 3 Task 1 done (Codex app-server probe, pinned bindings, fixtures, research doc); Codex quota ran out after 1 turn, so the turn fixtures are synthetic. Phase 3 Task 2 done (agy ACP probe, fixtures `core/test/fixtures/agy-acp/`, research doc; 9 of 10 agy turns). Next: phase 3 Task 3 (provider-neutral core).
 - Phase 3 Task 3 done (provider-neutral core: `ProviderCapabilities`, `NeedsRestartError`, `cli-not-found`/`unsupported`, `providers` snapshot/message, native_id '' rule, `codexPath`/`agyPath`, Claude `approval.cancelled` + normalized questions).
 - Phase 3 Task 4 done (`7dd8cc2`), and its review findings are fixed. The fixes went through two Neon high review rounds and are committed with this update. Next is phase 3 Task 5 (Codex adapter), then Tasks 6-8 and the phase end.
+- Phase 3 Tasks 5-7 done and merged into `v2`: Codex app-server adapter (`core/src/providers/codex/`), agy ACP adapter (`core/src/providers/agy/`), and the codex/agy control UI. They were built in parallel git worktrees (`p3-t5`, `p3-t6`, `p3-t7`). Next is phase 3 Task 8 (e2e with fake codex/agy CLIs), then the phase end.
 - Routing (user, 2026-12-02): Codex is back in rotation, but Astra runs at medium effort at most. Codex (Sol) does the main coding, agy (Neon/Hydrogen) does reviews and simple work, and Claude subagents handle critical work.
-- Codex and agy capabilities stay provisional until Tasks 5-6. Task 7 updates the provider name in the exited and spawn-failure notices.
 - Blockers: none.
 
 ## Phase 1 tasks
@@ -44,12 +44,22 @@
 - [x] 2 Probe agy ACP control
 - [x] 3 Provider-neutral core
 - [x] 4 JSON-RPC peer, binary resolvers and fake JSON-RPC CLI
-- [ ] 5-8 see the phase 3 plan (next: 5)
+- [x] 5 Codex app-server adapter
+- [x] 6 agy ACP adapter
+- [x] 7 Control UI for codex and agy sessions
+- [ ] 8 E2E with fake codex/agy CLIs
 
 ## Deferred from phase 3
 
 - `RpcPeer` (`core/src/providers/jsonrpc.ts`) has no backpressure. Each settled response costs one `setImmediate` turn, so a CLI that sends responses faster than that grows the inbox without limit.
 - The post-response pause in `RpcPeer` only covers the caller's microtask continuation. If a caller does more async I/O after `await peer.request()` before it registers its state, later messages can still reach their handlers first. Adapters must register state synchronously after the await.
+- Adapter contract (Tasks 5-6): every prompt the adapter accepted gets exactly one `turn.end`. On Stop, exit or startup failure, the running turn ends first, then each dropped queued prompt gets `turn.end {ok:false, interrupted:true}`. Open gaps:
+  - `SessionManager` saves a queued prompt as a delivered user message before the CLI receives it. Dropped prompts therefore stay in the history.
+  - The agy adapter kills only the agy PID on forced shutdown. A child shell that agy leaves running can outlive it.
+  - Neither adapter caps buffered assistant text or in-progress tool output.
+  - The agy composer still shows the requested model and effort when agy rejects them and falls back to its defaults. A notice is shown.
+  - Codex: the `mode` emit in `markTurnStarted` is dead code. The manager confirms the mode from the `setPermissionMode` promise.
+  - The agy test `stdout closing while process lives...` runs on POSIX only. On Windows a live child cannot close its own stdout pipe.
 - The circular-junction test in `resolveBinary.test.ts` falls back to a simulated realpath when the OS refuses to create a junction (sandbox). It covers real junctions only where creating them is allowed.
 
 - Re-record Codex turn fixtures with a real account once credits are back: `new-thread`, `command-approval-accept`, `command-approval-decline`, `file-change-approval`, `accept-for-session`, `interrupt`, `resume` (all marked `"synthetic": true`; generator `core/scripts/synth-codex-fixtures.ts`), and add `user-input` if `item/tool/requestUserInput` can be provoked. Unverified until then: which approval requests 0.172 sends (v2 vs legacy), `serverRequest/resolved` timing, `turn/interrupt` result and final status, steer response, `thread/settings/updated`, `acceptForSession` persistence. Run `PROBE_MODEL=gpt-6-luna PROBE_EFFORT=low npx tsx core/scripts/probe-codex-app-server.ts <rawDir> <scenario>`, then `redact-fixture.ts <rawDir> <dir> codex`.
