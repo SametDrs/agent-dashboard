@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 plan
+
+- Commit: see git log: docs: phase 4 plan.
+- Writer: Codex Sol (Tasks 1-9 draft), Neon high (external resume/hand-off, self hand-off, git diff summary after Codex ran out of credits); manager review and edits (async hand-off with `handoffDone`, 120 s capture deadline).
+- Decisions: external hand-off may target the same provider; external resume seeds the last 200 chat lines; self hand-off keeps model, effort and permission mode; the git diff summary goes into every hand-off kind.
+
 ## 2026-12-02 — Phase 3 end: branch review fixes and real-CLI smoke
 
 - Commit: see git log: fix: phase 3 review fixes and real-CLI smoke.
