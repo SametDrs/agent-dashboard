@@ -5,7 +5,7 @@ import { statSync } from 'node:fs';
 import path from 'node:path';
 import type {
   ApprovalAnswer, ChatItem, ControlledSession, CtlError, CtlStatus, PendingApproval, PermissionMode, Provider, ProviderCapabilities,
-  Question,
+  Question, WorkspaceHistoryEntry,
 } from '../../../shared/types';
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../providers/capabilities';
 import { NeedsRestartError, type AdapterEvent, type ApprovalAsk, type ProviderAdapter, type ProviderSession } from '../providers/types';
@@ -397,6 +397,44 @@ export class SessionManager {
     return { ok: true, sessionId: id };
   }
 
+  history(workspaceId: string, query: string): WorkspaceHistoryEntry[] {
+    return this.opts.repo.history(workspaceId, query);
+  }
+
+  reopen(workspaceId: string, sessionId: string): CreateResult {
+    if (this.closed) return { ok: false, error: 'spawn-failed' };
+    const workspace = this.opts.workspaces.get(workspaceId);
+    if (!workspace || workspace.archived) return { ok: false, error: 'unknown-workspace' };
+    const rec = this.opts.repo.get(sessionId);
+    if (!rec || rec.workspaceId !== workspaceId) return { ok: false, error: 'unknown-session' };
+    if (rec.nativeId === '' || !Object.hasOwn(PROVIDER_CAPABILITIES, rec.provider)) return { ok: false, error: 'unsupported' };
+
+    const result = { ok: true, sessionId } as const;
+    let rt = this.sessions.get(sessionId);
+    if (rec.endedAt === null && rt && rt.status !== 'ended') return result;
+    // Reuse the existing runtime so the lazy start still waits for its previous child to close.
+    if (!rt) {
+      rt = this.runtime(rec, 'idle');
+      rt.lastSeq = this.opts.repo.lastSeq(sessionId);
+    }
+    const ended = rec.endedAt !== null;
+    if (ended) {
+      const now = this.now();
+      if (!this.opts.repo.reopen(workspaceId, sessionId, now)) return { ok: false, error: 'unknown-session' };
+      rec.endedAt = null;
+      rec.updatedAt = now;
+    }
+    rt.rec = rec;
+    rt.status = 'idle';
+    this.sessions.set(sessionId, rt);
+    if (ended) {
+      this.safe('touch workspace', () => this.opts.workspaces.touch(workspaceId, rec.updatedAt));
+      this.safe('publish workspaces', this.opts.workspaceChanged);
+    }
+    this.publish(rt);
+    return result;
+  }
+
   send(sessionId: string, text: string): CtlError | null {
     const rt = this.sessions.get(sessionId);
     if (!rt) return 'unknown-session';
@@ -669,6 +707,8 @@ export class SessionManager {
         this.detach(rt, {
           wait: batch.pending.size ? wait : undefined,
           cancel: () => {
+            // Late replies from this batch must stay invalid even if the session is reopened.
+            batch.retired = false;
             for (const key of batch.pending) {
               if (batch.seq[key] === rt.setSeq[key]) this.reconcile(rt, key, true);
             }

@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 3: history search and lazy reopen
+
+- Commit: see git log: feat(core): search ended sessions and reopen them lazily.
+- Writer: Codex Sol high (fixes: Sol high). Reviewer: Neon high, 4 findings, all fixed (stale controls after end/reopen race; unknown-provider rows; archived workspace consistency; strict touch assertion).
+- Tests: vitest 795 passed, 4 skipped (53 files); `tsc -b` clean.
+
 ## 2026-12-03 — Phase 4 Task 2: workspace commands and controlled-session attachment
 
 - Commit: see git log: feat(core): add workspace commands and link controlled sessions.

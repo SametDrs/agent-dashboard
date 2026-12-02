@@ -40,6 +40,8 @@ const schemas = {
     name: z.string().max(1024).pipe(z.string().trim().min(1).max(120).refine(noNul)),
   }),
   ctlWorkspaceArchive: z.object({ type: z.literal('ctlWorkspaceArchive'), requestId, workspaceId }),
+  ctlWorkspaceHistory: z.object({ type: z.literal('ctlWorkspaceHistory'), requestId, workspaceId, query: z.string().max(256) }),
+  ctlHistoryResume: z.object({ type: z.literal('ctlHistoryResume'), requestId, workspaceId, sessionId }),
   ctlCreate: z.object({
     type: z.literal('ctlCreate'), requestId, provider: z.enum(['claude', 'codex', 'agy']),
     cwd: folderPath,

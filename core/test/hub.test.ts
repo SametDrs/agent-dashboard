@@ -16,6 +16,8 @@ import { createSessionRepo } from '../src/sessions/repo';
 import { JsonlTail } from '../src/util/jsonlTail';
 import { DatabaseSync } from '../src/util/sqlite';
 import { localDay } from '../src/watcher';
+import { existingWorkspacePath } from '../src/workspaces/path';
+import { createWorkspaceRepo } from '../src/workspaces/repo';
 import { aiStep, buildAgyDb, errStep, genRow, userStep, type FixtureStep } from './helpers/agyFixture';
 import { memoryClient } from './helpers/memoryClient';
 
@@ -731,6 +733,80 @@ test('chatSubscribe returns the latest page', async () => {
   client.send({ type: 'chatSubscribe', sessionId: 'nope' });
   await delay(30);
   expect(client.inbox.filter(m => m.type === 'chat')).toEqual([]);
+});
+
+test('workspace history rejects archived workspaces', async () => {
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'ctlWorkspaceAdd', path: home, requestId: 1 });
+  const added = await client.next('ctlReply');
+  expect(added).toMatchObject({ ok: true, workspaceId: expect.any(String) });
+  const workspaceId = added.workspaceId!;
+  client.send({ type: 'ctlWorkspaceArchive', workspaceId, requestId: 2 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: true });
+
+  client.send({ type: 'ctlWorkspaceHistory', workspaceId, query: '', requestId: 3 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 3, ok: false, error: 'unknown-workspace' });
+});
+
+test('reopen after hub restart checks membership', async () => {
+  const id = await seedSession(3);
+  const db = openAppDb(dataDir);
+  const workspaceRepo = createWorkspaceRepo(db);
+  const workspaceId = workspaceRepo.attachSession(id, existingWorkspacePath(home)!, 1);
+  const otherWorkspaceId = workspaceRepo.upsert(existingWorkspacePath(dataDir)!, 1).id;
+  createSessionRepo(db).insert({
+    id: 'no-native-id', provider: 'claude', nativeId: '', cwd: home, model: null, effort: null,
+    permissionMode: 'ask', parentId: null, title: 'no native id', createdAt: 1, updatedAt: 1,
+    endedAt: 1, workspaceId, handoffSourceSessionId: null,
+  });
+  db.close();
+
+  const running = await startHub();
+  const first = await connect();
+  await first.next('snapshot');
+  first.send({ type: 'ctlEnd', sessionId: id, requestId: 1 });
+  expect(await first.next('ctlReply')).toMatchObject({ requestId: 1, ok: true });
+  first.close();
+  await running.stop();
+
+  const reactivatedAt = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(reactivatedAt);
+  await startHub();
+  const client = await connect();
+  expect((await client.next('snapshot')).controlled).toEqual([]);
+  client.push({ type: 'ctlWorkspaceHistory', workspaceId, query: 'm0', requestId: 2 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: true, workspaceId, history: [
+    { sessionId: id, provider: 'claude', title: 'seeded', firstUserText: 'm0', endedAt: expect.any(Number), canResume: true },
+  ] });
+  client.push({ type: 'ctlWorkspaceHistory', workspaceId, query: 'x'.repeat(257), requestId: 3 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 3, error: 'invalid-input' });
+  client.push({ type: 'ctlHistoryResume', workspaceId: otherWorkspaceId, sessionId: id, requestId: 4 });
+  const wrong = await client.next('ctlReply');
+  expect(wrong.error).toBe('unknown-session');
+  client.push({ type: 'ctlHistoryResume', workspaceId, sessionId: 'no-native-id', requestId: 5 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 5, error: 'unsupported' });
+  client.send({ type: 'ctlWorkspaceArchive', workspaceId, requestId: 6 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 6, ok: true });
+  await client.next('workspaces');
+  client.push({ type: 'ctlHistoryResume', workspaceId, sessionId: id, requestId: 7 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 7, error: 'unknown-workspace' });
+  client.send({ type: 'ctlWorkspaceAdd', path: home, requestId: 8 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 8, ok: true, workspaceId });
+  const reactivated = (await client.next('workspaces')).workspaces.find(w => w.id === workspaceId)!;
+
+  clock.mockReturnValue(reactivatedAt + 1000);
+  client.push({ type: 'ctlHistoryResume', workspaceId, sessionId: id, requestId: 9 });
+  const reopened = await client.next('ctlReply');
+  expect(reopened.sessionId).toBe(id);
+  const opened = await waitCtl(client, s => s.id === id);
+  expect(opened.live).toBe(false);
+  expect(opened).toMatchObject({ status: 'idle', workspaceId, endedAt: null, nativeId: id });
+  const touched = (await client.next('workspaces')).workspaces.find(w => w.id === workspaceId)!;
+  expect(touched.lastUsedAt).toBeGreaterThan(reactivated.lastUsedAt);
+  client.send({ type: 'chatSubscribe', sessionId: id });
+  expect((await client.next('chat')).items.map(item => item.seq)).toEqual([0, 1, 2]);
 });
 
 test('chatOlder pages back', async () => {

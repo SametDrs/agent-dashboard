@@ -126,6 +126,59 @@ test('page skips a corrupt row instead of throwing', () => {
   expect(repo.page('a', null, 10).items.map(i => i.seq)).toEqual([0, 2]);
 });
 
+test('history searches only ended rows in the specified workspace', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  const workspaceId = 'workspace-1';
+  const titleMatch = 'title-match';
+  const firstUserMatch = 'first-user-match';
+  const preview = 'x'.repeat(160);
+  repo.insert(rec(titleMatch, { workspaceId, title: 'A NEEDLE', endedAt: 2000 }));
+  repo.insert(rec(firstUserMatch, { workspaceId, endedAt: 1900 }));
+  repo.insert(rec('later-user', { workspaceId, endedAt: 1900 }));
+  repo.insert(rec('no-native-id', { workspaceId, endedAt: 1800, nativeId: '' }));
+  repo.insert(rec('open', { workspaceId, title: 'needle' }));
+  repo.insert(rec('other-workspace', { workspaceId: 'workspace-2', title: 'needle', endedAt: 2100 }));
+  const insertChat = db.raw().prepare('INSERT INTO chat_items (session_id, seq, ts, json) VALUES (?, ?, ?, ?)');
+  insertChat.run(firstUserMatch, 0, 10, '{not json');
+  insertChat.run(firstUserMatch, 1, 11, JSON.stringify({ kind: 'user', seq: 1, ts: 11, text: 7 }));
+  repo.appendItem(firstUserMatch, user(2, `${preview} Needle`));
+  repo.appendItem('later-user', user(0, 'first prompt'));
+  repo.appendItem('later-user', user(1, 'needle'));
+
+  const ids = (query: string) => repo.history(workspaceId, query).map(entry => entry.sessionId);
+  expect(ids('needle')).toEqual([titleMatch, firstUserMatch]);
+  expect(ids('  NeEdLe  ')).toEqual([titleMatch, firstUserMatch]);
+  expect(ids('')).toEqual([titleMatch, firstUserMatch, 'later-user', 'no-native-id']);
+  expect(repo.history(workspaceId, 'needle')[1]).toEqual({
+    sessionId: firstUserMatch, provider: 'claude', title: '', firstUserText: preview, endedAt: 1900, canResume: true,
+  });
+  expect(repo.history(workspaceId, '').at(-1)).toMatchObject({ firstUserText: null, canResume: false });
+
+  expect(repo.reopen('workspace-2', firstUserMatch, 3000)).toBe(false);
+  expect(repo.get(firstUserMatch)?.endedAt).toBe(1900);
+  expect(repo.reopen(workspaceId, firstUserMatch, 3000)).toBe(true);
+  expect(repo.reopen(workspaceId, firstUserMatch, 4000)).toBe(false);
+  expect(repo.get(firstUserMatch)).toMatchObject({ endedAt: null, updatedAt: 3000 });
+  expect(ids('needle')).toEqual([titleMatch]);
+  expect(repo.lastSeq(firstUserMatch)).toBe(2);
+  expect(repo.get('missing')).toBeNull();
+});
+
+test('history skips ended sessions with unknown providers', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  const workspaceId = 'workspace-1';
+  repo.insert(rec('known', { workspaceId, endedAt: 1000 }));
+  repo.insert(rec('unknown', { workspaceId, endedAt: 2000 }));
+  repo.insert(rec('inherited', { workspaceId, endedAt: 3000 }));
+  const setProvider = db.raw().prepare('UPDATE controlled_sessions SET provider = ? WHERE id = ?');
+  setProvider.run('unknown-provider', 'unknown');
+  setProvider.run('constructor', 'inherited');
+
+  expect(repo.history(workspaceId, '')).toMatchObject([{ sessionId: 'known', provider: 'claude', canResume: true }]);
+});
+
 test('remove rolls back both deletes when one fails', () => {
   db = openAppDb(dir);
   const repo = createSessionRepo(db);

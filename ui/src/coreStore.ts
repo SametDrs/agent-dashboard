@@ -10,7 +10,8 @@ type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
 export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string }
 export type CtlReply = Extract<ServerMsg, { type: 'ctlReply' }>;
 type RequestType = 'ctlCreate' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
-  | 'ctlWorkspaceList' | 'ctlWorkspaceRecent' | 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive';
+  | 'ctlWorkspaceList' | 'ctlWorkspaceRecent' | 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive'
+  | 'ctlWorkspaceHistory' | 'ctlHistoryResume';
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** A command to which the store assigns the requestId. */
 export type CtlRequest = DistributiveOmit<Extract<ClientMsg, { type: RequestType }>, 'requestId'>;

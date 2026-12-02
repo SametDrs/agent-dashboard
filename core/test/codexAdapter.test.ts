@@ -133,6 +133,7 @@ async function managedHarness() {
     workspaceChanged() {},
     repo: {
       insert() {}, remove() {}, update() {}, open: () => [],
+      get: () => null, history: () => [], reopen: () => false,
       appendItem: (_, item) => { items.push(item) },
       lastSeq: () => items.length - 1,
       page: () => ({ items, hasMore: false }),

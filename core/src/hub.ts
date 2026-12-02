@@ -49,7 +49,7 @@ const resolveProviderBinary = {
 const pageSize = 500;
 const maxSubscriptions = 64;
 const recentFolderLimit = 10;
-type WorkspaceCommand = Extract<CtlClientMsg, { type: `ctlWorkspace${string}` }>;
+type WorkspaceCommand = Extract<CtlClientMsg, { type: `ctlWorkspace${string}` | 'ctlHistoryResume' }>;
 
 function lowerBound(lines: ConvLine[], seq: number) {
   let lo = 0, hi = lines.length;
@@ -347,6 +347,13 @@ export class CoreHub {
         case 'ctlWorkspaceRecent':
           // The repository orders by lastUsedAt descending, then id ascending.
           return { ...reply, ok: true, recentFolders: repo.list().slice(0, recentFolderLimit) };
+        case 'ctlWorkspaceHistory': {
+          const workspace = repo.get(msg.workspaceId);
+          if (!workspace || workspace.archived) return { ...reply, ok: false, error: 'unknown-workspace' };
+          return { ...reply, ok: true, workspaceId: msg.workspaceId, history: this.manager!.history(msg.workspaceId, msg.query) };
+        }
+        case 'ctlHistoryResume':
+          return { ...reply, ...this.manager!.reopen(msg.workspaceId, msg.sessionId) };
         case 'ctlWorkspaceAdd': {
           const folder = existingWorkspacePath(msg.path);
           if (!folder) return { ...reply, ok: false, error: 'invalid-cwd' };
@@ -415,6 +422,8 @@ export class CoreHub {
         case 'ctlWorkspaceAdd':
         case 'ctlWorkspaceRename':
         case 'ctlWorkspaceArchive':
+        case 'ctlWorkspaceHistory':
+        case 'ctlHistoryResume':
           answer(this.workspaceReply(msg));
           return;
         case 'ctlCreate': {

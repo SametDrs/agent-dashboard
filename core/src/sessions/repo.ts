@@ -1,7 +1,8 @@
 import type { AppDb } from '../db';
+import { PROVIDER_CAPABILITIES } from '../providers/capabilities';
 import type { PermissionMode } from '../providers/types';
 import { z } from 'zod';
-import type { ChatItem, Provider } from '../../../shared/types';
+import type { ChatItem, Provider, WorkspaceHistoryEntry } from '../../../shared/types';
 
 const runtimeData = z.object({
   models: z.array(z.object({ value: z.string(), label: z.string() })),
@@ -40,8 +41,11 @@ export interface SessionRepo {
   /** Deletes the session and its chat items (a create whose process never started). */
   remove(id: string): void;
   update(id: string, patch: SessionPatch): void;
+  get(id: string): SessionRecord | null;
   /** Sessions with ended_at IS NULL, oldest first. */
   open(): SessionRecord[];
+  history(workspaceId: string, query: string): WorkspaceHistoryEntry[];
+  reopen(workspaceId: string, sessionId: string, now: number): boolean;
   /** `item.seq` is assigned by the caller (lastSeq + 1). */
   appendItem(sessionId: string, item: ChatItem): void;
   /** -1 when the session has no items. */
@@ -90,11 +94,28 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
   );
   const delSession = db.prepare('DELETE FROM controlled_sessions WHERE id = ?');
   const delItems = db.prepare('DELETE FROM chat_items WHERE session_id = ?');
+  const get = db.prepare('SELECT * FROM controlled_sessions WHERE id = ?');
   const open = db.prepare('SELECT * FROM controlled_sessions WHERE ended_at IS NULL ORDER BY created_at ASC, rowid ASC');
+  const ended = db.prepare(`SELECT id, provider, native_id, title, ended_at FROM controlled_sessions
+    WHERE workspace_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, id ASC`);
+  const reopen = db.prepare(`UPDATE controlled_sessions SET ended_at = NULL, updated_at = ?
+    WHERE workspace_id = ? AND id = ? AND ended_at IS NOT NULL`);
   const append = db.prepare('INSERT INTO chat_items (session_id, seq, ts, json) VALUES (?, ?, ?, ?)');
   const last = db.prepare('SELECT MAX(seq) AS m FROM chat_items WHERE session_id = ?');
+  const oldestItems = db.prepare('SELECT json FROM chat_items WHERE session_id = ? ORDER BY seq ASC');
   const pageAll = db.prepare('SELECT json FROM chat_items WHERE session_id = ? ORDER BY seq DESC LIMIT ?');
   const pageBefore = db.prepare('SELECT json FROM chat_items WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?');
+
+  function firstUserText(sessionId: string): string | null {
+    for (const row of oldestItems.iterate(sessionId)) {
+      try {
+        const item = JSON.parse(row.json as string) as Partial<ChatItem> | null;
+        if (item?.kind === 'user' && typeof item.text === 'string') return item.text;
+      } catch { /* Skip corrupt legacy items. */ }
+    }
+    return null;
+  }
+
   return {
     insert: r => {
       ins.run(
@@ -120,7 +141,28 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
       const sql = `UPDATE controlled_sessions SET ${keys.map(k => `${COLUMNS[k]} = ?`).join(', ')} WHERE id = ?`;
       db.prepare(sql).run(...keys.map(k => k === 'runtime' ? JSON.stringify(patch.runtime) : patch[k] as string | number | null), id);
     },
+    get: id => {
+      const row = get.get(id) as Row | undefined;
+      return row ? toRecord(row) : null;
+    },
     open: () => (open.all() as unknown as Row[]).map(toRecord),
+    history: (workspaceId, query) => {
+      const needle = query.trim().toLowerCase();
+      const entries: WorkspaceHistoryEntry[] = [];
+      const rows = ended.all(workspaceId) as unknown as (Pick<Row, 'id' | 'provider' | 'native_id' | 'title'> & { ended_at: number })[];
+      for (const row of rows) {
+        if (!Object.hasOwn(PROVIDER_CAPABILITIES, row.provider)) continue;
+        const text = firstUserText(row.id);
+        if (!row.title.toLowerCase().includes(needle) && !text?.toLowerCase().includes(needle)) continue;
+        entries.push({
+          sessionId: row.id, provider: row.provider as Provider, title: row.title, endedAt: row.ended_at,
+          firstUserText: text?.slice(0, 160).replace(/[\uD800-\uDBFF]$/, '') ?? null,
+          canResume: row.native_id !== '',
+        });
+      }
+      return entries;
+    },
+    reopen: (workspaceId, sessionId, now) => Number(reopen.run(now, workspaceId, sessionId).changes) > 0,
     appendItem: (sessionId, item) => { append.run(sessionId, item.seq, item.ts, JSON.stringify(item)); },
     lastSeq: sessionId => ((last.get(sessionId) as { m: number | null }).m ?? -1),
     page: (sessionId, beforeSeq, limit) => {

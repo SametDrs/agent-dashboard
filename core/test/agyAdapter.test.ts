@@ -278,6 +278,7 @@ it.each(['rejects', 'ignores'] as const)('persists and publishes the actual star
     workspaceChanged() {},
     repo: {
       insert() {}, remove() {}, update, open: () => [], appendItem,
+      get: () => null, history: () => [], reopen: () => false,
       lastSeq: () => -1, page: () => ({ items: [], hasMore: false }),
     },
     publish, chat() {}, delta() {},

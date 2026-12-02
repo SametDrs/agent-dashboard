@@ -67,7 +67,7 @@ export type ServerMsg =
   // Accumulated partial text of the current assistant message; '' clears it. Never persisted.
   | { type: 'chatDelta'; sessionId: string; text: string }
   | { type: 'ctlReply'; requestId: number; ok: boolean; sessionId?: string; error?: CtlError; detail?: string;
-      workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[] };
+      workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[]; history?: WorkspaceHistoryEntry[] };
 export type ClientMsg =
   | { type: 'subscribe'; targetId: string } | { type: 'unsubscribe'; targetId: string }
   | { type: 'older'; targetId: string; beforeSeq: number; requestId?: number }
@@ -76,6 +76,8 @@ export type ClientMsg =
   | { type: 'ctlWorkspaceAdd'; requestId: number; path: string }
   | { type: 'ctlWorkspaceRename'; requestId: number; workspaceId: string; name: string }
   | { type: 'ctlWorkspaceArchive'; requestId: number; workspaceId: string }
+  | { type: 'ctlWorkspaceHistory'; requestId: number; workspaceId: string; query: string }
+  | { type: 'ctlHistoryResume'; requestId: number; workspaceId: string; sessionId: string }
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.
   | { type: 'ctlCreate'; requestId: number; provider: Provider; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
   | { type: 'ctlSend'; sessionId: string; text: string; requestId?: number }
@@ -123,6 +125,10 @@ export interface PendingApproval {
 }
 export interface Workspace {
   id: string; path: string; name: string; createdAt: number; lastUsedAt: number; archived: boolean;
+}
+export interface WorkspaceHistoryEntry {
+  sessionId: string; provider: Provider; title: string; firstUserText: string | null;
+  endedAt: number; canResume: boolean;
 }
 export interface ControlledSession {
   id: string; provider: Provider; nativeId: string; cwd: string; title: string;

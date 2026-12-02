@@ -162,6 +162,91 @@ test('create persists and publishes starting→idle', async () => {
   expect(m.list()).toEqual([lastState(id)]);
 });
 
+test('reopen during close waits and keeps one native id and chat sequence', async () => {
+  const { adapter, starts, last } = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const workspaceChanged = vi.fn();
+  const m = makeManagerWith({ codex: adapter }, undefined, workspaceChanged);
+  const id = await created(m, { provider: 'codex' });
+  const { workspaceId } = lastState(id);
+  const originalNativeId = 'original-thread';
+  const old = last();
+  old.init(originalNativeId);
+  expect(m.send(id, 'first prompt')).toBeNull();
+  const originalItems = items(id);
+  const originalSeqs = originalItems.map(item => item.seq);
+  const nextSeq = originalSeqs.at(-1)! + 1;
+  const lastUsedAt = workspaces.get(workspaceId!)!.lastUsedAt;
+  workspaceChanged.mockClear();
+
+  let finishClose!: () => void;
+  const closing = new Promise<void>(resolve => { finishClose = resolve; });
+  const close = vi.spyOn(old, 'close').mockReturnValue(closing);
+  try {
+    expect(m.end(id)).toBeNull();
+    expect(close).toHaveBeenCalledTimes(1);
+    const reopen = () => m.reopen(workspaceId!, id);
+    expect(reopen()).toEqual({ ok: true, sessionId: id });
+    expect(lastState(id)).toMatchObject({ status: 'idle', live: false, endedAt: null, nativeId: originalNativeId });
+    expect(workspaces.get(workspaceId!)!.lastUsedAt).toBeGreaterThan(lastUsedAt);
+    expect(workspaceChanged).toHaveBeenCalledTimes(1);
+    expect(reopen()).toEqual({ ok: true, sessionId: id });
+    expect(starts).toHaveLength(1);
+
+    expect(m.send(id, 'second prompt')).toBeNull();
+    const running = lastState(id);
+    expect(reopen()).toEqual({ ok: true, sessionId: id });
+    expect(lastState(id)).toEqual(running);
+    old.emit({ type: 'exit', code: 0, stderrTail: '' });
+    await Promise.resolve();
+    expect(starts).toHaveLength(1);
+    expect(items(id)).toEqual(originalItems);
+  } finally {
+    finishClose();
+  }
+  await vi.waitFor(() => expect(starts).toHaveLength(2));
+  const resumeOpts = starts[1].opts;
+  expect(resumeOpts).toMatchObject({ resume: true, sessionId: originalNativeId });
+  expect(last().sent).toEqual(['second prompt']);
+  expect(items(id).slice(0, originalItems.length)).toEqual(originalItems);
+  const seqs = items(id).map(item => item.seq);
+  expect(seqs).toEqual([...originalSeqs, nextSeq, nextSeq + 1]);
+  expect(strip(items(id).slice(-2))).toEqual([
+    { kind: 'notice', code: 'resumed' }, { kind: 'user', text: 'second prompt' },
+  ]);
+});
+
+test('reopen ignores a late live permission change cancelled by end', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const id = await created(m, { model: 'a', permissionMode: 'ask' });
+  const s = f.last();
+  s.init(id);
+  const { workspaceId } = lastState(id);
+  expect(lastState(id)).toMatchObject({ live: true, permissionMode: 'ask' });
+
+  let finishPermission!: () => void;
+  const permission = new Promise<void>(resolve => { finishPermission = resolve; });
+  s.setModel = vi.fn().mockRejectedValue(new NeedsRestartError());
+  s.setPermissionMode = vi.fn().mockReturnValue(permission);
+  const changed = m.setConfirmed(id, { model: 'b', permissionMode: 'plan' });
+  expect(s.setModel).toHaveBeenCalledWith('b');
+  expect(s.setPermissionMode).toHaveBeenCalledWith('plan');
+  await Promise.resolve();
+  expect(lastState(id)).toMatchObject({ live: false, model: 'b', permissionMode: 'plan' });
+  expect(s.closed).toBe(0);
+
+  expect(m.end(id)).toBeNull();
+  expect(await changed).toEqual({ error: 'ended' });
+  expect(repo.get(id)).toMatchObject({ permissionMode: 'ask' });
+  expect(m.reopen(workspaceId!, id)).toEqual({ ok: true, sessionId: id });
+  expect(lastState(id)).toMatchObject({ status: 'idle', live: false, permissionMode: 'ask' });
+
+  finishPermission();
+  await permission;
+  expect(repo.get(id)).toMatchObject({ model: 'b', permissionMode: 'ask', endedAt: null });
+  expect(lastState(id)).toMatchObject({ model: 'b', permissionMode: 'ask' });
+});
+
 test('invalid cwd', async () => {
   const f = fakeAdapter();
   const m = makeManager(f.adapter);
