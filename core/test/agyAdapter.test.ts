@@ -1,7 +1,8 @@
+import { ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAgyAdapter } from '../src/providers/agy/adapter'
 import { NeedsRestartError, type AdapterEvent, type ProviderSession, type StartOptions } from '../src/providers/types'
 
@@ -845,6 +846,11 @@ describe('agy adapter: review round 1 regressions', () => {
     expect(rMode.events.filter((e) => e.type === 'turn.end')).toEqual([
       { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
     ])
+    // Queued turn.end must precede resumeFailed so SessionManager records it before detaching.
+    const turnEndIdx = rMode.events.findIndex((e) => e.type === 'turn.end')
+    const noticeIdx = rMode.events.findIndex((e) => e.type === 'notice')
+    expect(turnEndIdx).toBeGreaterThan(-1)
+    expect(turnEndIdx).toBeLessThan(noticeIdx)
     await rMode.exited
 
     const modelEffortFailFix = writeSyntheticFixture(dir, 'start-model-effort-fail.ndjson', [
@@ -912,10 +918,10 @@ rl.on('line', (line) => {
     expect(session.send('running')).toBe(true)
     expect(session.send('queued')).toBe(true)
     await exitDone
-    // The running prompt and the queued one each get exactly one turn.end (manager turn accounting).
+    // The running prompt gets interrupted:false first, then the queued prompt gets interrupted:true.
     expect(events.filter((e) => e.type === 'turn.end')).toEqual([
       { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
-      { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+      { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
     ])
     expect(events.filter((e) => e.type === 'exit')).toHaveLength(1)
   })
@@ -1332,5 +1338,256 @@ process.stdin.on('end', () => {
     await r.next('init')
     await r.session.close()
     expect(r.report().head.argv).not.toContain('--dangerously-skip-permissions')
+  })
+})
+
+describe('agy adapter: review round 2 regressions', () => {
+  it('exit mid-prompt with queued prompt emits running (interrupted:false) then queued (interrupted:true) before exit', { timeout: T }, async () => {
+    const r = run('new-session.ndjson', { model: 'gemini-3.8-flash-low' }, ['--exit-after', '6'], { rawFake: true })
+    await r.next('init')
+    expect(r.session.send('running')).toBe(true)
+    expect(r.session.send('queued')).toBe(true)
+    const ex = await r.exited
+    expect(ex.code).toBe(3)
+    expect(r.events.filter((e) => e.type === 'turn.end')).toEqual([
+      { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+      { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
+    ])
+    const lastTurnIdx = r.events.findLastIndex((e) => e.type === 'turn.end')
+    const exitIdx = r.events.findIndex((e) => e.type === 'exit')
+    expect(lastTurnIdx).toBeLessThan(exitIdx)
+  })
+
+  it('synchronous Stop during trailing assistant flush in send() does not write an undefined prompt', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'flush-stop.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'trailing' } } } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const reportPath = join(dir, 'report.ndjson')
+    const wrapperPath = join(dir, 'wrapper.mjs')
+    writeFileSync(wrapperPath, WRAPPER_SRC)
+    const adapter = createAgyAdapter(
+      { command: process.execPath, prefixArgs: [wrapperPath, reportPath, fake, '--fixture', fix] },
+      { log: () => {} },
+    )
+    const events: AdapterEvent[] = []
+    let onInit!: () => void
+    const initDone = new Promise<void>((r) => { onInit = r })
+    let onTrailing!: () => void
+    const trailingDone = new Promise<void>((r) => { onTrailing = r })
+    let session!: ProviderSession
+    session = adapter.start({ cwd: dir, model: null, effort: null, permissionMode: 'ask', sessionId: null, resume: false }, (e) => {
+      events.push(e)
+      if (e.type === 'init') onInit()
+      if (e.type === 'delta' && e.text === 'trailing') onTrailing()
+      if (e.type === 'assistant' && e.text === 'trailing') {
+        void session.interrupt()
+      }
+    })
+    sessions.push(session)
+    await initDone
+    session.send('p1')
+    await trailingDone
+    session.send('p2-discarded-by-sync-stop')
+    await session.close()
+    const ends = events.filter((e) => e.type === 'turn.end')
+    expect(ends).toHaveLength(2)
+    expect(ends[0]).toMatchObject({ ok: true, interrupted: false })
+    expect(ends[1]).toEqual({ type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null })
+    const stdin = readFileSync(reportPath, 'utf8').split('\n').filter(Boolean).slice(1).map((l) => JSON.parse(JSON.parse(l).stdin))
+    const prompts = stdin.filter((m) => m.method === 'session/prompt')
+    expect(prompts.map((p) => p.params.prompt[0].text)).toEqual(['p1'])
+  })
+
+  it('long 250-char wire permission id stays within 256-char approval id limit and echoes raw wire id', { timeout: T }, async () => {
+    const dir = tmp()
+    const longWireId = 'p'.repeat(250)
+    const fix = writeSyntheticFixture(dir, 'long-perm-id.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      {
+        dir: 'out',
+        msg: {
+          jsonrpc: '2.0',
+          id: longWireId,
+          method: 'session/request_permission',
+          params: {
+            sessionId: SID,
+            toolCall: { toolCallId: 'c1', kind: 'execute', title: 'cmd', rawInput: {} },
+            options: [{ optionId: 'allow', kind: 'allow_once' }],
+          },
+        },
+      },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: longWireId, result: { outcome: { outcome: 'selected', optionId: 'allow' } } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const r = run(fix)
+    await r.next('init')
+    r.session.send('go')
+    const req = await r.next('approval.request')
+    expect(req.ask.id.length).toBeLessThanOrEqual(256)
+    expect(r.session.respond(req.ask.id, { decision: 'allow' })).toBe(true)
+    await r.next('turn.end')
+    await r.session.close()
+    expect(r.report().stdin.find((m) => m.id === longWireId && 'result' in m)).toEqual({
+      jsonrpc: '2.0',
+      id: longWireId,
+      result: { outcome: { outcome: 'selected', optionId: 'allow' } },
+    })
+  })
+
+  it('setModel resets effort filter to KNOWN_EFFORTS and empty configOptions clears efforts', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'model-resets-efforts.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/set_model', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: {} } },
+      {
+        dir: 'out',
+        msg: {
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: SID,
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: [
+                { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'low', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] },
+              ],
+            },
+          },
+        },
+      },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 4, method: 'session/set_model', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 4, result: {} } },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 5, method: 'session/set_config_option', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 5, result: {} } },
+      {
+        dir: 'out',
+        msg: {
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: SID,
+            update: { sessionUpdate: 'config_option_update', configOptions: [] },
+          },
+        },
+      },
+      { dir: 'exit', code: 0 },
+    ])
+    const r = run(fix)
+    await r.next('init')
+    await r.session.setModel('gemini-3.8-flash-low')
+    await r.next('init', (e) => e.efforts?.length === 3)
+    await expect(r.session.setEffort!('xhigh')).rejects.toThrow(/unsupported effort/)
+
+    // Switching to another model resets efforts to KNOWN_EFFORTS.agy until a new config update arrives.
+    await r.session.setModel('gemini-4-neon-high')
+    await expect(r.session.setEffort!('xhigh')).resolves.toBeUndefined()
+
+    // Empty configOptions snapshot clears efforts to [].
+    const cleared = await r.next('init', (e) => e.efforts?.length === 0)
+    expect(cleared.efforts).toEqual([])
+    await expect(r.session.setEffort!('low')).rejects.toThrow(/unsupported effort/)
+    await r.session.close()
+  })
+
+  it('standalone stdin close while process lives closes process and ends turns', { timeout: T }, async () => {
+    const dir = tmp()
+    const silentScript = join(dir, 'silent.mjs')
+    writeFileSync(
+      silentScript,
+      `
+import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+const keepAlive = setInterval(() => {}, 10_000)
+rl.on('line', (line) => {
+  const m = JSON.parse(line)
+  if (m.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + '\\n')
+  } else if (m.method === 'session/new') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { sessionId: '${SID}' } }) + '\\n')
+  }
+})
+`,
+    )
+    let captured: ChildProcess | undefined
+    const origOn = ChildProcess.prototype.on
+    const spy = vi.spyOn(ChildProcess.prototype, 'on').mockImplementation((function (
+      this: ChildProcess,
+      event: string | symbol,
+      listener: (...args: any[]) => void,
+    ) {
+      captured ??= this
+      return origOn.call(this, event, listener)
+    }) as ChildProcess['on'])
+    const adapter = createAgyAdapter(
+      { command: process.execPath, prefixArgs: [silentScript] },
+      { log: () => {}, killDelayMs: 50, killFallbackMs: 200 },
+    )
+    const events: AdapterEvent[] = []
+    let onInit!: () => void
+    const initDone = new Promise<void>((r) => { onInit = r })
+    let onExit!: () => void
+    const exitDone = new Promise<void>((r) => { onExit = r })
+    let session!: ProviderSession
+    try {
+      session = adapter.start({ cwd: dir, model: null, effort: null, permissionMode: 'ask', sessionId: null, resume: false }, (e) => {
+        events.push(e)
+        if (e.type === 'init') onInit()
+        if (e.type === 'exit') onExit()
+      })
+    } finally {
+      spy.mockRestore()
+    }
+    sessions.push(session)
+    await initDone
+    expect(session.send('running')).toBe(true)
+    expect(session.send('queued')).toBe(true)
+    captured!.stdin!.emit('close')
+    await exitDone
+    expect(events.filter((e) => e.type === 'turn.end')).toEqual([
+      { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+      { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
+    ])
+    expect(events.filter((e) => e.type === 'exit')).toHaveLength(1)
+  })
+
+  it('non-cancellation RPC error after Stop emits interrupted:false and rejects interrupt()', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'err-not-cancel.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hi' } } } } },
+      { dir: 'in', msg: { jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: SID } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, error: { code: -32603, message: 'Upstream 500' } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const r = run(fix)
+    await r.next('init')
+    r.session.send('go')
+    await r.next('delta')
+    await expect(r.session.interrupt()).rejects.toThrow(/Upstream 500/)
+    expect(r.events.filter((e) => e.type === 'turn.end')).toEqual([
+      expect.objectContaining({ type: 'turn.end', ok: false, interrupted: false }),
+    ])
+    await r.session.close()
   })
 })

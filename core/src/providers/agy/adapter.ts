@@ -113,7 +113,13 @@ function sameList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((v, i) => v === b[i])
 }
 
+/** ACP / LSP request cancellation error code (-32800). */
+function isCancelRpcError(err: unknown): boolean {
+  return err instanceof RpcError && err.code === -32800
+}
+
 interface PendingApproval {
+  wireKey: string
   ask: ApprovalAsk
   allowOnce: string | null
   allowAlways: string | null
@@ -204,10 +210,12 @@ function startSession(
   let promptSeq = 0
   let cancellingPromptSeq: number | null = null
   let cancelledQueuedCount = 0
+  let nextApprovalSeq = 0
   let textBuf = ''
   const promptQueue: string[] = []
   const interruptWaiters: InterruptWaiter[] = []
   const approvals = new Map<string, PendingApproval>()
+  const pendingWireIds = new Set<string>()
   const toolOutputBuf = new Map<string, string>()
   const exitWaiters: (() => void)[] = []
   const droppedUpdates = new Set<string>()
@@ -257,6 +265,7 @@ function startSession(
     if (approvals.size === 0) return false
     const entries = [...approvals.entries()]
     approvals.clear()
+    pendingWireIds.clear()
     for (const [id, p] of entries) {
       p.resolve({ outcome: { outcome: 'cancelled' } })
       if (emitCancelled) emit({ type: 'approval.cancelled', id })
@@ -273,11 +282,21 @@ function startSession(
     }
   }
 
+  const rejectInterruptWaiters = (seq: number, err: Error): void => {
+    for (let i = interruptWaiters.length - 1; i >= 0; i--) {
+      if (interruptWaiters[i].seq <= seq) {
+        const [w] = interruptWaiters.splice(i, 1)
+        w.reject(err)
+      }
+    }
+  }
+
   const failStartup = (detail: string, noticeCode?: 'versionMismatch' | 'resumeFailed'): void => {
     if (exitEmitted) return
     settleReadyError(new Error(detail))
-    if (noticeCode && closing === null) emit({ type: 'notice', code: noticeCode, detail })
+    // Emit queued turn completions before notice/detach so SessionManager still records them.
     drainQueuedPrompts(false)
+    if (noticeCode && closing === null) emit({ type: 'notice', code: noticeCode, detail })
     void closeSession()
   }
 
@@ -362,9 +381,17 @@ function startSession(
     }
     if (extraErr) pushStderr((stderrTail && !stderrTail.endsWith('\n') ? '\n' : '') + extraErr)
     settleReadyError(exitErr)
-    // Emit turn.end for any queued/not-yet-sent prompts before exit per the shared contract.
-    drainCancelledQueued()
-    drainQueuedPrompts(false)
+    const queuedCount = cancelledQueuedCount + promptQueue.length
+    if (promptInFlight && queuedCount > 0) {
+      // Running prompt ends first (interrupted:false), then each queued prompt (interrupted:true).
+      emit({ type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null })
+      cancelledQueuedCount = 0
+      promptQueue.length = 0
+      emitDroppedTurns(queuedCount, true)
+    } else {
+      drainCancelledQueued()
+      drainQueuedPrompts(false)
+    }
     for (const w of interruptWaiters.splice(0)) w.reject(exitErr)
     promptInFlight = false
     cancellingPromptSeq = null
@@ -528,12 +555,12 @@ function startSession(
       if (!parsed) log('invalid session/request_permission params')
       return Promise.resolve<RequestPermissionResponse>({ outcome: { outcome: 'cancelled' } })
     }
-    const typedTag = typeof id === 'number' ? 'n' : 's'
-    const approvalId = `agy-${sessionGen}-${typedTag}:${id}`
-    if (approvals.has(approvalId)) {
+    const wireKey = `${typeof id === 'number' ? 'n' : 's'}:${id}`
+    if (pendingWireIds.has(wireKey)) {
       log('duplicate session/request_permission id ignored')
       return Promise.resolve<RequestPermissionResponse>({ outcome: { outcome: 'cancelled' } })
     }
+    const approvalId = `agy-${sessionGen}-${++nextApprovalSeq}`
     const tc = parsed.toolCall
     const diffs = extractDiffs(tc.content)
     const input: Record<string, unknown> = {
@@ -556,7 +583,8 @@ function startSession(
       canAllowSession: AGY_CAPABILITIES.allowSession && allowAlways !== null,
     }
     return new Promise<RequestPermissionResponse>((resolve) => {
-      approvals.set(approvalId, { ask, allowOnce, allowAlways, rejectOption, resolve })
+      pendingWireIds.add(wireKey)
+      approvals.set(approvalId, { wireKey, ask, allowOnce, allowAlways, rejectOption, resolve })
       emit({ type: 'approval.request', ask })
     })
   })
@@ -567,6 +595,13 @@ function startSession(
       if (exitEmitted) return
       log(`stdin error: ${(err as NodeJS.ErrnoException).code ?? err.message}`)
       if (!processExited && !finishing && closing === null && c.pid !== undefined) {
+        void closeSession()
+      }
+    })
+    c.stdin.on('close', () => {
+      if (exitEmitted) return
+      if (!processExited && !finishing && closing === null && c.pid !== undefined) {
+        log('stdin closed unexpectedly')
         void closeSession()
       }
     })
@@ -632,6 +667,8 @@ function startSession(
     if (processExited || exitEmitted || closing !== null || !ready || promptInFlight || promptQueue.length === 0 || !sessionId) return
     // Flush any trailing chunks emitted after the previous prompt response before resetting the buffer.
     flushAssistant()
+    // Re-check state after flush: a synchronous listener may have called interrupt() or close().
+    if (processExited || exitEmitted || closing !== null || !ready || promptInFlight || promptQueue.length === 0 || !sessionId) return
     const text = promptQueue.shift()!
     promptInFlight = true
     const seq = ++promptSeq
@@ -646,12 +683,11 @@ function startSession(
         flushAssistant()
         cancelPendingApprovals(false)
         toolOutputBuf.clear()
-        const wasCancelling = cancellingPromptSeq === seq
         cancellingPromptSeq = null
         const parsed = parsePromptResult(rawResult)
         if (!parsed) log('malformed session/prompt response')
         const stopReason = parsed?.stopReason ?? null
-        const interrupted = stopReason === 'cancelled' || (wasCancelling && stopReason === null)
+        const interrupted = stopReason === 'cancelled'
         const ok = stopReason === 'end_turn'
         promptInFlight = false
         emit({
@@ -669,6 +705,7 @@ function startSession(
         if (exitEmitted) return
         const wasCancelling = cancellingPromptSeq === seq
         cancellingPromptSeq = null
+        const isCancel = wasCancelling && isCancelRpcError(err)
         log(`session/prompt failed: ${err instanceof Error ? err.message : String(err)}`)
         flushAssistant()
         cancelPendingApprovals(false)
@@ -677,12 +714,16 @@ function startSession(
         emit({
           type: 'turn.end',
           ok: false,
-          interrupted: wasCancelling,
+          interrupted: isCancel,
           durationMs: Date.now() - startedAt,
           costUsd: null,
         })
         drainCancelledQueued()
-        settleInterruptWaiters(seq)
+        if (wasCancelling && !isCancel) {
+          rejectInterruptWaiters(seq, err instanceof Error ? err : new Error(String(err)))
+        } else {
+          settleInterruptWaiters(seq)
+        }
         startNextPrompt()
       },
     )
@@ -775,6 +816,7 @@ function startSession(
         await peer.request('session/set_model', { sessionId, modelId: opts.model }, { timeoutMs: controlTimeoutMs })
         if (exitEmitted || closing !== null) return
         currentModel = opts.model
+        currentEfforts = AGY_EFFORTS
       } catch (err) {
         if (exitEmitted || closing !== null) return
         const msg = err instanceof Error ? err.message : String(err)
@@ -863,6 +905,7 @@ function startSession(
       }
       if (!optionId) return false
       approvals.delete(approvalId)
+      pendingWireIds.delete(p.wireKey)
       p.resolve({ outcome: { outcome: 'selected', optionId } })
       return true
     },
@@ -908,7 +951,18 @@ function startSession(
       if (!ready) await readyPromise
       if (processExited || exitEmitted || closing !== null || !sessionId) throw new Error('agy process exited')
       await peer.request('session/set_model', { sessionId, modelId: model }, { timeoutMs: controlTimeoutMs })
-      if (!exitEmitted) currentModel = model
+      if (exitEmitted || closing !== null) return
+      currentModel = model
+      if (!sameList(AGY_EFFORTS, currentEfforts)) {
+        currentEfforts = AGY_EFFORTS
+        emit({
+          type: 'init',
+          nativeId: sessionId,
+          model: currentModel,
+          models: currentModels,
+          efforts: [...currentEfforts],
+        })
+      }
     },
     async setPermissionMode(mode) {
       if (!PERMISSION_MODES.includes(mode)) throw new Error('agy adapter: invalid permission mode')

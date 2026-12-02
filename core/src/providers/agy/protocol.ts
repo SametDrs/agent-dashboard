@@ -325,7 +325,7 @@ export function extractModels(res: SessionResult): { value: string; label: strin
 export function extractEfforts(configOptions: ConfigOption[] | null | undefined): string[] | undefined {
   if (!Array.isArray(configOptions)) return undefined
   const opt = configOptions.find((c) => c.id === 'thought_level' || c.category === 'thought_level')
-  if (!opt) return configOptions.length > 0 ? [] : undefined
+  if (!opt) return []
   if (!Array.isArray(opt.options)) return []
   const out: string[] = []
   for (const entry of opt.options) {
