@@ -1,15 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { PermissionMode } from '@shared/types';
+import type { PermissionMode, Provider, ProviderCapabilities, ProviderInfo } from '@shared/types';
 import { request } from '../coreStore';
 import { useT } from '../i18n';
+import { Mascot } from '../mascots';
 import { BypassConfirm } from './BypassConfirm';
 import { permissionModes } from './Composer';
 import { runCommand } from './ctlError';
 import type { Failure } from './ctlError';
+import { providerName } from './SessionGrid';
 
 const modelAliases = ['opus', 'sonnet', 'haiku'];
-const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+const providerOrder: Provider[] = ['claude', 'codex', 'agy'];
+const fallbackCapabilities: ProviderCapabilities = {
+  permissionModes: ['ask', 'acceptEdits', 'plan', 'bypass'],
+  liveModel: false, liveEffort: false, livePermissionMode: false, allowSession: false, chooseSessionId: false,
+};
 // Core limits (clientMsg.ts): cwd 4096, model 256 without a leading dash or NUL.
 const maxCwd = 4096;
 const maxModel = 256;
@@ -17,14 +23,20 @@ const hasNul = (value: string) => value.includes(String.fromCharCode(0));
 
 interface NewSessionProps {
   connected: boolean;
+  providers?: ProviderInfo[];
   onClose: () => void;
   /** Called with the new controlled session id. */
   onCreated: (sessionId: string) => void;
   onSettings: () => void;
 }
 
-export function NewSession({ connected, onClose, onCreated, onSettings }: NewSessionProps) {
+export function NewSession({ connected, providers = [], onClose, onCreated, onSettings }: NewSessionProps) {
   const t = useT();
+  const entries = providerOrder.map(item =>
+    providers.find(info => info.provider === item) ?? { provider: item, available: false, efforts: [], capabilities: fallbackCapabilities },
+  );
+  const firstAvailable = entries.find(item => item.available)?.provider;
+  const [provider, setProvider] = useState<Provider>(() => firstAvailable ?? 'claude');
   const [cwd, setCwd] = useState('');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
@@ -35,6 +47,13 @@ export function NewSession({ connected, onClose, onCreated, onSettings }: NewSes
   const [picking, setPicking] = useState(false);
   const mounted = useRef(true);
   const pickFolder = window.core?.pickFolder;
+  const current = entries.find(item => item.provider === provider) ?? entries[0];
+  const efforts = current.efforts;
+  const allowedModes = current.capabilities.permissionModes;
+  const activeEffort = effort && efforts.includes(effort) ? effort : '';
+  const activeMode = allowedModes.includes(permissionMode) ? permissionMode : (allowedModes[0] ?? 'ask');
+  const hasSuggestions = provider === 'claude';
+  const providerLabel = providerName[provider];
   const folder = cwd.trim();
   const modelName = model.trim();
   const cwdInvalid = folder.length > maxCwd || hasNul(folder);
@@ -44,6 +63,20 @@ export function NewSession({ connected, onClose, onCreated, onSettings }: NewSes
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+
+  useEffect(() => {
+    if (!current.available && firstAvailable && firstAvailable !== provider) setProvider(firstAvailable);
+  }, [current.available, firstAvailable, provider]);
+
+  function pickProvider(next: Provider) {
+    const info = entries.find(item => item.provider === next);
+    if (!info?.available) return;
+    setProvider(next);
+    if (effort && !info.efforts.includes(effort)) setEffort('');
+    if (!info.capabilities.permissionModes.includes(permissionMode)) {
+      setPermissionMode(info.capabilities.permissionModes[0] ?? 'ask');
+    }
+  }
 
   async function browse() {
     if (picking) return;
@@ -58,13 +91,13 @@ export function NewSession({ connected, onClose, onCreated, onSettings }: NewSes
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!folder || busy || cwdInvalid || modelInvalid) return;
+    if (!folder || busy || cwdInvalid || modelInvalid || !current.available) return;
     setBusy(true);
     setFailure(null);
     let created: string | undefined;
     const failed = await runCommand(async () => {
       const reply = await request({
-        type: 'ctlCreate', provider: 'claude', cwd: folder, model: modelName || null, effort: effort || null, permissionMode,
+        type: 'ctlCreate', provider, cwd: folder, model: modelName || null, effort: activeEffort || null, permissionMode: activeMode,
       });
       created = reply.sessionId;
       return reply;
@@ -81,23 +114,68 @@ export function NewSession({ connected, onClose, onCreated, onSettings }: NewSes
       <form className="settings" role="dialog" aria-modal="true" aria-labelledby="new-title" onSubmit={event => void submit(event)}>
         <div className="sh"><h3 id="new-title">{t('new.title')}</h3><button type="button" className="x" aria-label={t('new.close')} onClick={onClose}>×</button></div>
         <div className="sb newform">
+          <div className="prov-label" id="new-provider-label">{t('new.provider')}</div>
+          <div className="prov-picker" role="group" aria-labelledby="new-provider-label">
+            {entries.map(item => {
+              const p = item.provider;
+              const selected = provider === p && item.available;
+              return (
+                <div key={p} className={`prov-opt ${p}${selected ? ' on' : ''}${item.available ? '' : ' off'}`}>
+                  <button type="button" className="prov-pick" aria-pressed={selected} disabled={!item.available}
+                    onClick={() => pickProvider(p)}>
+                    <Mascot provider={p} size={24} />
+                    <span>{providerName[p]}</span>
+                  </button>
+                  {!item.available && (
+                    <div className="prov-missing">
+                      <span>{t('new.providerNotFound')}</span>
+                      <button type="button" className="linkbtn" onClick={onSettings}>{t('ctl.openSettings')}</button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
           <label htmlFor="new-cwd">{t('new.cwd')}</label>
           <div className="r">
             <input id="new-cwd" className="num wide" type="text" autoFocus value={cwd} onChange={event => setCwd(event.currentTarget.value)} />
             {pickFolder && <button type="button" className="btn" disabled={picking} onClick={() => void browse()}>{t('new.browse')}</button>}
           </div>
-          <label htmlFor="new-model">{t('new.model')}<small>{t('new.modelHint')}</small></label>
-          <input id="new-model" className="num wide" type="text" list="new-models" value={model} onChange={event => setModel(event.currentTarget.value)} />
-          <datalist id="new-models">{modelAliases.map(alias => <option key={alias} value={alias} />)}</datalist>
-          <label htmlFor="new-effort">{t('new.effort')}</label>
-          <select id="new-effort" value={effort} onChange={event => setEffort(event.currentTarget.value)}>
-            <option value="">{t('chat.default')}</option>
-            {efforts.map(value => <option key={value} value={value}>{value}</option>)}
-          </select>
+          <label htmlFor="new-model">{t('new.model')}<small>{t(hasSuggestions ? 'new.modelHint' : 'new.modelHintGeneric')}</small></label>
+          <input id="new-model" className="num wide" type="text" list={hasSuggestions ? 'new-models' : undefined}
+            value={model} onChange={event => setModel(event.currentTarget.value)} />
+          {hasSuggestions && <datalist id="new-models">{modelAliases.map(alias => <option key={alias} value={alias} />)}</datalist>}
+          {efforts.length > 0 ? (
+            <>
+              <label htmlFor="new-effort">{t('new.effort')}</label>
+              <select id="new-effort" value={activeEffort} onChange={event => setEffort(event.currentTarget.value)}>
+                <option value="">{t('chat.default')}</option>
+                {efforts.map(value => <option key={value} value={value}>{value}</option>)}
+              </select>
+            </>
+          ) : (
+            <>
+              <label>{t('new.effort')}</label>
+              <div className="cmuted">{t('composer.effortUnavailable', { provider: providerLabel })}</div>
+            </>
+          )}
           <label htmlFor="new-permission">{t('new.permission')}</label>
-          <select id="new-permission" value={permissionMode}
-            onChange={event => { if (event.currentTarget.value === 'bypass') setConfirmBypass(true); else setPermissionMode(event.currentTarget.value as PermissionMode); }}>
-            {permissionModes.map(mode => <option key={mode.value} value={mode.value}>{t(mode.label)}</option>)}
+          <select id="new-permission" value={activeMode}
+            onChange={event => {
+              const value = event.currentTarget.value as PermissionMode;
+              if (!allowedModes.includes(value)) return;
+              if (value === 'bypass') setConfirmBypass(true);
+              else setPermissionMode(value);
+            }}>
+            {permissionModes.map(mode => {
+              const supported = allowedModes.includes(mode.value);
+              return (
+                <option key={mode.value} value={mode.value} disabled={!supported}
+                  title={supported ? undefined : t('perm.notAvailable', { provider: providerLabel })}>
+                  {t(mode.label)}
+                </option>
+              );
+            })}
           </select>
           {cwdInvalid && <div className="cerr" role="alert">{t('new.cwdInvalid')}</div>}
           {modelInvalid && <div className="cerr" role="alert">{t('new.modelInvalid')}</div>}
@@ -109,12 +187,15 @@ export function NewSession({ connected, onClose, onCreated, onSettings }: NewSes
           )}
           <div className="opt">
             <button type="button" className="btn" onClick={onClose}>{t('new.cancel')}</button>
-            <button type="submit" className="btn primary" disabled={!connected || busy || !folder || cwdInvalid || modelInvalid}>{busy ? t('new.creating') : t('new.create')}</button>
+            <button type="submit" className="btn primary" disabled={!connected || busy || !folder || cwdInvalid || modelInvalid || !current.available}>
+              {busy ? t('new.creating') : t('new.create')}
+            </button>
           </div>
         </div>
       </form>
       {confirmBypass && (
-        <BypassConfirm onCancel={() => setConfirmBypass(false)} onConfirm={() => { setConfirmBypass(false); setPermissionMode('bypass'); }} />
+        <BypassConfirm provider={provider} onCancel={() => setConfirmBypass(false)}
+          onConfirm={() => { setConfirmBypass(false); setPermissionMode('bypass'); }} />
       )}
     </div>
   );

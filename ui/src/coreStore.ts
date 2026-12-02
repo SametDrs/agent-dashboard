@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type {
-  Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, Limits, ServerMsg, ServerSettings, Session,
+  Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
 } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
@@ -21,6 +21,7 @@ export interface DashState {
   daily: DailyTokens[];
   settings: ServerSettings | null;
   controlled: ControlledSession[];
+  providers: ProviderInfo[];
   /** Filled only for sessions the UI subscribed to (chatSubscribe). */
   chat: Record<string, ChatState>;
   connected: boolean;
@@ -40,6 +41,7 @@ export const initialDashState: DashState = {
   daily: [],
   settings: null,
   controlled: [],
+  providers: [],
   chat: {},
   connected: false,
   snapshotEpoch: 0,
@@ -57,9 +59,9 @@ function upsert<T extends { id: string }>(items: T[], item: T) {
 export function dashReducer(state: DashState, message: ServerMsg): DashState {
   switch (message.type) {
     case 'snapshot': {
-      const { sessions, agents, limits, daily, settings, controlled } = message;
+      const { sessions, agents, limits, daily, settings, controlled, providers } = message;
       // chat is dropped: the new port has no chat subscriptions, the views subscribe again.
-      return { ...initialDashState, sessions, agents, limits, daily, settings, controlled, connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
+      return { ...initialDashState, sessions, agents, limits, daily, settings, controlled, providers, connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
     }
     case 'session':
       return { ...state, sessions: upsert(state.sessions, message.session) };
@@ -79,6 +81,8 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
       return { ...state, daily: message.daily };
     case 'settings':
       return { ...state, settings: message.settings };
+    case 'providers':
+      return { ...state, providers: message.providers };
     case 'ctl':
       return { ...state, controlled: upsert(state.controlled, message.session) };
     case 'chat': {

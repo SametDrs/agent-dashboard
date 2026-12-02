@@ -5,7 +5,7 @@ import { AgentGrid } from './components/AgentGrid';
 import { formatDuration, isLive } from './components/AgentCard';
 import { LimitCards } from './components/LimitCards';
 import {
-  contextColor, countStatuses, formatContext, formatStart, projectName, providerName, SessionGrid, workspaceKey,
+  contextColor, controlledLinks, countStatuses, formatContext, formatStart, projectName, providerName, SessionGrid, workspaceKey,
 } from './components/SessionGrid';
 import type { SessionEntry } from './components/SessionGrid';
 import { ChatView } from './components/ChatView';
@@ -160,7 +160,7 @@ function AppBody() {
   const t = useT();
   const tRef = useRef(t);
   tRef.current = t;
-  const { agents, sessions, limits, daily, settings, connected, controlled } = useCore();
+  const { agents, sessions, limits, daily, settings, connected, controlled, providers } = useCore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [chatId, setChatId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -182,10 +182,7 @@ function AppBody() {
     agents.some(agent => agent.provider === 'codex' && isLive(agent));
   const target = terminalTarget(dialog, agents, sessions, now, t);
   const threshold = settings?.limitPct ?? DEFAULT_SETTINGS.limitPct;
-  const controlledLinks = useMemo(
-    () => new Map(controlled.filter(item => item.provider === 'claude').map(item => [`claude:${item.nativeId}`, item.id] as const)),
-    [controlled],
-  );
+  const links = useMemo(() => controlledLinks(controlled), [controlled]);
   const pickReader = (id: string | null) => { setChatId(null); setSelectedId(id); };
   // Pending approvals of all controlled sessions, oldest first.
   const pendingAll = useMemo(
@@ -281,13 +278,13 @@ function AppBody() {
           <SessionHeader selected={selected} active={active} onOpen={id => setDialog({ type: 'session', id, tab: 'conv' })} />
           {selected ? <AgentGrid key={selected.session.id} entry={selected} now={now} today={today}
             onOpen={(id, tab) => setDialog({ type: 'agent', id, tab })} /> :
-            <SessionGrid entries={active} onPick={setSelectedId} controlled={controlledLinks} onPickChat={setChatId} />}
+            <SessionGrid entries={active} onPick={setSelectedId} controlled={links} onPickChat={setChatId} />}
         </>}
       </main>
       {target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab} onClose={closeDialog} />}
       {dialog?.type === 'settings' && <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
         onClose={closeDialog} onUsage={() => setDialog({ type: 'usage' })} />}
-      {dialog?.type === 'new' && <NewSession connected={connected} onClose={closeDialog} onSettings={openSettings}
+      {dialog?.type === 'new' && <NewSession connected={connected} providers={providers} onClose={closeDialog} onSettings={openSettings}
         onCreated={id => { setChatId(id); closeDialog(); }} />}
       {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
       <PendingBadge count={pendingCount} onOpen={() => { setChatId(pendingAll[0].sessionId); closeDialog(); }} />

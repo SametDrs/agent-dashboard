@@ -105,3 +105,18 @@ test('the bridge confirmation mentions where the bridge writes', () => {
   fireEvent.click(screen.getByRole('checkbox', { name: 'Claude statusline bridge' }));
   expect(screen.getByRole('alertdialog').textContent).toContain('~/.claude/agent-dashboard/statusline/');
 });
+
+test('codexPath and agyPath inputs commit trimmed values', () => {
+  render(<Settings {...props} settings={snapshot} />);
+  const codexInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'Codex CLI path' });
+  fireEvent.change(codexInput, { target: { value: '  C:/bin/codex.exe  ' } });
+  fireEvent.blur(codexInput);
+  expect(send).toHaveBeenCalledWith({ type: 'settings', settings: { ...snapshot, codexPath: 'C:/bin/codex.exe' } });
+  const agyInput = screen.getByRole<HTMLInputElement>('textbox', { name: 'agy CLI path' });
+  fireEvent.change(agyInput, { target: { value: '  C:/bin/agy.exe  ' } });
+  fireEvent.blur(agyInput);
+  expect(send).toHaveBeenCalledWith({
+    type: 'settings',
+    settings: { ...snapshot, codexPath: 'C:/bin/codex.exe', agyPath: 'C:/bin/agy.exe' },
+  });
+});

@@ -1,43 +1,81 @@
 import { useState } from 'react';
-import type { ApprovalAnswer, PendingApproval } from '@shared/types';
+import type { ApprovalAnswer, PendingApproval, Provider, Question } from '@shared/types';
 import { request } from '../coreStore';
 import { useT } from '../i18n';
 import { runCommand } from './ctlError';
 import type { Failure } from './ctlError';
 import { diffLineClass } from './DiffView';
+import { providerName } from './SessionGrid';
 
-interface Question { question: string; header: string; multiSelect: boolean; options: { label: string; description: string }[] }
+interface ShellInfo { command: string; cwd: string; reason: string; parsed: boolean }
+interface EditInfo { diff: string; reason: string }
 
-/** The question list of AskUserQuestion (detail is its pretty-printed JSON); anything unexpected is skipped. */
-export function parseQuestions(detail: string): Question[] {
-  try {
-    const value: unknown = JSON.parse(detail);
-    if (!Array.isArray(value)) return [];
-    return value.flatMap((entry: unknown) => {
-      if (!entry || typeof entry !== 'object') return [];
-      const { question, header, multiSelect, options } = entry as Record<string, unknown>;
-      if (typeof question !== 'string' || !question) return [];
-      const list = Array.isArray(options) ? options : [];
-      return [{
-        question, header: typeof header === 'string' ? header : '', multiSelect: multiSelect === true,
-        options: list.flatMap((option: unknown) => {
-          if (!option || typeof option !== 'object') return [];
-          const { label, description } = option as Record<string, unknown>;
-          return typeof label === 'string' ? [{ label, description: typeof description === 'string' ? description : '' }] : [];
-        }),
-      }];
-    });
-  } catch {
-    return [];
+function parseShell(approval: PendingApproval): ShellInfo | null {
+  if (approval.kind !== 'tool' || approval.tool !== 'shell') return null;
+  let command = '';
+  let cwd = '';
+  let reason = '';
+  let parsed = false;
+  if (approval.detail) {
+    try {
+      const value: unknown = JSON.parse(approval.detail);
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const rec = value as Record<string, unknown>;
+        if (typeof rec.command === 'string') command = rec.command;
+        else if (Array.isArray(rec.command)) command = rec.command.filter((x): x is string => typeof x === 'string').join(' ');
+        if (typeof rec.cwd === 'string') cwd = rec.cwd;
+        if (typeof rec.reason === 'string') reason = rec.reason;
+        parsed = Boolean(command || cwd || reason);
+      }
+    } catch { /* plain text detail */ }
   }
+  if (!command && approval.summary && approval.summary !== 'shell') command = approval.summary;
+  if (!command && !cwd && !reason) return null;
+  return { command, cwd, reason, parsed };
+}
+
+function parseEdit(approval: PendingApproval): EditInfo | null {
+  if (approval.kind !== 'tool' || approval.tool !== 'edit' || !approval.detail) return null;
+  try {
+    const value: unknown = JSON.parse(approval.detail);
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const rec = value as Record<string, unknown>;
+      const reason = typeof rec.reason === 'string' ? rec.reason : '';
+      if (typeof rec.diff === 'string') return { diff: rec.diff, reason };
+      if (Array.isArray(rec.changes)) {
+        const parts = rec.changes.flatMap(entry => {
+          if (!entry || typeof entry !== 'object') return [];
+          const { path, diff } = entry as { path?: unknown; diff?: unknown };
+          const header = typeof path === 'string' && path ? `--- ${path}\n` : '';
+          return typeof diff === 'string' && diff ? [`${header}${diff}`] : [];
+        });
+        if (parts.length) return { diff: parts.join('\n'), reason };
+      }
+      if (rec.changes && typeof rec.changes === 'object' && !Array.isArray(rec.changes)) {
+        const parts = Object.entries(rec.changes as Record<string, unknown>).flatMap(([path, entry]) => {
+          if (!entry || typeof entry !== 'object') return [];
+          const diff = (entry as { diff?: unknown }).diff;
+          return typeof diff === 'string' && diff ? [`--- ${path}\n${diff}`] : [];
+        });
+        if (parts.length) return { diff: parts.join('\n'), reason };
+      }
+    }
+  } catch { /* detail is already unified diff text */ }
+  return { diff: approval.detail, reason: '' };
+}
+
+function DiffBlock({ text }: { text: string }) {
+  return (
+    <div className="diff approval-detail">
+      {text.split(/\r?\n/).map((line, index) => <div className={diffLineClass(line)} key={index}>{line || '\u00a0'}</div>)}
+    </div>
+  );
 }
 
 function Detail({ text }: { text: string }) {
   if (!text) return null;
-  const isDiff = /^@@/m.test(text);
-  return isDiff
-    ? <div className="diff approval-detail">{text.split(/\r?\n/).map((line, index) => <div className={diffLineClass(line)} key={index}>{line || ' '}</div>)}</div>
-    : <pre className="approval-detail">{text}</pre>;
+  const isDiff = /^(?:@@|diff --git |--- |\+\+\+ )/m.test(text);
+  return isDiff ? <DiffBlock text={text} /> : <pre className="approval-detail">{text}</pre>;
 }
 
 /** Core limits (clientMsg.ts): reason/answer texts 4000, at most 32 answers. */
@@ -48,51 +86,56 @@ function QuestionForm({ approvalId, questions, onSubmit, disabled }: { approvalI
   const t = useT();
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
-  const answerFor = (q: Question) => other[q.question]?.trim() || (picked[q.question] ?? []).join(', ');
+  const answerFor = (q: Question) => (q.allowOther ? other[q.id]?.trim() : '') || (picked[q.id] ?? []).join(', ');
   const complete = questions.every(q => answerFor(q) !== '');
-  const valid = questions.length <= maxAnswers && questions.every(q => q.question.length <= maxText && answerFor(q).length <= maxText);
+  const valid = questions.length <= maxAnswers && questions.every(q => q.id.length <= maxText && answerFor(q).length <= maxText);
 
   function toggle(q: Question, label: string) {
     setPicked(current => {
-      const now = current[q.question] ?? [];
+      const now = current[q.id] ?? [];
       const next = !q.multiSelect ? [label] : now.includes(label) ? now.filter(l => l !== label) : [...now, label];
-      return { ...current, [q.question]: next };
+      return { ...current, [q.id]: next };
     });
     // A picked option replaces a typed "Other" answer, for single and multi select alike.
-    setOther(current => ({ ...current, [q.question]: '' }));
+    setOther(current => ({ ...current, [q.id]: '' }));
   }
 
   return (
     <>
       {questions.map((q, index) => (
-        <fieldset className="aq" key={q.question} disabled={disabled}>
+        <fieldset className="aq" key={q.id} disabled={disabled}>
           <legend>{q.header ? `${q.header}: ` : ''}{q.question}</legend>
           {q.options.map(option => (
-            <label key={option.label} className="aopt" title={option.description}>
-              <input type={q.multiSelect ? 'checkbox' : 'radio'} name={`${approvalId}-q${index}`} checked={(picked[q.question] ?? []).includes(option.label) && !other[q.question]?.trim()}
+            <label key={option.label} className="aopt" title={option.description ?? undefined}>
+              <input type={q.multiSelect ? 'checkbox' : 'radio'} name={`${approvalId}-q${index}`}
+                checked={(picked[q.id] ?? []).includes(option.label) && !(q.allowOther && other[q.id]?.trim())}
                 onChange={() => toggle(q, option.label)} />
               {option.label}
             </label>
           ))}
-          <input type="text" className="num wide" aria-label={t('approval.other')} placeholder={t('approval.other')} value={other[q.question] ?? ''}
-            onChange={event => { const text = event.currentTarget.value; setOther(current => ({ ...current, [q.question]: text })); }} />
+          {q.allowOther && (
+            <input type="text" className="num wide" aria-label={t('approval.other')} placeholder={t('approval.other')} value={other[q.id] ?? ''}
+              onChange={event => { const text = event.currentTarget.value; setOther(current => ({ ...current, [q.id]: text })); }} />
+          )}
         </fieldset>
       ))}
       {!valid && <div className="cerr" role="alert">{t('approval.invalid')}</div>}
       <button type="button" className="btn primary" disabled={disabled || !complete || !valid}
-        onClick={() => onSubmit(Object.fromEntries(questions.map(q => [q.question, answerFor(q)])))}>{t('approval.sendAnswer')}</button>
+        onClick={() => onSubmit(Object.fromEntries(questions.map(q => [q.id, answerFor(q)])))}>{t('approval.sendAnswer')}</button>
     </>
   );
 }
 
 /** One pending approval. The card disappears when core's ctl update drops it from `pending`. */
-export function ApprovalCard({ approval }: { approval: PendingApproval }) {
+export function ApprovalCard({ approval, provider }: { approval: PendingApproval; provider?: Provider }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState('');
   const [failure, setFailure] = useState<Failure | null>(null);
   const { kind } = approval;
-  const questions = kind === 'question' ? parseQuestions(approval.detail) : [];
+  const questions = kind === 'question' ? (approval.questions ?? []) : [];
+  const shell = parseShell(approval);
+  const edit = parseEdit(approval);
 
   async function answer(body: ApprovalAnswer) {
     if (busy || reasonTooLong) return;
@@ -105,13 +148,32 @@ export function ApprovalCard({ approval }: { approval: PendingApproval }) {
 
   const reasonTooLong = reason.trim().length > maxText;
   const deny = () => answer(reason.trim() ? { decision: 'deny', message: reason.trim() } : { decision: 'deny' });
-  const title = kind === 'plan' ? t('approval.plan') : kind === 'question' ? t('approval.question') : t('approval.tool', { tool: approval.tool });
+  const title = kind === 'plan'
+    ? t('approval.plan')
+    : kind === 'question'
+      ? (provider ? t('approval.question', { provider: providerName[provider] }) : t('approval.questionGeneric'))
+      : t('approval.tool', { tool: approval.tool });
 
   return (
     <div className={`approval ${kind}`} role="group" aria-label={title}>
       <div className="atitle">{title}</div>
-      {kind !== 'plan' && approval.summary && <div className="asummary">{approval.summary}</div>}
-      {kind === 'tool' && approval.detail && <details><summary>{t('approval.details')}</summary><Detail text={approval.detail} /></details>}
+      {kind !== 'plan' && approval.summary && !shell && <div className="asummary">{approval.summary}</div>}
+      {shell && (
+        <div className="ashell">
+          {shell.command && <pre className="ashell-cmd">{shell.command}</pre>}
+          {shell.cwd && <div className="ashell-meta"><span className="ashell-lbl">{t('approval.cwd')}</span> <code>{shell.cwd}</code></div>}
+          {shell.reason && <div className="ashell-meta"><span className="ashell-lbl">{t('approval.reasonLabel')}</span> <span>{shell.reason}</span></div>}
+        </div>
+      )}
+      {edit && (
+        <>
+          {edit.reason && <div className="ashell-meta"><span className="ashell-lbl">{t('approval.reasonLabel')}</span> <span>{edit.reason}</span></div>}
+          <DiffBlock text={edit.diff} />
+        </>
+      )}
+      {kind === 'tool' && !edit && (!shell || !shell.parsed) && approval.detail && (
+        <details><summary>{t('approval.details')}</summary><Detail text={approval.detail} /></details>
+      )}
       {kind === 'plan' && <Detail text={approval.detail} />}
       {kind === 'question' && (questions.length
         ? <QuestionForm approvalId={approval.id} questions={questions} disabled={busy} onSubmit={answers => void answer({ decision: 'answer', answers })} />

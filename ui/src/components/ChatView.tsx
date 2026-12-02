@@ -4,9 +4,15 @@ import { useT } from '../i18n';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatItems } from './ChatItems';
 import { Composer, currentModel } from './Composer';
-import { projectName } from './SessionGrid';
+import { projectName, providerName } from './SessionGrid';
 
 const pinnedSlack = 40;
+
+export function formatTokenCount(value: number) {
+  if (value < 1000) return String(Math.round(value));
+  const k = Math.round((value / 1000) * 10) / 10;
+  return Number.isInteger(k) ? `${k}k` : `${k.toFixed(1)}k`;
+}
 
 export function ChatView({ sessionId, onSettings }: { sessionId: string; onSettings: () => void }) {
   const t = useT();
@@ -47,12 +53,21 @@ export function ChatView({ sessionId, onSettings }: { sessionId: string; onSetti
     <section className="chatview" aria-label={session.title}>
       <header className="chathead">
         <div>
-          <h2>{session.title || projectName(session.cwd)}</h2>
+          <div className="chathead-title">
+            <h2>{session.title || projectName(session.cwd)}</h2>
+            <span className={`badge pbadge ${session.provider}`}>{providerName[session.provider]}</span>
+          </div>
           <div className="meta">
             <span title={session.cwd}>{projectName(session.cwd)}</span>
             <span><b>{model}</b></span>
             <span className={`cstatus ${session.status}`}><i />{t(`chat.status.${session.status}`)}</span>
-            {session.costUsd !== null && <span>{t('chat.cost')} <b>${session.costUsd.toFixed(4)}</b></span>}
+            {session.tokens != null && session.contextWindow != null && (
+              <span>{t('chat.context')} <b>{formatTokenCount(session.tokens)} / {formatTokenCount(session.contextWindow)}</b></span>
+            )}
+            {session.tokens != null && session.contextWindow == null && (
+              <span>{t('chat.tokens')} <b>{formatTokenCount(session.tokens)}</b></span>
+            )}
+            {session.costUsd != null && <span>{t('chat.cost')} <b>${session.costUsd.toFixed(4)}</b></span>}
           </div>
         </div>
       </header>
@@ -66,12 +81,12 @@ export function ChatView({ sessionId, onSettings }: { sessionId: string; onSetti
             onClick={() => send({ type: 'chatOlder', sessionId, beforeSeq: items[0].seq })}>{t('chat.loadOlder')}</button>
         )}
         {!items.length && !delta && <div className="empty">{t('chat.empty')}</div>}
-        <ChatItems items={items} live={session.status === 'running' || session.status === 'waiting'} />
+        <ChatItems items={items} live={session.status === 'running' || session.status === 'waiting'} provider={session.provider} />
         {delta && <div className="msg assistant delta">{delta}</div>}
       </div>
       {/* Pinned above the composer, outside the scroll area, so a pending approval cannot scroll away. */}
       <div className="chat-approvals" data-slot="approvals" aria-label={t('chat.approvals')}>
-        {session.pending.map(approval => <ApprovalCard key={approval.id} approval={approval} />)}
+        {session.pending.map(approval => <ApprovalCard key={approval.id} approval={approval} provider={session.provider} />)}
       </div>
       <Composer session={session} onSettings={onSettings} />
     </section>

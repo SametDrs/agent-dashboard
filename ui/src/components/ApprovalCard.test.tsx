@@ -64,12 +64,12 @@ test('plan card', () => {
 });
 
 const questions = [
-  { question: 'Color?', header: 'Renk', multiSelect: false, options: [{ label: 'Red', description: '' }, { label: 'Blue', description: '' }] },
-  { question: 'Size?', header: 'Size', multiSelect: false, options: [{ label: 'S', description: '' }] },
+  { id: 'Color?', question: 'Color?', header: 'Renk', multiSelect: false, allowOther: true, options: [{ label: 'Red', description: null }, { label: 'Blue', description: null }] },
+  { id: 'Size?', question: 'Size?', header: 'Size', multiSelect: false, allowOther: true, options: [{ label: 'S', description: null }] },
 ];
 
 test('question card sends answers keyed by question text', () => {
-  render(<ApprovalCard approval={approval({ kind: 'question', tool: 'AskUserQuestion', detail: JSON.stringify(questions) })} />);
+  render(<ApprovalCard approval={approval({ kind: 'question', tool: 'AskUserQuestion', questions })} />);
   const send = screen.getByRole('button', { name: 'Send answer' }) as HTMLButtonElement;
   expect(send.disabled).toBe(true);
   fireEvent.click(screen.getByRole('radio', { name: 'Blue' }));
@@ -82,10 +82,42 @@ test('question card sends answers keyed by question text', () => {
   });
 });
 
+test('question answers keyed by id', () => {
+  const qs = [
+    { id: 'q_color', question: 'Pick a color', header: 'Color', multiSelect: false, allowOther: false, options: [{ label: 'Green', description: 'leaf' }] },
+    { id: 'q_note', question: 'Add note', header: null, multiSelect: false, allowOther: true, options: [{ label: 'None', description: null }] },
+  ];
+  render(<ApprovalCard approval={approval({ kind: 'question', tool: 'requestUserInput', detail: 'ignored', questions: qs })} />);
+  expect(screen.getAllByRole('textbox', { name: 'Other' })).toHaveLength(1);
+  fireEvent.click(screen.getByRole('radio', { name: 'Green' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Other' }), { target: { value: 'fast' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send answer' }));
+  expect(request).toHaveBeenLastCalledWith({
+    type: 'ctlApprove', sessionId: 'c1', approvalId: 'a1',
+    answer: { decision: 'answer', answers: { q_color: 'Green', q_note: 'fast' } },
+  });
+});
+
 test('an unreadable question list still offers Deny only', () => {
-  render(<ApprovalCard approval={approval({ kind: 'question', detail: 'not json' })} />);
+  render(<ApprovalCard approval={approval({ kind: 'question', detail: JSON.stringify(questions) })} />);
   expect(screen.queryByRole('button', { name: 'Send answer' })).toBeNull();
   expect(screen.getByRole('button', { name: 'Deny' })).toBeTruthy();
+});
+
+test('shell card shows command and reason', () => {
+  const detail = JSON.stringify({ command: 'npm test', cwd: 'C:/work/demo', reason: 'Run unit tests' });
+  render(<ApprovalCard approval={approval({ tool: 'shell', summary: 'npm test', detail })} />);
+  expect(screen.getByText('npm test')).toBeTruthy();
+  expect(screen.getByText('C:/work/demo')).toBeTruthy();
+  expect(screen.getByText('Run unit tests')).toBeTruthy();
+});
+
+test('edit card shows diff with DiffView classes', () => {
+  const detail = '--- a/x.ts\n+++ b/x.ts\n-old\n+new';
+  const { container } = render(<ApprovalCard approval={approval({ tool: 'edit', summary: 'x.ts', detail })} />);
+  expect(container.querySelector('.diff .h')?.textContent).toBe('--- a/x.ts');
+  expect(container.querySelector('.diff .d')?.textContent).toBe('-old');
+  expect(container.querySelector('.diff .a')?.textContent).toBe('+new');
 });
 
 test('buttons disable after click and come back after a failed reply', async () => {
@@ -104,8 +136,8 @@ test('buttons disable after click and come back after a failed reply', async () 
 });
 
 test('picking a checkbox option clears the typed Other answer and radio names are per card', () => {
-  const multi = [{ question: 'Pick?', header: '', multiSelect: true, options: [{ label: 'A', description: '' }, { label: 'B', description: '' }] }];
-  render(<ApprovalCard approval={approval({ kind: 'question', detail: JSON.stringify(multi) })} />);
+  const multi = [{ id: 'Pick?', question: 'Pick?', header: null, multiSelect: true, allowOther: true, options: [{ label: 'A', description: null }, { label: 'B', description: null }] }];
+  render(<ApprovalCard approval={approval({ kind: 'question', questions: multi })} />);
   const other = screen.getByLabelText<HTMLInputElement>('Other');
   fireEvent.change(other, { target: { value: 'custom' } });
   fireEvent.click(screen.getByLabelText('A'));
@@ -113,7 +145,7 @@ test('picking a checkbox option clears the typed Other answer and radio names ar
   fireEvent.click(screen.getByRole('button', { name: 'Send answer' }));
   expect(request).toHaveBeenLastCalledWith({ type: 'ctlApprove', sessionId: 'c1', approvalId: 'a1', answer: { decision: 'answer', answers: { 'Pick?': 'A' } } });
   cleanup();
-  render(<ApprovalCard approval={approval({ kind: 'question', detail: JSON.stringify(questions) })} />);
+  render(<ApprovalCard approval={approval({ kind: 'question', questions })} />);
   expect(screen.getByLabelText('Red').getAttribute('name')).toBe('a1-q0');
 });
 

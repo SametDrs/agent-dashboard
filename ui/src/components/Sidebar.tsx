@@ -47,12 +47,12 @@ function ControlledItem({ session, selected, onPick }: { session: ControlledSess
   const pick = () => onPick(session.id);
   const status = t(`chat.status.${session.status}`);
   return (
-    <div className={`sess ctl${selected ? ' on' : ''}`} data-c={session.id} role="button" tabIndex={0}
+    <div className={`sess ctl ${session.provider}${selected ? ' on' : ''}`} data-c={session.id} role="button" tabIndex={0}
       aria-current={selected ? 'page' : undefined} onClick={pick} onKeyDown={event => activateOnKey(event, pick)}>
       <Mascot provider={session.provider} />
       <div style={{ minWidth: 0 }}>
         <div className="t">{session.title || projectName(session.cwd)}</div>
-        <div className="s">{projectName(session.cwd)}</div>
+        <div className="s">{providerName[session.provider]} · {projectName(session.cwd)}</div>
       </div>
       <span className={`cdot ${session.status}`} role="img" aria-label={status} title={status} />
     </div>

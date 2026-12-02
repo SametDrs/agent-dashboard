@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import type { KeyboardEvent } from 'react';
-import type { Agent, AgentStatus, Session } from '@shared/types';
+import type { Agent, AgentStatus, ControlledSession, Session } from '@shared/types';
 import { Mascot } from '../mascots';
 import { formatTokens } from './AgentCard';
 import { useT } from '../i18n';
@@ -68,6 +68,15 @@ const statusCounts: [AgentStatus, string, 'status.run' | 'status.stuckShort' | '
 
 /** reader session id -> controlled session id, for sessions this app started. */
 export type ControlledLinks = ReadonlyMap<string, string>;
+
+/** Maps `${provider}:${nativeId}` -> controlled session id for every provider whose nativeId is known. */
+export function controlledLinks(controlled: readonly ControlledSession[]): ControlledLinks {
+  return new Map(
+    controlled
+      .filter(item => item.nativeId !== '')
+      .map(item => [`${item.provider}:${item.nativeId}`, item.id] as const),
+  );
+}
 
 function SessionCard({ entry, onPick, controlledId, onPickChat }: {
   entry: SessionEntry; onPick: (id: string) => void; controlledId?: string; onPickChat?: (id: string) => void;

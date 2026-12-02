@@ -97,3 +97,25 @@ test('a message over the core limit cannot be sent', () => {
   fireEvent.keyDown(box, { key: 'Enter' });
   expect(request).not.toHaveBeenCalled();
 });
+
+test('effort hidden when provider has none', () => {
+  render(<Composer session={controlledSession({ provider: 'agy', efforts: [], effort: null })} onSettings={() => {}} />);
+  expect(screen.queryByLabelText('Effort')).toBeNull();
+  expect(screen.getByText('Effort not available for agy')).toBeTruthy();
+});
+
+test('codex disables acceptEdits', () => {
+  const codex = controlledSession({
+    provider: 'codex',
+    capabilities: { permissionModes: ['ask', 'bypass'], liveModel: true, liveEffort: true, livePermissionMode: true, allowSession: true, chooseSessionId: false },
+  });
+  render(<Composer session={codex} onSettings={() => {}} />);
+  const select = screen.getByLabelText<HTMLSelectElement>('Permissions');
+  const acceptEdits = select.querySelector<HTMLOptionElement>('option[value="acceptEdits"]')!;
+  const plan = select.querySelector<HTMLOptionElement>('option[value="plan"]')!;
+  const bypass = select.querySelector<HTMLOptionElement>('option[value="bypass"]')!;
+  expect(acceptEdits.disabled).toBe(true);
+  expect(acceptEdits.title).toBe('Not available for Codex');
+  expect(plan.disabled).toBe(true);
+  expect(bypass.disabled).toBe(false);
+});
