@@ -13,12 +13,14 @@ import { createClaudeAdapter } from './providers/claude/adapter';
 import { createCodexAdapter } from './providers/codex/adapter';
 import { binarySearchPath, resolveAgyBinary, resolveClaudeBinary, resolveCodexBinary } from './providers/resolveBinary';
 import type { ProviderAdapter } from './providers/types';
-import { parseCtlMsg, isCtlType, type CtlClientMsg } from './sessions/clientMsg';
+import { isCtlType, isRequestId, parseCtlMsg, type CtlClientMsg } from './sessions/clientMsg';
 import { SessionManager, type CtlFailure } from './sessions/manager';
 import { createSessionRepo } from './sessions/repo';
 import { loadSettings, parseSettings, saveSettings } from './settings';
 import { Store } from './store';
 import { DashboardWatcher, localDay } from './watcher';
+import { existingWorkspacePath } from './workspaces/path';
+import { createWorkspaceRepo, type WorkspaceRepo } from './workspaces/repo';
 
 export interface CoreClient {
   send(msg: ServerMsg): void;
@@ -46,6 +48,8 @@ const resolveProviderBinary = {
 
 const pageSize = 500;
 const maxSubscriptions = 64;
+const recentFolderLimit = 10;
+type WorkspaceCommand = Extract<CtlClientMsg, { type: `ctlWorkspace${string}` }>;
 
 function lowerBound(lines: ConvLine[], seq: number) {
   let lo = 0, hi = lines.length;
@@ -81,6 +85,7 @@ export class CoreHub {
   /** The bridge state the user asked for; settings.statuslineBridge turns true only once installed. */
   private bridgeWanted = false;
   private db: AppDb | undefined;
+  private workspaces: WorkspaceRepo | undefined;
   private daily: DailyTokens | undefined;
   private watcher: DashboardWatcher | undefined;
   private poller: AgyUsagePoller | undefined;
@@ -107,6 +112,7 @@ export class CoreHub {
     };
     this.store = new Store(
       () => this.daily?.last7(localDay(Date.now())) ?? [], () => this.manager?.list() ?? [], () => this.providerInfos(),
+      () => this.workspaces?.list() ?? [],
     );
   }
 
@@ -326,6 +332,53 @@ export class CoreHub {
     }
   };
 
+  private publishWorkspaces = () => {
+    this.broadcast({ type: 'workspaces', workspaces: this.workspaces!.list() });
+  };
+
+  private workspaceReply(msg: WorkspaceCommand): Extract<ServerMsg, { type: 'ctlReply' }> {
+    const repo = this.workspaces!;
+    const reply = { type: 'ctlReply', requestId: msg.requestId } as const;
+    let workspaceId: string;
+    try {
+      switch (msg.type) {
+        case 'ctlWorkspaceList':
+          return { ...reply, ok: true, workspaces: repo.list() };
+        case 'ctlWorkspaceRecent':
+          // The repository orders by lastUsedAt descending, then id ascending.
+          return { ...reply, ok: true, recentFolders: repo.list().slice(0, recentFolderLimit) };
+        case 'ctlWorkspaceAdd': {
+          const folder = existingWorkspacePath(msg.path);
+          if (!folder) return { ...reply, ok: false, error: 'invalid-cwd' };
+          workspaceId = repo.upsert(folder, Date.now()).id;
+          break;
+        }
+        case 'ctlWorkspaceRename': {
+          const workspace = repo.rename(msg.workspaceId, msg.name);
+          if (!workspace) return { ...reply, ok: false, error: 'unknown-workspace' };
+          workspaceId = workspace.id;
+          break;
+        }
+        case 'ctlWorkspaceArchive': {
+          const result = repo.archive(msg.workspaceId);
+          if (result === 'missing') return { ...reply, ok: false, error: 'unknown-workspace' };
+          if (result === 'busy') return { ...reply, ok: false, error: 'busy' };
+          workspaceId = msg.workspaceId;
+          break;
+        }
+      }
+    } catch (error) {
+      console.error(`CoreHub: ${msg.type} failed:`, error);
+      return { ...reply, ok: false, error: 'busy' };
+    }
+    try {
+      this.publishWorkspaces();
+    } catch (error) {
+      console.error('CoreHub: workspace publication failed:', error);
+    }
+    return { ...reply, ok: true, workspaceId };
+  }
+
   private receiveCtl(client: CoreClient, msg: CtlClientMsg) {
     const manager = this.manager!;
     // Only ctl requests get a ctlReply; chat messages answer with chat pages.
@@ -357,6 +410,13 @@ export class CoreHub {
     };
     try {
       switch (msg.type) {
+        case 'ctlWorkspaceList':
+        case 'ctlWorkspaceRecent':
+        case 'ctlWorkspaceAdd':
+        case 'ctlWorkspaceRename':
+        case 'ctlWorkspaceArchive':
+          answer(this.workspaceReply(msg));
+          return;
         case 'ctlCreate': {
           const { requestId } = msg;
           manager.create(msg).then(
@@ -409,13 +469,14 @@ export class CoreHub {
 
   private receive(client: CoreClient, cursors: Map<string, number>, msg: unknown) {
     if (!msg || typeof msg !== 'object' || !('type' in msg)) return;
-    if (isCtlType(msg.type)) {
+    const isControlRequest = typeof msg.type === 'string' && msg.type.startsWith('ctl');
+    if (isControlRequest || isCtlType(msg.type)) {
       const ctl = parseCtlMsg(msg);
       if (ctl) {
         if (this.manager) this.receiveCtl(client, ctl);
-      } else if (msg.type.startsWith('ctl') && 'requestId' in msg && Number.isSafeInteger(msg.requestId) && (msg.requestId as number) >= 0) {
+      } else if (isControlRequest && 'requestId' in msg && isRequestId(msg.requestId)) {
         // An invalid ctl request with a usable id is answered, so the client does not wait for its timeout.
-        this.send(client, { type: 'ctlReply', requestId: msg.requestId as number, ok: false, error: 'invalid-input' });
+        this.send(client, { type: 'ctlReply', requestId: msg.requestId, ok: false, error: 'invalid-input' });
       }
       // Other invalid controlled-session messages are ignored.
       return;
@@ -443,7 +504,7 @@ export class CoreHub {
       } else if (msg.type === 'older' && 'beforeSeq' in msg &&
           typeof msg.beforeSeq === 'number' && Number.isSafeInteger(msg.beforeSeq)) {
         this.page(client, id, target?.model.conv() ?? [], msg.beforeSeq,
-          'requestId' in msg && Number.isSafeInteger(msg.requestId) ? msg.requestId as number : undefined);
+          'requestId' in msg && isRequestId(msg.requestId) ? msg.requestId : undefined);
       }
     }
   }
@@ -452,10 +513,13 @@ export class CoreHub {
     const signal = external ? AbortSignal.any([external, this.abort.signal]) : this.abort.signal;
     mkdirSync(this.dataDir, { recursive: true });
     this.db = openAppDb(this.dataDir);
+    this.workspaces = createWorkspaceRepo(this.db);
     this.settings = loadSettings(this.db);
     this.bridgeWanted = this.settings.statuslineBridge;
     this.manager = new SessionManager({
       repo: createSessionRepo(this.db),
+      workspaces: this.workspaces,
+      workspaceChanged: this.publishWorkspaces,
       adapters: { claude: () => this.claudeAdapter(), codex: () => this.codexAdapter(), agy: () => this.adapterFor('agy') },
       publish: session => this.broadcast({ type: 'ctl', session }),
       chat: this.pushChat,

@@ -1,12 +1,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { ChatItem, ControlledSession, Provider, ProviderCapabilities } from '../../shared/types';
 import { openAppDb, type AppDb } from '../src/db';
 import { NeedsRestartError, type AdapterEvent, type ApprovalAnswer, type PermissionMode, type ProviderAdapter, type ProviderSession, type StartOptions } from '../src/providers/types';
 import { approvalSummary, SessionManager, TEXT_CAP, type CreateRequest } from '../src/sessions/manager';
 import { createSessionRepo, type SessionRepo } from '../src/sessions/repo';
+import { existingWorkspacePath } from '../src/workspaces/path';
+import { createWorkspaceRepo, type WorkspaceRepo } from '../src/workspaces/repo';
 
 class FakeSession implements ProviderSession {
   sent: string[] = [];
@@ -91,6 +93,7 @@ let dir: string;
 let cwd: string;
 let db: AppDb;
 let repo: SessionRepo;
+let workspaces: WorkspaceRepo;
 let clock: number;
 let published: ControlledSession[];
 let chats: { sessionId: string; items: ChatItem[] }[];
@@ -101,9 +104,10 @@ type Source = ProviderAdapter | null | (() => ProviderAdapter | null);
 function makeManager(adapter: Source) {
   return makeManagerWith({ claude: adapter });
 }
-function makeManagerWith(adapters: Partial<Record<Provider, Source>>, log = (_msg: string) => {}) {
+function makeManagerWith(adapters: Partial<Record<Provider, Source>>, log = (_msg: string) => {}, workspaceChanged = () => {}) {
   const m = new SessionManager({
     repo, adapters: { claude: null, codex: null, agy: null, ...adapters }, now: () => ++clock,
+    workspaces, workspaceChanged,
     publish: s => { published.push(s); },
     chat: (sessionId, items) => { chats.push({ sessionId, items }); },
     delta: (sessionId, text) => { deltas.push({ sessionId, text }); },
@@ -129,6 +133,7 @@ beforeEach(() => {
   mkdirSync(cwd);
   db = openAppDb(join(dir, 'data'));
   repo = createSessionRepo(db);
+  workspaces = createWorkspaceRepo(db);
   clock = 1000;
   published = [];
   chats = [];
@@ -167,6 +172,99 @@ test('invalid cwd', async () => {
   }
   expect(f.starts).toHaveLength(0);
   expect(repo.open()).toEqual([]);
+});
+
+test('create validates, stores and starts in the normalized workspace path', async () => {
+  const f = fakeAdapter();
+  const m = makeManager(f.adapter);
+  const input = `${cwd}${sep}missing${sep}..${sep}`;
+  const result = await m.create({ ...base, cwd: input });
+
+  expect(result).toMatchObject({ ok: true });
+  expect(f.starts[0].opts.cwd).toBe(cwd);
+  const [workspace] = workspaces.list();
+  expect(workspace.path).toBe(cwd);
+  expect(repo.open()[0]).toMatchObject({ cwd, workspaceId: workspace.id });
+});
+
+test('create leaves workspaces unchanged when session insertion fails', async () => {
+  const { adapter, starts } = fakeAdapter();
+  const workspaceChanged = vi.fn();
+  const m = makeManagerWith({ claude: adapter }, undefined, workspaceChanged);
+  vi.spyOn(repo, 'insert').mockImplementationOnce(() => { throw new Error('insert failed'); });
+
+  expect(await m.create({ ...base, cwd })).toEqual({ ok: false, error: 'spawn-failed' });
+  expect(starts).toEqual([]);
+  expect(repo.open()).toEqual([]);
+  expect(workspaces.list()).toEqual([]);
+  expect(workspaceChanged).not.toHaveBeenCalled();
+});
+
+test('create leaves an archived workspace unchanged when startup throws', async () => {
+  const { adapter } = fakeAdapter();
+  vi.spyOn(adapter, 'start').mockImplementationOnce((opts, onEvent) => {
+    onEvent({ type: 'init', nativeId: opts.sessionId!, model: null, models: [] });
+    throw new Error('start failed');
+  });
+  const workspace = workspaces.upsert(existingWorkspacePath(cwd)!, clock);
+  workspaces.archive(workspace.id);
+  const before = workspaces.list();
+  const workspaceChanged = vi.fn();
+  const m = makeManagerWith({ claude: adapter }, undefined, workspaceChanged);
+
+  expect(await m.create({ ...base, cwd })).toEqual({ ok: false, error: 'spawn-failed', detail: 'start failed' });
+  expect(repo.open()).toEqual([]);
+  expect(m.list()).toEqual([]);
+  expect(workspaces.list()).toEqual(before);
+  expect(workspaceChanged).not.toHaveBeenCalled();
+  expect(published).toEqual([]);
+});
+
+test('create rolls back the workspace and closes the process if the session link fails', async () => {
+  db.raw().exec(`CREATE TRIGGER reject_workspace_link BEFORE UPDATE OF workspace_id ON controlled_sessions
+    BEGIN SELECT RAISE(ABORT, 'link failed'); END`);
+  const f = fakeAdapter();
+  const workspaceChanged = vi.fn();
+  const m = makeManagerWith({ claude: f.adapter }, undefined, workspaceChanged);
+
+  expect(await m.create({ ...base, cwd })).toMatchObject({ ok: false, error: 'spawn-failed' });
+  expect(f.last().closed).toBe(1);
+  expect(repo.open()).toEqual([]);
+  expect(workspaces.list()).toEqual([]);
+  expect(workspaceChanged).not.toHaveBeenCalled();
+  expect(published).toEqual([]);
+});
+
+test('create publishes the workspace before a synchronous init publishes the linked session', async () => {
+  const { adapter } = fakeAdapter();
+  const start = adapter.start;
+  vi.spyOn(adapter, 'start').mockImplementationOnce((opts, onEvent) => {
+    const session = start(opts, onEvent);
+    onEvent({ type: 'init', nativeId: opts.sessionId!, model: null, models: [] });
+    return session;
+  });
+  const workspaceChanged = vi.fn(() => published.length);
+  const id = await created(makeManagerWith({ claude: adapter }, undefined, workspaceChanged));
+  const [workspace] = workspaces.list();
+  expect(workspaceChanged).toHaveBeenCalledOnce();
+  expect(workspaceChanged).toHaveReturnedWith(0);
+  expect(published.length).toBeGreaterThan(0);
+  expect(published.every(session => session.workspaceId === workspace.id)).toBe(true);
+  expect(repo.open()[0]).toMatchObject({ id, workspaceId: workspace.id });
+});
+
+test('create reactivates an archived workspace and persists its link', async () => {
+  const workspace = workspaces.upsert(existingWorkspacePath(cwd)!, clock);
+  workspaces.rename(workspace.id, 'Renamed');
+  expect(workspaces.archive(workspace.id)).toBe('archived');
+
+  const id = await created(makeManager(fakeAdapter().adapter));
+  expect(repo.open().find(record => record.id === id)?.workspaceId).toBe(workspace.id);
+  expect(lastState(id).workspaceId).toBe(workspace.id);
+  expect(workspaces.list()).toEqual([
+    { ...workspace, name: 'Renamed', archived: false, lastUsedAt: expect.any(Number) },
+  ]);
+  expect(workspaces.get(workspace.id)!.lastUsedAt).toBeGreaterThan(workspace.lastUsedAt);
 });
 
 test('claude not found', async () => {
@@ -568,6 +666,7 @@ test('a listener that throws never breaks the manager', async () => {
   const f = fakeAdapter();
   const m = new SessionManager({
     repo, adapters: { claude: f.adapter, codex: null, agy: null }, now: () => ++clock,
+    workspaces, workspaceChanged: () => { throw new Error('workspaceChanged'); },
     publish: () => { throw new Error('publish'); }, chat: () => { throw new Error('chat'); }, delta: () => {},
     log: () => {},
   });
@@ -1993,6 +2092,7 @@ test('reopening the database restores discovered runtime data and validates effo
   try {
     const restored = new SessionManager({
       repo: createSessionRepo(reader), adapters: { codex: f.adapter, agy: null, claude: null },
+      workspaces: createWorkspaceRepo(reader), workspaceChanged() {},
       publish() {}, chat() {}, delta() {},
     });
     restored.load();

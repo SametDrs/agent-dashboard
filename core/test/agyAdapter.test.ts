@@ -270,6 +270,12 @@ it.each(['rejects', 'ignores'] as const)('persists and publishes the actual star
   const appendItem = vi.fn()
   const manager = new SessionManager({
     adapters: { agy: adapter, claude: null, codex: null },
+    workspaces: {
+      list: () => [], get: () => null, rename: () => null, archive: () => 'missing', touch() {},
+      upsert: ({ path }, now) => ({ id: 'w1', path, name: 'Workspace', createdAt: now, lastUsedAt: now, archived: false }),
+      attachSession: () => 'w1',
+    },
+    workspaceChanged() {},
     repo: {
       insert() {}, remove() {}, update, open: () => [], appendItem,
       lastSeq: () => -1, page: () => ({ items: [], hasMore: false }),

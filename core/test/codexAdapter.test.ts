@@ -125,6 +125,12 @@ async function managedHarness() {
   const items: ChatItem[] = []
   const manager = new SessionManager({
     adapters: { claude: null, codex: adapter, agy: null },
+    workspaces: {
+      list: () => [], get: () => null, rename: () => null, archive: () => 'missing', touch() {},
+      upsert: ({ path }, now) => ({ id: 'w1', path, name: 'Workspace', createdAt: now, lastUsedAt: now, archived: false }),
+      attachSession: () => 'w1',
+    },
+    workspaceChanged() {},
     repo: {
       insert() {}, remove() {}, update() {}, open: () => [],
       appendItem: (_, item) => { items.push(item) },

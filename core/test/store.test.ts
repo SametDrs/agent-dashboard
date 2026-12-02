@@ -30,6 +30,16 @@ function setup() {
 
 const limitMsg = (window: string, pct: number) => JSON.stringify({ k: 'limit', window, pct });
 
+test('snapshots read current workspaces', () => {
+  const workspace = { id: 'w1', path: '/workspace', name: 'Workspace', createdAt: start, lastUsedAt: start, archived: false };
+  let workspaces = [workspace];
+  const store = new Store(undefined, undefined, undefined, () => workspaces);
+  expect(store.snapshot().workspaces).toEqual([workspace]);
+  workspaces = [{ ...workspace, archived: true }];
+  expect(store.snapshot().workspaces).toEqual(workspaces);
+  expect(new Store().snapshot().workspaces).toEqual([]);
+});
+
 test.each([
   ['run', 'done'],
   ['run', 'err'],
@@ -181,7 +191,7 @@ test('snapshot includes every session, agent and limit provider', () => {
       { ...agentFields, status: 'run', longToolCall: false },
       { ...agentFields, id: secondAgent.id, sessionId: null, link: 'none', status: 'run', longToolCall: false },
     ],
-    limits: { claude, codex, agy }, daily: [], settings: DEFAULT_SETTINGS, controlled: [], providers: [],
+    limits: { claude, codex, agy }, daily: [], settings: DEFAULT_SETTINGS, controlled: [], providers: [], workspaces: [],
   });
   expect(messages.map(message => message.type)).toEqual(['session', 'session', 'agent', 'agent', 'limits', 'limits']);
 

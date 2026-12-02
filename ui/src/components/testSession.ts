@@ -4,6 +4,7 @@ import type { ControlledSession } from '@shared/types';
 export function controlledSession(patch: Partial<ControlledSession> = {}): ControlledSession {
   return {
     id: 'c1', provider: 'claude', nativeId: 'n1', cwd: '/work/demo', title: 'Demo', model: 'sonnet', resolvedModel: null,
+    workspaceId: null,
     effort: 'high', permissionMode: 'ask', status: 'idle', live: true,
     models: [{ value: 'sonnet', label: 'Sonnet' }, { value: 'opus', label: 'Opus' }], efforts: ['low', 'high'],
     pending: [], costUsd: null, createdAt: 1, endedAt: null,

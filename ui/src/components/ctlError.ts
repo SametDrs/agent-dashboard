@@ -5,6 +5,7 @@ import { providerName } from './SessionGrid';
 
 const known: Record<CtlError, true> = {
   'cli-not-found': true, 'invalid-cwd': true, 'invalid-input': true, 'unknown-session': true,
+  'unknown-workspace': true,
   ended: true, 'spawn-failed': true, busy: true, unsupported: true,
 };
 

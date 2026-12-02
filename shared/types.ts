@@ -48,7 +48,7 @@ export type EventText =
 export const AGY_INCOMPLETE = 'agy:incomplete';
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings;
-      controlled: ControlledSession[]; providers: ProviderInfo[] }
+      controlled: ControlledSession[]; providers: ProviderInfo[]; workspaces: Workspace[] }
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
   | { type: 'event'; kind: EventKind; msg: string /* JSON of EventText */; agentId: string | null }
@@ -59,17 +59,23 @@ export type ServerMsg =
   | { type: 'daily'; daily: DailyTokens[] } | { type: 'settings'; settings: ServerSettings }
   // Provider availability, re-sent after a settings change (phase 3).
   | { type: 'providers'; providers: ProviderInfo[] }
+  | { type: 'workspaces'; workspaces: Workspace[] }
   // Controlled sessions (phase 2). `ctl` carries the full current state of one session.
   | { type: 'ctl'; session: ControlledSession }
   // Chat timeline: reset = replace (chatSubscribe), older = prepend (chatOlder), neither = append.
   | { type: 'chat'; sessionId: string; items: ChatItem[]; reset: boolean; older: boolean; hasMore: boolean; requestId?: number }
   // Accumulated partial text of the current assistant message; '' clears it. Never persisted.
   | { type: 'chatDelta'; sessionId: string; text: string }
-  | { type: 'ctlReply'; requestId: number; ok: boolean; sessionId?: string; error?: CtlError; detail?: string };
+  | { type: 'ctlReply'; requestId: number; ok: boolean; sessionId?: string; error?: CtlError; detail?: string;
+      workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[] };
 export type ClientMsg =
   | { type: 'subscribe'; targetId: string } | { type: 'unsubscribe'; targetId: string }
   | { type: 'older'; targetId: string; beforeSeq: number; requestId?: number }
   | { type: 'settings'; settings: ServerSettings } | { type: 'refreshAgy' } | { type: 'refreshProviders' }
+  | { type: 'ctlWorkspaceList' | 'ctlWorkspaceRecent'; requestId: number }
+  | { type: 'ctlWorkspaceAdd'; requestId: number; path: string }
+  | { type: 'ctlWorkspaceRename'; requestId: number; workspaceId: string; name: string }
+  | { type: 'ctlWorkspaceArchive'; requestId: number; workspaceId: string }
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.
   | { type: 'ctlCreate'; requestId: number; provider: Provider; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
   | { type: 'ctlSend'; sessionId: string; text: string; requestId?: number }
@@ -120,6 +126,7 @@ export interface Workspace {
 }
 export interface ControlledSession {
   id: string; provider: Provider; nativeId: string; cwd: string; title: string;
+  workspaceId: string | null;
   model: string | null;
   /** Model the CLI reported at init (display only); null until known or after a model change. */
   resolvedModel: string | null;
@@ -133,7 +140,7 @@ export interface ControlledSession {
   costUsd: number | null; createdAt: number; endedAt: number | null;
 }
 /** `cli-not-found`: the provider's binary cannot be resolved (`detail` = provider). `unsupported`: outside the provider's capabilities. */
-export type CtlError = 'cli-not-found' | 'invalid-cwd' | 'invalid-input' | 'unknown-session' | 'ended' | 'spawn-failed' | 'busy' | 'unsupported';
+export type CtlError = 'cli-not-found' | 'invalid-cwd' | 'invalid-input' | 'unknown-session' | 'unknown-workspace' | 'ended' | 'spawn-failed' | 'busy' | 'unsupported';
 export const DEFAULT_SETTINGS: ServerSettings = {
   stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,
   projectsRoot: '', language: 'en', statuslineBridge: false, claudePath: '', codexPath: '', agyPath: '',

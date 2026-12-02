@@ -182,6 +182,7 @@ export const tr: Record<MessageKey, string> = {
   'ctl.error.invalid-cwd': 'Klasör yok veya bir dizin değil.',
   'ctl.error.invalid-input': 'İstek geçersiz bulunup reddedildi.',
   'ctl.error.unknown-session': 'Bu oturum artık yok.',
+  'ctl.error.unknown-workspace': 'Bu çalışma alanı artık yok.',
   'ctl.error.ended': 'Bu oturum sona erdi.',
   'ctl.error.spawn-failed': 'CLI işlemi başlatılamadı.',
   'ctl.error.busy': 'Oturum meşgul. Birazdan tekrar dene.',

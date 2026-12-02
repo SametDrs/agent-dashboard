@@ -10,6 +10,8 @@ import type {
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../providers/capabilities';
 import { NeedsRestartError, type AdapterEvent, type ApprovalAsk, type ProviderAdapter, type ProviderSession } from '../providers/types';
 import { lineDiff } from '../readers/claude';
+import { existingWorkspacePath } from '../workspaces/path';
+import type { WorkspaceRepo } from '../workspaces/repo';
 import type { SessionPatch, SessionRecord, SessionRepo, SessionRuntimeData } from './repo';
 
 /** Persisted text fields and approval details are capped at this many UTF-16 units. */
@@ -30,6 +32,8 @@ type ItemBody = ChatItem extends infer T ? T extends ChatItem ? Omit<T, 'seq' | 
 
 export interface SessionManagerOptions {
   repo: SessionRepo;
+  workspaces: WorkspaceRepo;
+  workspaceChanged: () => void;
   /** Per provider: an adapter, or a function resolving one at create/resume time (null = binary not found). */
   adapters: Record<Provider, AdapterSource>;
   now?: () => number;
@@ -329,7 +333,8 @@ export class SessionManager {
 
   async create(req: CreateRequest): Promise<CreateResult> {
     if (this.closed) return { ok: false, error: 'spawn-failed' };
-    if (!isDirectory(req.cwd)) return { ok: false, error: 'invalid-cwd' };
+    const folder = existingWorkspacePath(req.cwd);
+    if (!folder) return { ok: false, error: 'invalid-cwd' };
     const adapter = this.adapter(req.provider);
     if (!adapter) return { ok: false, error: 'cli-not-found', detail: req.provider };
     const caps = adapter.capabilities;
@@ -341,42 +346,52 @@ export class SessionManager {
     // Without chooseSessionId the CLI picks the id: '' until the first `init` reports it.
     const nativeId = caps.chooseSessionId ? id : '';
     const rec: SessionRecord = {
-      id, provider: req.provider, nativeId, cwd: req.cwd, model: req.model, effort: req.effort,
-      permissionMode: req.permissionMode, parentId: null, title: defaultTitle(req.cwd),
+      id, provider: req.provider, nativeId, cwd: folder.path, model: req.model, effort: req.effort,
+      permissionMode: req.permissionMode, parentId: null, title: defaultTitle(folder.path),
       createdAt: now, updatedAt: now, endedAt: null,
       workspaceId: null, handoffSourceSessionId: null,
     };
+    try {
+      this.opts.repo.insert(rec);
+    } catch (error) {
+      this.log(`create persistence failed: ${message(error)}`);
+      return { ok: false, error: 'spawn-failed' };
+    }
     const rt = this.runtime(rec, 'starting');
     rt.efforts = [...adapter.efforts];
     rt.capabilities = copyCapabilities(caps);
     rt.conversation = false; // nothing reached the CLI yet
-    // The record exists before start(): an adapter may emit events (even exit) synchronously.
-    try {
-      this.opts.repo.insert(rec);
-    } catch (error) {
-      return { ok: false, error: 'spawn-failed', detail: message(error) };
-    }
-    this.sessions.set(id, rt);
     rt.live = true;
     const gen = ++rt.gen;
-    let proc: ProviderSession;
+    // A synchronous startup event can publish the session. Wait until its workspace is committed.
+    let startupEvents: AdapterEvent[] | null = [];
+    let proc: ProviderSession | undefined;
     try {
       proc = adapter.start(
         {
           cwd: rec.cwd, model: rec.model, effort: rec.effort, permissionMode: rec.permissionMode,
           sessionId: caps.chooseSessionId ? id : null, resume: false,
         },
-        e => this.onEvent(rt, gen, e),
+        event => {
+          if (startupEvents) startupEvents.push(event);
+          else this.onEvent(rt, gen, event);
+        },
       );
+      rec.workspaceId = this.opts.workspaces.attachSession(id, folder, now);
     } catch (error) {
       rt.gen++;
-      if (rt.usageTimer) clearTimeout(rt.usageTimer);
-      if (rt.deltaTimer) clearTimeout(rt.deltaTimer);
-      rt.usageTimer = rt.deltaTimer = null;
-      this.sessions.delete(id);
-      try { this.opts.repo.remove(id); } catch (e) { this.log(`remove failed: ${message(e)}`); }
-      return { ok: false, error: 'spawn-failed', detail: message(error) };
+      startupEvents = null;
+      if (proc) {
+        this.trackClose(rt, proc);
+        this.log(`create persistence failed: ${message(error)}`);
+      }
+      this.safe('remove failed create', () => this.opts.repo.remove(id));
+      return proc ? { ok: false, error: 'spawn-failed' } : { ok: false, error: 'spawn-failed', detail: message(error) };
     }
+    this.sessions.set(id, rt);
+    this.safe('publish workspaces', this.opts.workspaceChanged);
+    for (const event of startupEvents) this.onEvent(rt, gen, event);
+    startupEvents = null;
     this.adopt(rt, gen, proc);
     this.publish(rt);
     return { ok: true, sessionId: id };
@@ -454,7 +469,7 @@ export class SessionManager {
     return true;
   }
 
-  /** Runs a database write whose failure must not break the state machine (it is logged). */
+  /** Runs an operation whose failure must not break the state machine (it is logged). */
   private safe(what: string, fn: () => void) {
     try { fn(); } catch (error) { this.log(`${what} failed: ${message(error)}`); }
   }
@@ -906,6 +921,7 @@ export class SessionManager {
     const r = rt.rec;
     return {
       id: r.id, provider: r.provider, nativeId: r.nativeId, cwd: r.cwd, title: r.title, model: r.model,
+      workspaceId: r.workspaceId,
       resolvedModel: r.model === rt.confirmed.model ? rt.resolvedModel : null, effort: r.effort,
       permissionMode: r.permissionMode, status: (rt.status === 'idle' || rt.status === 'starting') && rt.controls.some(c => 'text' in c)
         ? 'running' : rt.status, live: rt.live,

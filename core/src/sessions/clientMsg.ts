@@ -1,4 +1,4 @@
-// zod schemas for the controlled-session client messages (phase 2). Anything that fails to parse is ignored by the hub.
+// zod schemas for controlled-session and workspace client messages.
 import { z } from 'zod';
 import type { ClientMsg } from '../../../shared/types';
 
@@ -7,8 +7,14 @@ export type CtlClientMsg = Extract<ClientMsg, { type: `ctl${string}` | `chat${st
 const NUL = String.fromCharCode(0);
 const noNul = (s: string) => !s.includes(NUL);
 
-const requestId = z.number().int().refine(Number.isSafeInteger);
+export function isRequestId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+const requestId = z.number().refine(isRequestId);
 const sessionId = z.string().min(1).max(128);
+const workspaceId = z.string().min(1).max(128).refine(s => noNul(s) && !/\s/.test(s));
+const folderPath = z.string().min(1).max(4096).refine(noNul);
 const permissionMode = z.enum(['ask', 'acceptEdits', 'plan', 'bypass']);
 /** No leading whitespace or `-` (never mistaken for a CLI flag), no NUL. */
 const model = z.string().min(1).max(256).refine(s => noNul(s) && !/^[\s-]/.test(s));
@@ -26,9 +32,17 @@ const answer = z.union([
 ]);
 
 const schemas = {
+  ctlWorkspaceList: z.object({ type: z.literal('ctlWorkspaceList'), requestId }),
+  ctlWorkspaceRecent: z.object({ type: z.literal('ctlWorkspaceRecent'), requestId }),
+  ctlWorkspaceAdd: z.object({ type: z.literal('ctlWorkspaceAdd'), requestId, path: folderPath }),
+  ctlWorkspaceRename: z.object({
+    type: z.literal('ctlWorkspaceRename'), requestId, workspaceId,
+    name: z.string().max(1024).pipe(z.string().trim().min(1).max(120).refine(noNul)),
+  }),
+  ctlWorkspaceArchive: z.object({ type: z.literal('ctlWorkspaceArchive'), requestId, workspaceId }),
   ctlCreate: z.object({
     type: z.literal('ctlCreate'), requestId, provider: z.enum(['claude', 'codex', 'agy']),
-    cwd: z.string().min(1).max(4096).refine(noNul),
+    cwd: folderPath,
     model: model.nullable(), effort: effort.nullable(), permissionMode,
   }),
   ctlSend: z.object({ type: z.literal('ctlSend'), sessionId, text: z.string().min(1).max(MAX_SEND), requestId: requestId.optional() }),

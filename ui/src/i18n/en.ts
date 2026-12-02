@@ -180,6 +180,7 @@ export const en = {
   'ctl.error.invalid-cwd': 'The folder does not exist or is not a directory.',
   'ctl.error.invalid-input': 'The request was rejected as invalid.',
   'ctl.error.unknown-session': 'This session no longer exists.',
+  'ctl.error.unknown-workspace': 'This workspace no longer exists.',
   'ctl.error.ended': 'This session has ended.',
   'ctl.error.spawn-failed': 'The CLI process could not be started.',
   'ctl.error.busy': 'The session is busy. Try again in a moment.',

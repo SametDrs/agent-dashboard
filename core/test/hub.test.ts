@@ -528,6 +528,141 @@ async function createSession(client: Conn, requestId = 1) {
   return reply.sessionId!;
 }
 
+test('workspace commands validate and broadcast', async () => {
+  await startClaudeHub('approval-allow.ndjson');
+  const client = await connect();
+  const other = await connect();
+  await client.next('snapshot');
+  await other.next('snapshot');
+  let requestId = 0;
+  async function request(message: object) {
+    client.push({ ...message, requestId: ++requestId });
+    const reply = await client.next('ctlReply');
+    expect(reply.requestId).toBe(requestId);
+    return reply;
+  }
+
+  const badAdd = await request({ type: 'ctlWorkspaceAdd', path: join(home, 'missing') });
+  expect(badAdd.error).toBe('invalid-cwd');
+  const added = await request({ type: 'ctlWorkspaceAdd', path: home });
+  expect(added).toMatchObject({ ok: true, workspaceId: expect.any(String) });
+  const workspaceId = added.workspaceId!;
+  const malformedRename = await request({ type: 'ctlWorkspaceRename', workspaceId, name: '   ' });
+  expect(malformedRename.error).toBe('invalid-input');
+  expect(await request({ type: 'ctlWorkspaceRename', workspaceId, name: '  Renamed  ' }))
+    .toMatchObject({ ok: true, workspaceId });
+  await other.next('workspaces'); // add
+  const [renamed] = (await other.next('workspaces')).workspaces;
+  expect(renamed).toMatchObject({ id: workspaceId, name: 'Renamed', archived: false });
+  const otherSnapshot = await (await connect()).next('snapshot');
+  expect(otherSnapshot.workspaces).toContainEqual(renamed);
+
+  expect(await request({ type: 'ctlWorkspaceArchive', workspaceId: 'missing' }))
+    .toMatchObject({ ok: false, error: 'unknown-workspace' });
+  const archive = () => request({ type: 'ctlWorkspaceArchive', workspaceId });
+  expect(await archive()).toMatchObject({ ok: true, workspaceId });
+  const archived = { ...renamed, archived: true };
+  expect(await request({ type: 'ctlWorkspaceList' })).toMatchObject({ ok: true, workspaces: [archived] });
+  expect(await request({ type: 'ctlWorkspaceRecent' })).toMatchObject({ ok: true, recentFolders: [archived] });
+  expect(await request({ type: 'ctlWorkspaceAdd', path: home })).toMatchObject({ ok: true, workspaceId });
+  expect(await request({ type: 'ctlWorkspaceList' }))
+    .toMatchObject({ workspaces: [expect.objectContaining({ id: workspaceId, name: 'Renamed', archived: false })] });
+  const sessionId = await createSession(client, ++requestId);
+  const archivingOpen = await archive();
+  expect(archivingOpen.error).toBe('busy');
+  expect(await waitCtl(client, s => s.id === sessionId)).toMatchObject({ workspaceId });
+});
+
+test('a workspace mutation succeeds when publication fails after commit', async () => {
+  const started = await startHub();
+  const client = await connect();
+  const other = await connect();
+  await client.next('snapshot');
+  await other.next('snapshot');
+  const list = vi.spyOn(started['workspaces']!, 'list').mockImplementationOnce(() => {
+    throw new Error('workspace listing failed');
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+
+  client.send({ type: 'ctlWorkspaceAdd', requestId: 1, path: home });
+  const added = await client.next('ctlReply');
+  expect(added).toMatchObject({ requestId: 1, ok: true, workspaceId: expect.any(String) });
+  expect(list).toHaveBeenCalled();
+  expect(other.inbox.some(message => message.type === 'workspaces')).toBe(false);
+
+  client.send({ type: 'ctlWorkspaceList', requestId: 2 });
+  expect(await client.next('ctlReply')).toMatchObject({
+    requestId: 2, ok: true, workspaces: [expect.objectContaining({ id: added.workspaceId, path: home })],
+  });
+});
+
+test('workspace rename bounds the raw name before trimming it', async () => {
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'ctlWorkspaceAdd', requestId: 1, path: home });
+  const { workspaceId } = await client.next('ctlReply');
+
+  client.send({ type: 'ctlWorkspaceRename', requestId: 2, workspaceId: workspaceId!, name: ' '.repeat(1024) + 'x' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: false, error: 'invalid-input' });
+
+  const name = 'x'.repeat(120);
+  client.send({ type: 'ctlWorkspaceRename', requestId: 3, workspaceId: workspaceId!, name: ' '.repeat(904) + name });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 3, ok: true, workspaceId });
+  client.send({ type: 'ctlWorkspaceList', requestId: 4 });
+  expect(await client.next('ctlReply')).toMatchObject({
+    requestId: 4, ok: true, workspaces: [expect.objectContaining({ id: workspaceId, name })],
+  });
+});
+
+test('control request IDs must be non-negative safe integers', async () => {
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  for (const requestId of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, '1']) {
+    client.push({ type: 'ctlWorkspaceAdd', requestId, path: home });
+  }
+  expect(client.inbox.filter(message => message.type === 'ctlReply' || message.type === 'workspaces')).toEqual([]);
+
+  for (const requestId of [0, Number.MAX_SAFE_INTEGER]) {
+    client.push({ type: 'ctlWorkspaceAdd', requestId });
+    expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId, ok: false, error: 'invalid-input' });
+    client.send({ type: 'ctlWorkspaceList', requestId });
+    expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId, ok: true, workspaces: [] });
+  }
+
+  client.push({ type: 'ctlUnknown', requestId: 7 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 7, ok: false, error: 'invalid-input' });
+});
+
+test('reader pages only echo non-negative safe-integer request IDs', async () => {
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+
+  client.send({ type: 'older', targetId, beforeSeq: 5, requestId: -1 });
+  expect((await client.next('conv')).requestId).toBeUndefined();
+  client.send({ type: 'older', targetId, beforeSeq: 5, requestId: 0 });
+  expect((await client.next('conv')).requestId).toBe(0);
+});
+
+test('ctlCreate attaches and lists a recent folder before ctl publication', async () => {
+  await startClaudeHub('approval-allow.ndjson');
+  const client = await connect();
+  await client.next('snapshot');
+  const id = await createSession(client);
+  const ctl = await waitCtl(client, s => s.id === id);
+  const workspaceUpdate = client.inbox.findIndex(m => m.type === 'workspaces');
+  const sessionUpdate = client.inbox.findIndex(m => m.type === 'ctl');
+  expect(workspaceUpdate).toBeGreaterThanOrEqual(0);
+  expect(workspaceUpdate).toBeLessThan(sessionUpdate);
+  const [workspace] = (await client.next('workspaces')).workspaces;
+  expect(ctl.workspaceId).toBe(workspace.id);
+  client.push({ type: 'ctlWorkspaceRecent', requestId: 2 });
+  const { recentFolders } = await client.next('ctlReply');
+  expect(recentFolders![0].id).toBe(workspace.id);
+});
+
 test('snapshot includes controlled sessions with pending approvals', async () => {
   await startClaudeHub('approval-allow.ndjson');
   const client = await connect();

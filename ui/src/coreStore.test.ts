@@ -15,7 +15,7 @@ const session = {
 } satisfies Session;
 const snapshot: Extract<ServerMsg, { type: 'snapshot' }> = {
   type: 'snapshot', agents: [agent], sessions: [], limits: initialDashState.limits,
-  daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' }, controlled: [], providers: [],
+  daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' }, controlled: [], providers: [], workspaces: [],
 };
 const line = (seq: number): ConvLine => ({ seq, kind: 'out', text: `l${seq}` } as ConvLine);
 
@@ -40,6 +40,24 @@ test('a snapshot and a later agent update merge by id', () => {
   const state = dashReducer(initialDashState, { ...snapshot, agents: [agent, other] });
   const updated = { ...agent, status: 'err' as const };
   expect(dashReducer(state, { type: 'agent', agent: updated }).agents).toEqual([updated, other]);
+});
+
+test('workspace snapshot replaces stale metadata', () => {
+  const workspace = { id: 'w1', path: '/w', name: 'Workspace', createdAt: 1, lastUsedAt: 1, archived: false };
+  const t = fakeTransport();
+  const store = createCoreStore(t.transport);
+  store.subscribe(() => {});
+  t.receive({ ...snapshot, workspaces: [workspace] });
+  expect(store.getSnapshot().workspaces).toEqual([workspace]);
+  const workspaces = [{ ...workspace, name: 'Renamed' }];
+  t.receive({ type: 'workspaces', workspaces });
+  expect(store.getSnapshot().workspaces).toEqual(workspaces);
+
+  t.connection(false);
+  t.connection(true);
+  const reconnectedSnapshot = { ...snapshot, workspaces: [{ ...workspace, name: 'Renamed', archived: true }] };
+  t.receive(reconnectedSnapshot);
+  expect(store.getSnapshot().workspaces).toEqual(reconnectedSnapshot.workspaces);
 });
 
 test('session upsert, sessionRemoved, limits, daily and settings reduce', () => {
@@ -206,6 +224,7 @@ test('an older reply without a requestId is dropped', () => {
 
 const ctl: ControlledSession = {
   id: 'c1', provider: 'claude', nativeId: 'n1', cwd: '/w', title: 'T', model: null, resolvedModel: null, effort: null,
+  workspaceId: null,
   permissionMode: 'ask', status: 'idle', live: true, models: [], efforts: [], pending: [], costUsd: null, createdAt: 1, endedAt: null,
   capabilities: { permissionModes: ['ask', 'acceptEdits', 'plan', 'bypass'], liveModel: true, liveEffort: false, livePermissionMode: true, allowSession: true, chooseSessionId: true },
   tokens: null, contextWindow: null,

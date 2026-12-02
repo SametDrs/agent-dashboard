@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 2: workspace commands and controlled-session attachment
+
+- Commit: see git log: feat(core): add workspace commands and link controlled sessions.
+- Writer: Codex Sol high (fixes: Sol high). Reviewer: Neon high, 6 findings: 5 fixed (failed create no longer creates/unarchives a workspace; publish failure no longer turns a committed mutation into an error; create uses `existingWorkspacePath`; non-negative `requestId`; raw name length bound), 1 moved to Task 4 (archive `busy` message text).
+- Tests: vitest 789 passed, 4 skipped (53 files); `tsc -b` clean.
+
 ## 2026-12-03 — Phase 4 Task 1: workspace storage and v4 migration
 
 - Commit: see git log: feat(core): add workspace storage and backfill controlled sessions.
