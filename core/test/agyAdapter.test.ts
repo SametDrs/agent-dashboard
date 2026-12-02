@@ -245,12 +245,12 @@ describe('agy adapter: plan tests', () => {
     rAllow.session.send('run shell')
     const reqAllow = await rAllow.next('approval.request')
     expect(reqAllow.ask).toMatchObject({
-      id: '1',
       kind: 'tool',
       tool: 'execute',
       toolUseId: 'call_1',
       canAllowSession: false,
     })
+    expect(reqAllow.ask.id).not.toBe('1')
     expect(rAllow.session.respond(reqAllow.ask.id, { decision: 'allow' })).toBe(true)
     // Double respond is ignored.
     expect(rAllow.session.respond(reqAllow.ask.id, { decision: 'allow' })).toBe(false)
@@ -354,7 +354,7 @@ describe('agy adapter: plan tests', () => {
     expect(r.session.respond(req.ask.id, { decision: 'allow' })).toBe(false)
     await interrupting
     const cancelled = r.events.find((e) => e.type === 'approval.cancelled')
-    expect(cancelled).toEqual({ type: 'approval.cancelled', id: 'perm-9' })
+    expect(cancelled).toEqual({ type: 'approval.cancelled', id: req.ask.id })
     const end = await r.next('turn.end')
     expect(end).toMatchObject({ ok: false, interrupted: true })
     await r.session.close()
@@ -397,6 +397,8 @@ describe('agy adapter: plan tests', () => {
       { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old reply' } } } } },
       { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'tool_call', toolCallId: 'call_old', kind: 'read', title: 'Old', rawInput: {} } } } },
       newSessionOut(SID),
+      // Immediately after session/load response: must NOT be dropped.
+      { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'usage_update', used: 4200, size: 1048576 } } } },
       { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
       { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'fresh' } } } } },
       { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
@@ -405,6 +407,9 @@ describe('agy adapter: plan tests', () => {
     const r = run(fix, { resume: true, sessionId: SID })
     const init = await r.next('init')
     expect(init.nativeId).toBe(SID)
+    // Post-load update arrives even before any prompt is sent.
+    const postLoadUsage = await r.next('usage')
+    expect(postLoadUsage).toEqual({ type: 'usage', totalTokens: 4200, contextWindow: 1048576 })
     // Nothing from replay was emitted.
     expect(r.events.filter((e) => ['delta', 'assistant', 'tool.call'].includes(e.type))).toEqual([])
     r.session.send('new turn')
@@ -450,6 +455,20 @@ describe('agy adapter: plan tests', () => {
       { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
       newSessionOut(),
       { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      {
+        dir: 'out',
+        msg: {
+          jsonrpc: '2.0',
+          id: 'q1',
+          method: 'session/request_permission',
+          params: {
+            sessionId: SID,
+            toolCall: { toolCallId: 'call_1', kind: 'execute', title: 'step 1', rawInput: {} },
+            options: [{ optionId: 'allow', kind: 'allow_once' }],
+          },
+        },
+      },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 'q1', result: { outcome: { outcome: 'selected', optionId: 'allow' } } } },
       { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'first' } } } } },
       { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
       { dir: 'in', msg: { jsonrpc: '2.0', id: 4, method: 'session/prompt', params: {} } },
@@ -461,6 +480,10 @@ describe('agy adapter: plan tests', () => {
     await r.next('init')
     expect(r.session.send('one')).toBe(true)
     expect(r.session.send('two')).toBe(true)
+    const req = await r.next('approval.request')
+    // While prompt 1 is still in flight, only ONE session/prompt has been sent.
+    expect(r.report().stdin.filter((m) => m.method === 'session/prompt').map((p) => p.params.prompt[0].text)).toEqual(['one'])
+    expect(r.session.respond(req.ask.id, { decision: 'allow' })).toBe(true)
     await r.next('turn.end', () => r.events.filter((e) => e.type === 'turn.end').length === 2)
     expect(r.events.filter((e) => e.type === 'assistant').map((e) => e.text)).toEqual(['first', 'second'])
     await r.session.close()
@@ -552,7 +575,7 @@ describe('agy adapter: live controls and edge cases', () => {
     const rEffort = run('set-effort.ndjson')
     await rEffort.next('init')
     await rEffort.session.setEffort!('low')
-    await expect(rEffort.session.setEffort!('bogus')).rejects.toThrow(/Thinking level/)
+    await expect(rEffort.session.setEffort!('bogus')).rejects.toThrow(/unsupported effort/)
     await rEffort.session.close()
 
     const dir = tmp()
@@ -643,8 +666,12 @@ describe('agy adapter: live controls and edge cases', () => {
     r.session.send('queued-should-drop')
     await r.next('delta')
     await r.session.interrupt()
-    await r.next('turn.end')
+    await r.next('turn.end', () => r.events.filter((e) => e.type === 'turn.end').length === 2)
     await r.session.close()
+    const ends = r.events.filter((e) => e.type === 'turn.end')
+    expect(ends).toHaveLength(2)
+    expect(ends[0]).toMatchObject({ ok: false, interrupted: true })
+    expect(ends[1]).toEqual({ type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null })
     const prompts = r.report().stdin.filter((m) => m.method === 'session/prompt')
     expect(prompts.map((p) => p.params.prompt[0].text)).toEqual(['first'])
   })
@@ -691,5 +718,619 @@ describe('agy adapter: live controls and edge cases', () => {
     const end = await r.next('turn.end')
     expect(end).toMatchObject({ ok: true, interrupted: false })
     await r.session.close()
+  })
+})
+
+describe('agy adapter: review round 1 regressions', () => {
+  it('Stop crossing with end_turn emits cancelled turn.end for queued prompt', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'cross-end-turn.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } } } },
+      { dir: 'in', msg: { jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: SID } } },
+      // Agent already finished with end_turn before seeing cancel.
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const r = run(fix)
+    await r.next('init')
+    expect(r.session.send('p1')).toBe(true)
+    expect(r.session.send('p2')).toBe(true)
+    await r.next('delta')
+    await r.session.interrupt()
+    const ends = r.events.filter((e) => e.type === 'turn.end')
+    expect(ends).toHaveLength(2)
+    expect(ends[0]).toMatchObject({ ok: true, interrupted: false })
+    expect(ends[1]).toEqual({ type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null })
+    await r.session.close()
+    expect(r.report().stdin.filter((m) => m.method === 'session/prompt').map((p) => p.params.prompt[0].text)).toEqual(['p1'])
+  })
+
+  it('Stop during startup emits cancelled turn.end for queued prompts', { timeout: T }, async () => {
+    const r = run('new-session.ndjson', { model: 'gemini-3.8-flash-low' })
+    expect(r.session.send('early-1')).toBe(true)
+    expect(r.session.send('early-2')).toBe(true)
+    await r.session.interrupt()
+    const ends = r.events.filter((e) => e.type === 'turn.end')
+    expect(ends).toEqual([
+      { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
+      { type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null },
+    ])
+    await r.next('init')
+    await r.session.close()
+    expect(r.report().stdin.filter((m) => m.method === 'session/prompt')).toEqual([])
+  })
+
+  it('approval ids are unique across sessions and distinguish numeric vs string RPC ids', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'typed-perm-ids.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      {
+        dir: 'out',
+        msg: {
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'session/request_permission',
+          params: {
+            sessionId: SID,
+            toolCall: { toolCallId: 'c1', kind: 'execute', title: 'num', rawInput: {} },
+            options: [{ optionId: 'a1', kind: 'allow_once' }],
+          },
+        },
+      },
+      {
+        dir: 'out',
+        msg: {
+          jsonrpc: '2.0',
+          id: '3',
+          method: 'session/request_permission',
+          params: {
+            sessionId: SID,
+            toolCall: { toolCallId: 'c2', kind: 'execute', title: 'str', rawInput: {} },
+            options: [{ optionId: 'a2', kind: 'allow_once' }],
+          },
+        },
+      },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, result: { outcome: { outcome: 'selected', optionId: 'a1' } } } },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: '3', result: { outcome: { outcome: 'selected', optionId: 'a2' } } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const r1 = run(fix)
+    await r1.next('init')
+    r1.session.send('go')
+    await r1.next('approval.request', () => r1.events.filter((e) => e.type === 'approval.request').length === 2)
+    const asks1 = r1.events.filter((e) => e.type === 'approval.request').map((e) => e.ask)
+    expect(asks1[0].id).not.toBe(asks1[1].id)
+    expect(r1.session.respond(asks1[0].id, { decision: 'allow' })).toBe(true)
+    expect(r1.session.respond(asks1[1].id, { decision: 'allow' })).toBe(true)
+    await r1.next('turn.end')
+    await r1.session.close()
+
+    const r2 = run(fix)
+    await r2.next('init')
+    r2.session.send('go')
+    const ask2 = (await r2.next('approval.request')).ask
+    expect(ask2.id).not.toBe(asks1[0].id)
+    // Stale id from previous session cannot approve new session.
+    expect(r2.session.respond(asks1[0].id, { decision: 'allow' })).toBe(false)
+    await r2.session.close()
+  })
+
+  it('startup fails on set_mode error and reports effective values with notice on set_model/set_effort error', { timeout: T }, async () => {
+    const dir = tmp()
+    const modeFailFix = writeSyntheticFixture(dir, 'start-mode-fail.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/set_mode', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, error: { code: -32602, message: 'mode plan rejected' } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const rMode = run(modeFailFix, { permissionMode: 'plan' })
+    rMode.session.send('queued-before-mode-fail')
+    const modeNotice = await rMode.next('notice')
+    expect(modeNotice.code).toBe('resumeFailed')
+    expect(modeNotice.detail).toContain('mode plan rejected')
+    expect(rMode.events.some((e) => e.type === 'init')).toBe(false)
+    expect(rMode.events.filter((e) => e.type === 'turn.end')).toEqual([
+      { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+    ])
+    await rMode.exited
+
+    const modelEffortFailFix = writeSyntheticFixture(dir, 'start-model-effort-fail.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/set_model', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, error: { code: -32602, message: 'Unknown model ID: bad-m' } } },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 4, method: 'session/set_config_option', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 4, error: { code: -32602, message: 'effort rejected' } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const rModel = run(modelEffortFailFix, { model: 'bad-m', effort: 'low' })
+    const init = await rModel.next('init')
+    // Effective model reported, not requested bad-m.
+    expect(init.model).toBe('gemini-4-neon-high')
+    const notices = rModel.events.filter((e) => e.type === 'notice')
+    expect(notices.map((n) => n.detail)).toEqual([
+      expect.stringContaining('Unknown model ID: bad-m'),
+      expect.stringContaining('effort rejected'),
+    ])
+    await rModel.session.close()
+  })
+
+  // Windows cannot close a live child's stdout pipe from inside the child (end/destroy/closeSync(1) leave it open), so this runs on POSIX only.
+  it.skipIf(process.platform === 'win32')('stdout closing while process lives closes process and ends queued turns', { timeout: T }, async () => {
+    const dir = tmp()
+    const hungScript = join(dir, 'close-stdout.mjs')
+    writeFileSync(
+      hungScript,
+      `
+import { createInterface } from 'node:readline'
+import fs from 'node:fs'
+const rl = createInterface({ input: process.stdin })
+const keepAlive = setInterval(() => {}, 10_000)
+rl.on('line', (line) => {
+  const m = JSON.parse(line)
+  if (m.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + '\\n')
+  } else if (m.method === 'session/new') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { sessionId: '${SID}' } }) + '\\n')
+  } else if (m.method === 'session/prompt') {
+    fs.closeSync(1)
+  }
+})
+`,
+    )
+    const adapter = createAgyAdapter(
+      { command: process.execPath, prefixArgs: [hungScript] },
+      { log: () => {}, killDelayMs: 50, killFallbackMs: 200 },
+    )
+    const events: AdapterEvent[] = []
+    let onInit!: () => void
+    const initDone = new Promise<void>((r) => { onInit = r })
+    let onExit!: (e: Extract<AdapterEvent, { type: 'exit' }>) => void
+    const exitDone = new Promise<Extract<AdapterEvent, { type: 'exit' }>>((r) => { onExit = r })
+    const session = adapter.start({ cwd: dir, model: null, effort: null, permissionMode: 'ask', sessionId: null, resume: false }, (e) => {
+      events.push(e)
+      if (e.type === 'init') onInit()
+      if (e.type === 'exit') onExit(e)
+    })
+    sessions.push(session)
+    await initDone
+    expect(session.send('running')).toBe(true)
+    expect(session.send('queued')).toBe(true)
+    await exitDone
+    // The running prompt and the queued one each get exactly one turn.end (manager turn accounting).
+    expect(events.filter((e) => e.type === 'turn.end')).toEqual([
+      { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+      { type: 'turn.end', ok: false, interrupted: false, durationMs: null, costUsd: null },
+    ])
+    expect(events.filter((e) => e.type === 'exit')).toHaveLength(1)
+  })
+
+  it('permission arriving after interrupt is answered cancelled without emitting approval.request', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'perm-after-cancel.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } } } } },
+      { dir: 'in', msg: { jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: SID } } },
+      {
+        dir: 'out',
+        msg: {
+          jsonrpc: '2.0',
+          id: 'late-perm',
+          method: 'session/request_permission',
+          params: {
+            sessionId: SID,
+            toolCall: { toolCallId: 'call_late', kind: 'execute', title: 'late', rawInput: {} },
+            options: [{ optionId: 'allow', kind: 'allow_once' }],
+          },
+        },
+      },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 'late-perm', result: { outcome: { outcome: 'cancelled' } } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'cancelled' } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const r = run(fix)
+    await r.next('init')
+    r.session.send('go')
+    await r.next('delta')
+    await r.session.interrupt()
+    expect(r.events.some((e) => e.type === 'approval.request')).toBe(false)
+    await r.session.close()
+    expect(r.report().stdin.find((m) => m.id === 'late-perm' && 'result' in m)).toEqual({
+      jsonrpc: '2.0',
+      id: 'late-perm',
+      result: { outcome: { outcome: 'cancelled' } },
+    })
+  })
+
+  it('double interrupt and synchronous interrupt from approval.request write cancelled replies before session/cancel', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'sync-cancel.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      {
+        dir: 'out',
+        msg: {
+          jsonrpc: '2.0',
+          id: 'sync-p1',
+          method: 'session/request_permission',
+          params: {
+            sessionId: SID,
+            toolCall: { toolCallId: 'call_1', kind: 'execute', title: 'cmd', rawInput: {} },
+            options: [{ optionId: 'allow', kind: 'allow_once' }],
+          },
+        },
+      },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 'sync-p1', result: { outcome: { outcome: 'cancelled' } } } },
+      { dir: 'in', msg: { jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: SID } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'cancelled' } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const reportPath = join(dir, 'report.ndjson')
+    const wrapperPath = join(dir, 'wrapper.mjs')
+    writeFileSync(wrapperPath, WRAPPER_SRC)
+    const adapter = createAgyAdapter(
+      { command: process.execPath, prefixArgs: [wrapperPath, reportPath, fake, '--fixture', fix] },
+      { log: () => {} },
+    )
+    const events: AdapterEvent[] = []
+    let initResolve!: () => void
+    const initDone = new Promise<void>((r) => { initResolve = r })
+    let interrupts: Promise<void>[] = []
+    let session!: ProviderSession
+    session = adapter.start({ cwd: dir, model: null, effort: null, permissionMode: 'ask', sessionId: null, resume: false }, (e) => {
+      events.push(e)
+      if (e.type === 'init') initResolve()
+      if (e.type === 'approval.request') {
+        // Trigger TWO interrupts synchronously inside approval.request callback!
+        interrupts = [session.interrupt(), session.interrupt()]
+      }
+    })
+    sessions.push(session)
+    await initDone
+    session.send('run')
+    await new Promise<void>((res) => {
+      const t = setInterval(() => {
+        if (interrupts.length > 0) { clearInterval(t); res() }
+      }, 10)
+    })
+    await Promise.all(interrupts)
+    await session.close()
+    const stdin = readFileSync(reportPath, 'utf8').split('\n').filter(Boolean).slice(1).map((l) => JSON.parse(JSON.parse(l).stdin))
+    const permIdx = stdin.findIndex((m) => m.id === 'sync-p1' && 'result' in m)
+    const cancels = stdin.filter((m) => m.method === 'session/cancel')
+    const cancelIdx = stdin.findIndex((m) => m.method === 'session/cancel')
+    expect(permIdx).toBeGreaterThan(-1)
+    expect(cancelIdx).toBeGreaterThan(permIdx)
+    expect(cancels).toHaveLength(1)
+  })
+
+  it('output and prompt response arriving before stdout close are processed even after process exit', { timeout: T }, async () => {
+    const dir = tmp()
+    const burstScript = join(dir, 'burst-exit.mjs')
+    writeFileSync(
+      burstScript,
+      `
+import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+rl.on('line', (line) => {
+  const m = JSON.parse(line)
+  if (m.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1, agentCapabilities: {} } }) + '\\n')
+  } else if (m.method === 'session/new') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { sessionId: '${SID}' } }) + '\\n')
+  } else if (m.method === 'session/prompt') {
+    const burst =
+      JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: '${SID}', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'final answer' } } } }) + '\\n' +
+      JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } }) + '\\n' +
+      JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: '${SID}', update: { sessionUpdate: 'usage_update', used: 99, size: 1000 } } }) + '\\n'
+    process.stdout.write(burst, () => process.exit(0))
+  }
+})
+`,
+    )
+    const adapter = createAgyAdapter({ command: process.execPath, prefixArgs: [burstScript] }, { log: () => {} })
+    const events: AdapterEvent[] = []
+    let onInit!: () => void
+    const initDone = new Promise<void>((r) => { onInit = r })
+    let onExit!: () => void
+    const exitDone = new Promise<void>((r) => { onExit = r })
+    const session = adapter.start({ cwd: dir, model: null, effort: null, permissionMode: 'ask', sessionId: null, resume: false }, (e) => {
+      events.push(e)
+      if (e.type === 'init') onInit()
+      if (e.type === 'exit') onExit()
+    })
+    sessions.push(session)
+    await initDone
+    session.send('say hi')
+    await exitDone
+    expect(events.find((e) => e.type === 'assistant')).toEqual({ type: 'assistant', text: 'final answer' })
+    expect(events.find((e) => e.type === 'turn.end')).toMatchObject({ ok: true, interrupted: false })
+    expect(events.find((e) => e.type === 'usage')).toEqual({ type: 'usage', totalTokens: 99, contextWindow: 1000 })
+  })
+
+  it('respond returns false once closing and startup responses during shutdown emit neither init nor usage', { timeout: T }, async () => {
+    const dir = tmp()
+    const permFix = writeSyntheticFixture(dir, 'respond-closing.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      {
+        dir: 'out',
+        msg: {
+          jsonrpc: '2.0',
+          id: 'p-close',
+          method: 'session/request_permission',
+          params: {
+            sessionId: SID,
+            toolCall: { toolCallId: 'c1', kind: 'execute', title: 'cmd', rawInput: {} },
+            options: [{ optionId: 'allow', kind: 'allow_once' }],
+          },
+        },
+      },
+    ])
+    const r = run(permFix, {}, [], { rawFake: true })
+    await r.next('init')
+    r.session.send('run')
+    const req = await r.next('approval.request')
+    const closing = r.session.close()
+    // respond() must return false immediately once closing.
+    expect(r.session.respond(req.ask.id, { decision: 'allow' })).toBe(false)
+    await closing
+
+    const lateStartScript = join(dir, 'late-startup.mjs')
+    writeFileSync(
+      lateStartScript,
+      `
+import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+let initId = null
+rl.on('line', (line) => {
+  const m = JSON.parse(line)
+  if (m.method === 'initialize') initId = m.id
+})
+process.stdin.on('end', () => {
+  if (initId !== null) {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: initId, result: { protocolVersion: 1, agentCapabilities: {} } }) + '\\n')
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: '${SID}', update: { sessionUpdate: 'usage_update', used: 1, size: 10 } } }) + '\\n')
+  }
+  process.exit(0)
+})
+`,
+    )
+    const adapter = createAgyAdapter({ command: process.execPath, prefixArgs: [lateStartScript] }, { log: () => {} })
+    const events: AdapterEvent[] = []
+    const s = adapter.start({ cwd: dir, model: null, effort: null, permissionMode: 'ask', sessionId: null, resume: false }, (e) => events.push(e))
+    sessions.push(s)
+    await s.close()
+    expect(events.some((e) => e.type === 'init')).toBe(false)
+    expect(events.some((e) => e.type === 'usage')).toBe(false)
+  })
+
+  it('deny falls back to reject_* while allow requires allow_once and unmatched keeps pending', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'reject-fallback.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      {
+        dir: 'out',
+        msg: {
+          jsonrpc: '2.0',
+          id: 'p-fb',
+          method: 'session/request_permission',
+          params: {
+            sessionId: SID,
+            toolCall: { toolCallId: 'c1', kind: 'execute', title: 'cmd', rawInput: {} },
+            options: [
+              { optionId: 'always', kind: 'allow_always' },
+              { optionId: 'never', kind: 'reject_always' },
+            ],
+          },
+        },
+      },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 'p-fb', result: { outcome: { outcome: 'selected', optionId: 'never' } } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const r = run(fix)
+    await r.next('init')
+    r.session.send('run')
+    const req = await r.next('approval.request')
+    // No allow_once -> allow returns false and keeps request pending.
+    expect(r.session.respond(req.ask.id, { decision: 'allow' })).toBe(false)
+    // Deny falls back to reject_always.
+    expect(r.session.respond(req.ask.id, { decision: 'deny' })).toBe(true)
+    await r.next('turn.end')
+    await r.session.close()
+    expect(r.report().stdin.find((m) => m.id === 'p-fb' && 'result' in m)).toEqual({
+      jsonrpc: '2.0',
+      id: 'p-fb',
+      result: { outcome: { outcome: 'selected', optionId: 'never' } },
+    })
+  })
+
+  it('config_option_update updates effort list and rejects unsupported setEffort', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'effort-shrink.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/set_model', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: {} } },
+      {
+        dir: 'out',
+        msg: {
+          jsonrpc: '2.0',
+          method: 'session/update',
+          params: {
+            sessionId: SID,
+            update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: [
+                {
+                  id: 'thought_level',
+                  category: 'thought_level',
+                  type: 'select',
+                  currentValue: 'low',
+                  options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }],
+                },
+              ],
+            },
+          },
+        },
+      },
+      { dir: 'exit', code: 0 },
+    ])
+    const r = run(fix)
+    await r.next('init')
+    await r.session.setModel('gemini-3.8-flash-low')
+    const updatedInit = await r.next('init', (e) => e.efforts?.length === 3)
+    expect(updatedInit.efforts).toEqual(['low', 'medium', 'high'])
+    await expect(r.session.setEffort!('xhigh')).rejects.toThrow(/unsupported effort/)
+    await r.session.close()
+  })
+
+  it('malformed resume result or mismatched sessionId emits resumeFailed without adopting id', { timeout: T }, async () => {
+    const dir = tmp()
+    const mismatchFix = writeSyntheticFixture(dir, 'resume-mismatch.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/resume', params: {} } },
+      newSessionOut('00000000-0000-4000-8000-000000000099'),
+      { dir: 'exit', code: 0 },
+    ])
+    const r1 = run(mismatchFix, { resume: true, sessionId: SID })
+    const n1 = await r1.next('notice')
+    expect(n1.code).toBe('resumeFailed')
+    expect(r1.events.some((e) => e.type === 'init')).toBe(false)
+    await r1.exited
+
+    const malformedFix = writeSyntheticFixture(dir, 'resume-malformed.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/resume', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 2, result: 'not-an-object' } },
+      { dir: 'exit', code: 0 },
+    ])
+    const r2 = run(malformedFix, { resume: true, sessionId: SID })
+    const n2 = await r2.next('notice')
+    expect(n2.code).toBe('resumeFailed')
+    expect(r2.events.some((e) => e.type === 'init')).toBe(false)
+    await r2.exited
+  })
+
+  it('malformed prompt response emits ok:false and prompt RPC error after cancel emits interrupted:true', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'prompt-bad-and-err.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: {} } },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 4, method: 'session/prompt', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial' } } } } },
+      { dir: 'in', msg: { jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: SID } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 4, error: { code: -32800, message: 'Request cancelled' } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const r = run(fix)
+    await r.next('init')
+    r.session.send('bad-res')
+    const end1 = await r.next('turn.end')
+    expect(end1).toMatchObject({ ok: false, interrupted: false })
+
+    r.session.send('err-cancel')
+    await r.next('delta')
+    await expect(r.session.interrupt()).resolves.toBeUndefined()
+    const ends = r.events.filter((e) => e.type === 'turn.end')
+    expect(ends).toHaveLength(2)
+    expect(ends[1]).toMatchObject({ ok: false, interrupted: true })
+    await r.session.close()
+  })
+
+  it('non-1 protocolVersion emits versionMismatch notice and exits without init', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'bad-proto.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 1, result: { protocolVersion: 2, agentCapabilities: {} } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const r = run(fix)
+    const notice = await r.next('notice')
+    expect(notice.code).toBe('versionMismatch')
+    expect(notice.detail).toContain('2')
+    expect(r.events.some((e) => e.type === 'init')).toBe(false)
+    await r.exited
+  })
+
+  it('in-progress tool_call_update content preserved for empty final result and trailing chunks flushed before next prompt', { timeout: T }, async () => {
+    const dir = tmp()
+    const fix = writeSyntheticFixture(dir, 'tool-progress-and-trailing.ndjson', [
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+      initOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/new', params: {} } },
+      newSessionOut(),
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/prompt', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'tool_call', toolCallId: 'c1', kind: 'execute', title: 'run', rawInput: {} } } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'in_progress', content: [{ type: 'content', content: { type: 'text', text: 'streamed output' } }] } } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' } } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, result: { stopReason: 'end_turn' } } },
+      // Trailing chunk after prompt 1 response before prompt 2 starts.
+      { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'trailing' } } } } },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 4, method: 'session/prompt', params: {} } },
+      { dir: 'out', msg: { jsonrpc: '2.0', method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'second' } } } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 4, result: { stopReason: 'end_turn' } } },
+      { dir: 'exit', code: 0 },
+    ])
+    const r = run(fix)
+    await r.next('init')
+    r.session.send('p1')
+    await r.next('turn.end')
+    expect(r.events.find((e) => e.type === 'tool.result')).toEqual({
+      type: 'tool.result',
+      toolUseId: 'c1',
+      ok: true,
+      text: 'streamed output',
+    })
+    await r.next('delta', (e) => e.text === 'trailing')
+    r.session.send('p2')
+    await r.next('turn.end', () => r.events.filter((e) => e.type === 'turn.end').length === 2)
+    expect(r.events.filter((e) => e.type === 'assistant').map((e) => e.text)).toEqual(['trailing', 'second'])
+    await r.session.close()
+  })
+
+  it('ask mode strips --dangerously-skip-permissions from fixed prefixArgs', { timeout: T }, async () => {
+    const r = run('new-session.ndjson', { permissionMode: 'ask', model: 'gemini-3.8-flash-low' }, ['--dangerously-skip-permissions'])
+    await r.next('init')
+    await r.session.close()
+    expect(r.report().head.argv).not.toContain('--dangerously-skip-permissions')
   })
 })
