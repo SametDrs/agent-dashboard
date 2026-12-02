@@ -26,6 +26,7 @@ const PINNED_VERSION = '0.172.0'
 const CLOSE_KILL_MS = 3000
 const KILL_FALLBACK_MS = 2000
 const STDIO_GRACE_MS = 1000
+const INTERRUPT_COMPLETION_MS = 10_000
 const STDERR_TAIL = 16_000
 const capabilities = PROVIDER_CAPABILITIES.codex
 // The CLI can reuse its request ids after restart. Cards keep a unique id across processes.
@@ -56,9 +57,15 @@ type PendingApproval = {
 }
 type Stop = {
   promise: Promise<void>; resolve: () => void; reject: (error: unknown) => void
-  scheduled: boolean; queuedCount: number
+  scheduled: boolean; queuedCount: number; timer?: NodeJS.Timeout
 }
-type Turn = { text: string; id: string | undefined; stop?: Stop }
+type Turn = {
+  text: string
+  id?: string
+  mode?: keyof typeof policies
+  stop?: Stop
+  reportedError?: string
+}
 
 const ignoredNotifications = new Set([
   'thread/started', 'thread/status/changed', 'thread/goal/cleared', 'thread/settings/updated',
@@ -110,6 +117,7 @@ function startSession(
 ): ProviderSession {
   let child: ChildProcessWithoutNullStreams | undefined
   let closed: Error | undefined
+  let stdinBroken = false
   let processExited = false
   let finished = false
   let exitCode: number | null = null
@@ -125,7 +133,9 @@ function startSession(
   let model = opts.model
   let effort = opts.effort
   let mode = initialMode
+  let effectiveMode = initialMode
   let turn: Turn | undefined
+  let completing = false
   let lastTurnId: string | undefined
   const queue: string[] = []
   const approvals = new Map<RequestId, PendingApproval>()
@@ -150,13 +160,13 @@ function startSession(
   }
 
   function writable(): boolean {
-    return Boolean(!closed && !processExited && child?.stdin.writable)
+    return Boolean(!closed && !stdinBroken && !processExited && child?.stdin.writable)
   }
 
   const peer = createRpcPeer({
     write(line) {
       if (!writable()) return
-      try { child!.stdin.write(line) } catch (error) { failTransport(error) }
+      try { child!.stdin.write(line) } catch (error) { onStdinError(error) }
     },
   }, { jsonrpcField: false, log })
   const reader = createLineReader(peer.push, () => warnOnce('overlong app-server output line'))
@@ -177,6 +187,7 @@ function startSession(
     if (closed) return
     closed = error
     void peer.close(error)
+    clearTimeout(turn?.stop?.timer)
     turn?.stop?.reject(error)
     turn = undefined
     queue.length = 0
@@ -202,9 +213,9 @@ function startSession(
       c.stdout.off('data', reader.push)
       c.stdout.off('end', endReader)
       c.stderr.off('data', readStderr)
-      for (const stream of [c.stdin, c.stdout, c.stderr]) {
-        if (stream.closed) stream.off('error', failTransport)
-        else stream.once('close', () => stream.off('error', failTransport))
+      for (const [stream, onError] of [[c.stdin, onStdinError], [c.stdout, failTransport], [c.stderr, failTransport]] as const) {
+        if (stream.closed) stream.off('error', onError)
+        else stream.once('close', () => stream.off('error', onError))
         stream.destroy()
       }
     }
@@ -249,13 +260,24 @@ function startSession(
   }
 
   function failTransport(error: unknown): void {
-    if (closed || processExited) return
+    if (finished || processExited) return
     const detail = message(error)
     if (child?.pid === undefined) finish(null, detail)
-    else {
+    else if (!closed) {
       appendStderr(`${stderrTail ? '\n' : ''}${detail}`)
       endProcess(new Error(detail))
     }
+  }
+
+  function onStdinError(error: unknown): void {
+    if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EPIPE' || child?.pid === undefined) {
+      failTransport(error)
+      return
+    }
+    if (stdinBroken || closed || finished) return
+    // A broken input pipe can precede the final output. Leave the reader and peer open until exit.
+    stdinBroken = true
+    appendStderr(`${stderrTail ? '\n' : ''}${message(error)}`)
   }
 
   function begin(): void {
@@ -307,7 +329,7 @@ function startSession(
         type: 'init', nativeId: threadId, model: result.model, efforts,
         models: [...models].map(([value, label]) => ({ value, label })),
       })
-      if (waitingTurn && writable()) void startTurn(threadId, waitingTurn)
+      if (waitingTurn && turn === waitingTurn && writable()) void startTurn(threadId, waitingTurn)
     } catch (error) {
       if (!opts.resume) throw error
       if (!writable()) return
@@ -318,43 +340,54 @@ function startSession(
   }
 
   async function startTurn(id: string, current: Turn): Promise<void> {
-    const { approvalPolicy, sandboxPolicy } = policies[mode]
+    current.mode = mode
+    const { approvalPolicy, sandboxPolicy } = policies[current.mode]
     try {
+      // App-server can spend longer than the ordinary RPC deadline starting the turn.
       const result = turnStartResult.parse(await peer.request('turn/start', {
         threadId: id, input: [{ type: 'text', text: current.text, text_elements: [] }],
         model, effort, approvalPolicy, sandboxPolicy,
-      } satisfies TurnStartParams))
-      if (turn === current && !closed) {
-        current.id ??= result.turn.id
-        scheduleInterrupt(current)
-      }
+      } satisfies TurnStartParams, { timeoutMs: 0 }))
+      if (turn === current && !closed) markTurnStarted(current, result.turn.id)
     } catch (error) {
       if (turn !== current || closed || processExited) return
-      current.stop?.reject(error)
-      current.stop = undefined
       warn(message(error))
-      if (!closed) completeTurn(current, 'failed', null)
+      if (turn === current && !closed) completeTurn(current, 'failed', null)
     }
   }
 
+  function markTurnStarted(current: Turn, id: string): void {
+    current.id ??= id
+    if (current.mode !== undefined && current.mode !== effectiveMode) {
+      effectiveMode = current.mode
+      emit({ type: 'mode', permissionMode: effectiveMode })
+    }
+    scheduleInterrupt(current)
+  }
+
   function pump(): void {
-    if (turn || !writable()) return
+    if (turn || completing || !writable()) return
     const text = queue.shift()
     if (text === undefined) return
-    turn = { text, id: undefined }
+    turn = { text }
     if (threadId) void startTurn(threadId, turn)
   }
 
   function completeTurn(current: Turn, status: string, durationMs: number | null): void {
-    lastTurnId = current.id
+    lastTurnId = current.id ?? lastTurnId
     dropApprovals()
     changes.clear()
+    completing = true
     turn = undefined
-    if (current.stop) {
-      queue.splice(0, current.stop.queuedCount)
-      current.stop.resolve()
-    }
+    const stop = current.stop
+    const dropped = stop ? queue.splice(0, stop.queuedCount).length : 0
+    clearTimeout(stop?.timer)
     emit({ type: 'turn.end', ok: status === 'completed', interrupted: status === 'interrupted', durationMs, costUsd: null })
+    for (let i = 0; i < dropped; i++) {
+      emit({ type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null })
+    }
+    completing = false
+    stop?.resolve()
     pump()
   }
 
@@ -372,7 +405,10 @@ function startSession(
     // Let that continuation and every already queued cancel response write first.
     queueMicrotask(() => queueMicrotask(() => {
       if (!writable() || turn !== current || current.stop !== stop) return
-      void peer.request('turn/interrupt', params).catch(error => {
+      void peer.request('turn/interrupt', params).then(() => {
+        if (turn !== current || current.stop !== stop) return
+        stop.timer = setTimeout(() => completeTurn(current, 'interrupted', null), INTERRUPT_COMPLETION_MS)
+      }, error => {
         if (turn !== current || current.stop !== stop) return
         current.stop = undefined
         stop.reject(error)
@@ -395,7 +431,6 @@ function startSession(
     if (request.kind !== 'request') throw new Error('invalid Codex server request')
     const data = request.params
     const current = turn
-    if (!current?.id || data.threadId !== threadId || data.turnId !== current.id) return 'unsupported'
     const base = { id: 'codex-' + ++approvalSeq, toolUseId: data.itemId }
     let ask: ApprovalAsk
     let answer: PendingApproval['answer'] = decision => ({ decision })
@@ -423,13 +458,14 @@ function startSession(
       case 'item/tool/requestUserInput': {
         const questions: Question[] = request.params.questions.map(q => ({
           id: q.id, header: q.header || null, question: q.question, options: q.options ?? [],
-          multiSelect: false, allowOther: q.isOther || !q.options?.length,
+          multiSelect: false, allowOther: q.isOther || !q.options?.length, secret: q.isSecret,
         }))
         ask = { ...base, kind: 'question', tool: 'requestUserInput', input: { questions }, questions, canAllowSession: false }
         answer = () => ({ answers: {} })
         break
       }
     }
+    if (!current?.id || data.threadId !== threadId || data.turnId !== current.id) return Promise.resolve(answer('decline'))
     if (current.stop) return Promise.resolve(answer('cancel'))
     const { promise, resolve } = deferred<ApprovalReply | typeof NO_RPC_REPLY>()
     approvals.set(id, { ask, answer, resolve })
@@ -451,12 +487,22 @@ function startSession(
       return
     }
     const current = turn
+    if (event.method === 'thread/tokenUsage/updated') {
+      const { total, modelContextWindow } = event.params.tokenUsage
+      emit({ type: 'usage', totalTokens: total.totalTokens, contextWindow: modelContextWindow })
+      return
+    }
+    if (event.method === 'error') {
+      const detail = event.params.error.message
+      if (current && current.id === event.params.turnId) current.reportedError = detail
+      warn(detail)
+      return
+    }
     if (!current) return
     if (event.method === 'turn/started') {
       const id = event.params.turn.id
       if (id === lastTurnId) return
-      current.id ??= id
-      scheduleInterrupt(current)
+      markTurnStarted(current, id)
       return
     }
     const id = event.method === 'turn/completed' ? event.params.turn.id : event.params.turnId
@@ -487,18 +533,11 @@ function startSession(
         break
       }
       case 'turn/completed': {
-        const { status, durationMs } = event.params.turn
-        completeTurn(current, status, durationMs)
+        const { status, durationMs, error } = event.params.turn
+        if (status === 'failed' && error && error.message !== current.reportedError) warn(error.message)
+        if (turn === current && !closed) completeTurn(current, status, durationMs)
         break
       }
-      case 'thread/tokenUsage/updated': {
-        const { total, modelContextWindow } = event.params.tokenUsage
-        emit({ type: 'usage', totalTokens: total.totalTokens, contextWindow: modelContextWindow })
-        break
-      }
-      case 'error':
-        warn(event.params.error.message)
-        break
     }
   })
 
@@ -510,7 +549,7 @@ function startSession(
     child.once('exit', onExit)
     child.once('close', onClose)
     child.on('error', failTransport)
-    child.stdin.on('error', failTransport)
+    child.stdin.on('error', onStdinError)
     child.stdout.on('error', failTransport)
     child.stderr.on('error', failTransport)
     child.stdout.on('data', reader.push)
@@ -564,7 +603,8 @@ function startSession(
       const stop = { ...deferred<void>(), scheduled: false, queuedCount: queue.length }
       current.stop = stop
       for (const id of [...approvals.keys()]) cancelApproval(id, true)
-      scheduleInterrupt(current)
+      if (current.mode === undefined) completeTurn(current, 'interrupted', null)
+      else scheduleInterrupt(current)
       return stop.promise
     },
     async setModel(value) {
@@ -579,7 +619,6 @@ function startSession(
       if (!writable()) throw closed ?? new Error('codex app-server exited')
       if (!isMode(value)) throw new Error('codex adapter: unsupported permission mode')
       mode = value
-      emit({ type: 'mode', permissionMode: value })
     },
     close() {
       endProcess(new Error('codex app-server closed'))

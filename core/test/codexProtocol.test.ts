@@ -29,3 +29,11 @@ it('distinguishes unknown methods from malformed known messages and invalid enve
   expect(parseCodexOut('{"id":1,"result":{},"error":{"code":-32600,"message":"invalid"}}').kind).toBe('invalid')
   expect(parseCodexOut('{broken').kind).toBe('invalid')
 })
+
+it('keeps the error message inside a failed turn completion', () => {
+  const turn = { id: 'turn', status: 'failed', durationMs: null, error: { message: 'Turn failed' } }
+  const params = { threadId: 'thread', turn }
+  expect(parseCodexOut(JSON.stringify({ method: 'turn/completed', params }))).toMatchObject({
+    kind: 'notification', method: 'turn/completed', params,
+  })
+})

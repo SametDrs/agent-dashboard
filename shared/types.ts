@@ -92,6 +92,7 @@ export type CtlStatus = 'starting' | 'idle' | 'running' | 'waiting' | 'error' | 
 export interface Question {
   id: string; header: string | null; question: string;
   options: { label: string; description: string | null }[]; multiSelect: boolean; allowOther: boolean;
+  secret?: boolean;
 }
 /** What a provider can apply; anything else is rejected with `unsupported`, never ignored. */
 export interface ProviderCapabilities {
@@ -137,7 +138,8 @@ export const DEFAULT_SETTINGS: ServerSettings = {
 export type ChatItem = { seq: number; ts: number } & (
   /** undelivered: the prompt never reached the CLI (dropped before its process started or after it died). */
   | { kind: 'user'; text: string; truncated?: true; undelivered?: true }
-  | { kind: 'assistant'; text: string; truncated?: true }
+  /** A provider warning can use the plain-text chat renderer. */
+  | { kind: 'assistant'; text: string; truncated?: true; notice?: 'warning' }
   | { kind: 'tool'; toolUseId: string; name: string; summary: string }
   | { kind: 'toolResult'; toolUseId: string; ok: boolean; text: string; truncated?: true }
   | { kind: 'approval'; approvalId: string; tool: string; summary: string; decision: 'allow' | 'allowSession' | 'deny' | 'answer' | 'cancelled' }

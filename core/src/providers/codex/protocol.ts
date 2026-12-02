@@ -21,10 +21,12 @@ const rpcId = z.union([string, z.number()])
 const scope = { threadId: nativeId, turnId: nativeId }
 const itemScope = { ...scope, itemId: nativeId }
 const turnId = z.object({ id: nativeId }) satisfies z.ZodType<Pick<Turn, 'id'>>
+const turnError = z.object({ message: string }) satisfies z.ZodType<Pick<NonNullable<Turn['error']>, 'message'>>
 const turnEnd = turnId.extend({
   status: z.enum(['completed', 'interrupted', 'failed', 'inProgress']),
   durationMs: z.number().nullable(),
-}) satisfies z.ZodType<Pick<Turn, 'id' | 'status' | 'durationMs'>>
+  error: turnError.nullish(),
+}) satisfies z.ZodType<Pick<Turn, 'id' | 'status' | 'durationMs'> & { error?: Pick<NonNullable<Turn['error']>, 'message'> | null }>
 
 export const initializeResult = z.object({ userAgent: string }) satisfies z.ZodType<Pick<InitializeResponse, 'userAgent'>>
 const model = z.object({
@@ -82,7 +84,7 @@ type Scoped<M extends ServerNotification['method']> = Pick<NotificationParams<M>
 
 const notifications = {
   'turn/started': z.object({ threadId: nativeId, turn: turnId }) satisfies z.ZodType<Scoped<'turn/started'> & { turn: Pick<Turn, 'id'> }>,
-  'turn/completed': z.object({ threadId: nativeId, turn: turnEnd }) satisfies z.ZodType<Scoped<'turn/completed'> & { turn: Pick<Turn, 'id' | 'status' | 'durationMs'> }>,
+  'turn/completed': z.object({ threadId: nativeId, turn: turnEnd }) satisfies z.ZodType<Scoped<'turn/completed'> & { turn: z.output<typeof turnEnd> }>,
   'item/started': z.object({ ...scope, item }) satisfies z.ZodType<Scoped<'item/started'> & { item: Pick<ThreadItem, 'id' | 'type'> | null }>,
   'item/completed': z.object({ ...scope, item }) satisfies z.ZodType<Scoped<'item/completed'> & { item: Pick<ThreadItem, 'id' | 'type'> | null }>,
   'item/agentMessage/delta': z.object({ ...scope, delta: string }) satisfies z.ZodType<Pick<NotificationParams<'item/agentMessage/delta'>, 'threadId' | 'turnId' | 'delta'>>,
@@ -90,7 +92,7 @@ const notifications = {
     ...scope, tokenUsage: z.object({ total: z.object({ totalTokens: z.number() }), modelContextWindow: z.number().nullable() }),
   }) satisfies z.ZodType<Scoped<'thread/tokenUsage/updated'> & { tokenUsage: Pick<NotificationParams<'thread/tokenUsage/updated'>['tokenUsage'], 'modelContextWindow'> & { total: { totalTokens: number } } }>,
   'serverRequest/resolved': z.object({ threadId: nativeId, requestId: rpcId }) satisfies z.ZodType<NotificationParams<'serverRequest/resolved'>>,
-  'error': z.object({ ...scope, error: z.object({ message: string }) }) satisfies z.ZodType<Scoped<'error'> & { error: Pick<NotificationParams<'error'>['error'], 'message'> }>,
+  'error': z.object({ ...scope, error: turnError }) satisfies z.ZodType<Scoped<'error'> & { error: Pick<NotificationParams<'error'>['error'], 'message'> }>,
 }
 
 const fileSystemEntry = z.object({
