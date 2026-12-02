@@ -1316,6 +1316,7 @@ test('load ends records without native id', async () => {
   const rec = (id: string, nativeId: string) => ({
     id, provider: 'codex' as const, nativeId, cwd, model: null, effort: null, permissionMode: 'ask' as const,
     parentId: null, title: 't', createdAt: 50, updatedAt: 50, endedAt: null,
+    workspaceId: null, handoffSourceSessionId: null,
   });
   const broken = '00000000-0000-4000-8000-000000000001';
   const fine = '00000000-0000-4000-8000-000000000002';

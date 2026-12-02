@@ -575,7 +575,8 @@ async function seedSession(count: number) {
   const repo = createSessionRepo(db);
   const id = '00000000-0000-4000-8000-0000000000aa';
   repo.insert({ id, provider: 'claude', nativeId: id, cwd: home, model: null, effort: null, permissionMode: 'ask',
-    parentId: null, title: 'seeded', createdAt: 1, updatedAt: 1, endedAt: null });
+    parentId: null, title: 'seeded', createdAt: 1, updatedAt: 1, endedAt: null,
+    workspaceId: null, handoffSourceSessionId: null });
   for (let seq = 0; seq < count; seq++) repo.appendItem(id, { seq, ts: seq, kind: 'user', text: `m${seq}` });
   db.close();
   return id;

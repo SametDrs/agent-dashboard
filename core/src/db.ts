@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from './util/sqlite';
+import { normalizeWorkspacePath } from './workspaces/path';
 
 export interface AppDb {
   /** Raw JSON text, or undefined when the key was never written. */
@@ -12,7 +14,7 @@ export interface AppDb {
 }
 
 // Each entry migrates from user_version = index to index + 1.
-const migrations: string[] = [
+const migrations: (string | ((db: DatabaseSync) => void))[] = [
   'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
   `CREATE TABLE controlled_sessions (
     id TEXT PRIMARY KEY, provider TEXT NOT NULL, native_id TEXT NOT NULL, cwd TEXT NOT NULL,
@@ -22,7 +24,36 @@ const migrations: string[] = [
     session_id TEXT NOT NULL, seq INTEGER NOT NULL, ts INTEGER NOT NULL, json TEXT NOT NULL,
     PRIMARY KEY (session_id, seq));`,
   'ALTER TABLE controlled_sessions ADD COLUMN runtime_json TEXT',
+  migrateWorkspaces,
 ];
+
+function migrateWorkspaces(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE workspaces (
+    id TEXT PRIMARY KEY, path TEXT NOT NULL, path_key TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+    created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
+  ALTER TABLE controlled_sessions ADD COLUMN workspace_id TEXT;
+  ALTER TABLE controlled_sessions ADD COLUMN handoff_source_session_id TEXT;
+  CREATE INDEX controlled_sessions_workspace_ended ON controlled_sessions (workspace_id, ended_at);`);
+
+  const rows = db.prepare('SELECT id, cwd, created_at, updated_at FROM controlled_sessions ORDER BY rowid').all() as {
+    id: string; cwd: unknown; created_at: number; updated_at: number;
+  }[];
+  const upsert = db.prepare(`INSERT INTO workspaces (id, path, path_key, name, created_at, last_used_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(path_key) DO UPDATE SET
+      created_at = MIN(created_at, excluded.created_at),
+      last_used_at = MAX(last_used_at, excluded.last_used_at)
+    RETURNING id`);
+  const attach = db.prepare('UPDATE controlled_sessions SET workspace_id = ? WHERE id = ?');
+  for (const row of rows) {
+    if (typeof row.cwd !== 'string') continue;
+    const folder = normalizeWorkspacePath(row.cwd);
+    if (!folder) continue;
+    const name = path.parse(folder.path).base || folder.path;
+    const workspace = upsert.get(randomUUID(), folder.path, folder.key, name, row.created_at, row.updated_at) as { id: string };
+    attach.run(workspace.id, row.id);
+  }
+}
 
 export function openAppDb(dataDir: string): AppDb {
   mkdirSync(dataDir, { recursive: true });
@@ -35,7 +66,9 @@ export function openAppDb(dataDir: string): AppDb {
       db.exec('BEGIN IMMEDIATE');
       try {
         if (version() === v) {
-          db.exec(migrations[v]);
+          const migration = migrations[v];
+          if (typeof migration === 'string') db.exec(migration);
+          else migration(db);
           db.exec(`PRAGMA user_version = ${v + 1}`);
         }
         db.exec('COMMIT');

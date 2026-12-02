@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { openAppDb } from '../src/db';
+import { createSessionRepo } from '../src/sessions/repo';
 import { DatabaseSync } from '../src/util/sqlite';
+import type { ChatItem } from '../../shared/types';
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'agent-dashboard-db-')); });
@@ -15,11 +17,38 @@ function userVersion(file: string) {
   finally { handle.close(); }
 }
 
-test('openAppDb creates app.db and user_version is 3', () => {
+function createV3Schema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE controlled_sessions (
+      id TEXT PRIMARY KEY, provider TEXT NOT NULL, native_id TEXT NOT NULL, cwd TEXT NOT NULL,
+      model TEXT, effort TEXT, permission_mode TEXT NOT NULL, parent_id TEXT, title TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, ended_at INTEGER, runtime_json TEXT);
+    CREATE TABLE chat_items (
+      session_id TEXT NOT NULL, seq INTEGER NOT NULL, ts INTEGER NOT NULL, json TEXT NOT NULL,
+      PRIMARY KEY (session_id, seq));
+    PRAGMA user_version = 3;
+  `);
+}
+
+test('openAppDb creates app.db and user_version is 4', () => {
   const nested = join(dir, 'a', 'b');
   openAppDb(nested).close();
   expect(existsSync(join(nested, 'app.db'))).toBe(true);
-  expect(userVersion(join(nested, 'app.db'))).toBe(3);
+  expect(userVersion(join(nested, 'app.db'))).toBe(4);
+});
+
+test('workspace path_key is the only unique path column', () => {
+  const db = openAppDb(dir);
+  try {
+    const columns = db.raw().prepare(`SELECT columns.name FROM pragma_index_list('workspaces') AS indexes
+      JOIN pragma_index_info(indexes.name) AS columns
+      WHERE indexes."unique" = 1 AND columns.name IN ('path', 'path_key')
+      ORDER BY columns.name`).all();
+    expect(columns).toEqual([{ name: 'path_key' }]);
+  } finally {
+    db.close();
+  }
 });
 
 test('setSetting/getSetting round-trip', () => {
@@ -45,7 +74,99 @@ test('opening twice on the same dir runs migrations once', () => {
   const second = openAppDb(dir);
   first.setSetting('k', '1');
   expect(second.getSetting('k')).toBe('1');
-  expect(userVersion(join(dir, 'app.db'))).toBe(3);
+  expect(userVersion(join(dir, 'app.db'))).toBe(4);
   first.close();
   second.close();
+});
+
+test('v3 attaches open and ended rows by cwd', () => {
+  const file = join(dir, 'app.db');
+  const folder = join(dir, 'Missing-Workspace');
+  const alternate = process.platform === 'win32'
+    ? `${folder.replace(/Missing-Workspace$/, 'missing-workspace').replaceAll('\\', '/')}/`
+    : `${folder}/./`;
+  const oldHistory: ChatItem[] = [
+    { kind: 'user', seq: 0, ts: 6, text: 'Start here' },
+    { kind: 'user', seq: 1, ts: 7, text: 'Keep the transcript' },
+  ];
+  const runtime = '{"models":[],"resolvedModel":null,"resolvedForModel":null,"tokens":8,"contextWindow":null,"costUsd":null}';
+  const legacy = new DatabaseSync(file);
+  try {
+    createV3Schema(legacy);
+    legacy.exec(`INSERT INTO settings VALUES ('k', '"remembered"');`);
+    const insert = legacy.prepare(`INSERT INTO controlled_sessions
+      (id, provider, native_id, cwd, permission_mode, title, created_at, updated_at, ended_at, runtime_json)
+      VALUES (?, 'claude', ?, ?, 'ask', ?, ?, ?, ?, ?)`);
+    insert.run('open', 'native-open', folder, 'Open', 20, 35, null, runtime);
+    insert.run('ended', 'native-ended', alternate, 'Ended', 10, 40, 40, null);
+    insert.run('malformed', 'native-malformed', 'relative/folder', 'Malformed', 30, 50, 50, null);
+    const append = legacy.prepare('INSERT INTO chat_items (session_id, seq, ts, json) VALUES (?, ?, ?, ?)');
+    for (const item of oldHistory) append.run('ended', item.seq, item.ts, JSON.stringify(item));
+  } finally {
+    legacy.close();
+  }
+
+  const db = openAppDb(dir);
+  try {
+    const version = userVersion(file);
+    expect(version).toBe(4);
+    const rows = db.raw().prepare(`SELECT id, native_id AS nativeId, cwd, title, ended_at AS endedAt,
+      runtime_json AS runtime, workspace_id AS workspaceId, handoff_source_session_id AS handoffSourceSessionId
+      FROM controlled_sessions WHERE id IN ('open', 'ended') ORDER BY id DESC`).all();
+    expect(new Set(rows.map(r => r.workspaceId)).size).toBe(1);
+    expect(rows[0].workspaceId).toEqual(expect.any(String));
+    expect(rows).toMatchObject([
+      { id: 'open', nativeId: 'native-open', cwd: folder, title: 'Open', endedAt: null, runtime, handoffSourceSessionId: null },
+      { id: 'ended', nativeId: 'native-ended', cwd: alternate, title: 'Ended', endedAt: 40, runtime: null, handoffSourceSessionId: null },
+    ]);
+    expect(db.raw().prepare("SELECT cwd, workspace_id AS workspaceId FROM controlled_sessions WHERE id = 'malformed'").get())
+      .toEqual({ cwd: 'relative/folder', workspaceId: null });
+    expect(db.raw().prepare('SELECT id, created_at AS createdAt, last_used_at AS lastUsedAt FROM workspaces').all())
+      .toEqual([{ id: rows[0].workspaceId, createdAt: 10, lastUsedAt: 40 }]);
+    expect(existsSync(folder)).toBe(false);
+    expect(db.getSetting('k')).toBe('"remembered"');
+    const repo = createSessionRepo(db);
+    expect(repo.open()[0].workspaceId).toBe(rows[0].workspaceId);
+    const history = repo.page('ended', null, 10).items;
+    expect(history).toEqual(oldHistory);
+  } finally {
+    db.close();
+  }
+});
+
+test('v4 rolls back after a backfill failure on the second session', () => {
+  const file = join(dir, 'app.db');
+  const legacy = new DatabaseSync(file);
+  try {
+    createV3Schema(legacy);
+    const insert = legacy.prepare(`INSERT INTO controlled_sessions
+      (id, provider, native_id, cwd, permission_mode, created_at, updated_at)
+      VALUES (?, 'claude', ?, ?, 'ask', 10, 20)`);
+    insert.run('first', 'native-first', join(dir, 'first'));
+    insert.run('second', 'native-second', join(dir, 'second'));
+    legacy.exec(`CREATE TRIGGER fail_second_attachment BEFORE UPDATE ON controlled_sessions
+      WHEN OLD.id = 'second'
+      BEGIN
+        SELECT RAISE(ABORT, 'v4 test failure after first attachment')
+        WHERE EXISTS (SELECT 1 FROM controlled_sessions WHERE id = 'first' AND workspace_id IS NOT NULL);
+      END;`);
+  } finally {
+    legacy.close();
+  }
+
+  expect(() => openAppDb(dir).close()).toThrow('v4 test failure after first attachment');
+  expect(userVersion(file)).toBe(3);
+
+  const restored = new DatabaseSync(file);
+  try {
+    expect(restored.prepare(`SELECT name FROM sqlite_schema
+      WHERE name IN ('workspaces', 'controlled_sessions_workspace_ended')`).all()).toEqual([]);
+    const columns = restored.prepare('PRAGMA table_info(controlled_sessions)').all().map(column => column.name);
+    expect(columns).not.toContain('workspace_id');
+    expect(columns).not.toContain('handoff_source_session_id');
+    expect(restored.prepare('SELECT id FROM controlled_sessions ORDER BY rowid').all())
+      .toEqual([{ id: 'first' }, { id: 'second' }]);
+  } finally {
+    restored.close();
+  }
 });

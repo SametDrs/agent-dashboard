@@ -344,6 +344,7 @@ export class SessionManager {
       id, provider: req.provider, nativeId, cwd: req.cwd, model: req.model, effort: req.effort,
       permissionMode: req.permissionMode, parentId: null, title: defaultTitle(req.cwd),
       createdAt: now, updatedAt: now, endedAt: null,
+      workspaceId: null, handoffSourceSessionId: null,
     };
     const rt = this.runtime(rec, 'starting');
     rt.efforts = [...adapter.efforts];

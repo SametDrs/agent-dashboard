@@ -28,6 +28,8 @@ export interface SessionRecord {
   createdAt: number;
   updatedAt: number;
   endedAt: number | null;
+  workspaceId: string | null;
+  handoffSourceSessionId: string | null;
   runtime?: SessionRuntimeData;
 }
 
@@ -51,12 +53,13 @@ export interface SessionRepo {
 const COLUMNS: Record<keyof SessionPatch, string> = {
   nativeId: 'native_id', cwd: 'cwd', model: 'model', effort: 'effort', permissionMode: 'permission_mode',
   parentId: 'parent_id', title: 'title', updatedAt: 'updated_at', endedAt: 'ended_at', runtime: 'runtime_json',
+  workspaceId: 'workspace_id', handoffSourceSessionId: 'handoff_source_session_id',
 };
 
 interface Row {
   id: string; provider: string; native_id: string; cwd: string; model: string | null; effort: string | null;
   permission_mode: string; parent_id: string | null; title: string; created_at: number; updated_at: number; ended_at: number | null;
-  runtime_json: string | null;
+  runtime_json: string | null; workspace_id: string | null; handoff_source_session_id: string | null;
 }
 
 function readRuntime(json: string | null): SessionRuntimeData | undefined {
@@ -73,6 +76,7 @@ function toRecord(r: Row): SessionRecord {
     id: r.id, provider: r.provider as Provider, nativeId: r.native_id, cwd: r.cwd, model: r.model, effort: r.effort,
     permissionMode: r.permission_mode as PermissionMode, parentId: r.parent_id, title: r.title,
     createdAt: r.created_at, updatedAt: r.updated_at, endedAt: r.ended_at,
+    workspaceId: r.workspace_id, handoffSourceSessionId: r.handoff_source_session_id,
     ...(runtime && { runtime }),
   };
 }
@@ -80,7 +84,9 @@ function toRecord(r: Row): SessionRecord {
 export function createSessionRepo(appDb: AppDb): SessionRepo {
   const db = appDb.raw();
   const ins = db.prepare(
-    'INSERT INTO controlled_sessions (id, provider, native_id, cwd, model, effort, permission_mode, parent_id, title, created_at, updated_at, ended_at, runtime_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    `INSERT INTO controlled_sessions (id, provider, native_id, cwd, model, effort, permission_mode, parent_id, title,
+      created_at, updated_at, ended_at, runtime_json, workspace_id, handoff_source_session_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const delSession = db.prepare('DELETE FROM controlled_sessions WHERE id = ?');
   const delItems = db.prepare('DELETE FROM chat_items WHERE session_id = ?');
@@ -91,7 +97,10 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
   const pageBefore = db.prepare('SELECT json FROM chat_items WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?');
   return {
     insert: r => {
-      ins.run(r.id, r.provider, r.nativeId, r.cwd, r.model, r.effort, r.permissionMode, r.parentId, r.title, r.createdAt, r.updatedAt, r.endedAt, r.runtime ? JSON.stringify(r.runtime) : null);
+      ins.run(
+        r.id, r.provider, r.nativeId, r.cwd, r.model, r.effort, r.permissionMode, r.parentId, r.title,
+        r.createdAt, r.updatedAt, r.endedAt, r.runtime ? JSON.stringify(r.runtime) : null, r.workspaceId, r.handoffSourceSessionId,
+      );
     },
     remove: id => {
       db.exec('BEGIN IMMEDIATE');

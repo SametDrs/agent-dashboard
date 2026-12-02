@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 1: workspace storage and v4 migration
+
+- Commit: see git log: feat(core): add workspace storage and backfill controlled sessions.
+- Writer: Codex Sol high (fixes: Sol medium). Reviewer: Neon high (4 low findings, all fixed: `path` no longer UNIQUE, only `path_key`; backfill `last_used_at` test; mid-backfill rollback test; current-drive-rooted and share-less UNC rejection tests).
+- Tests: vitest 775 passed, 4 skipped (53 files); `tsc -b` clean.
+
 ## 2026-12-03 — Phase 4 plan
 
 - Commit: see git log: docs: phase 4 plan.

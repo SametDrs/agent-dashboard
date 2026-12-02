@@ -18,8 +18,9 @@ afterEach(() => {
 
 function rec(id: string, over: Partial<SessionRecord> = {}): SessionRecord {
   return {
-    id, provider: 'claude', nativeId: `native-${id}`, cwd: 'C:/work/demo', model: null, effort: null,
-    permissionMode: 'ask', parentId: null, title: '', createdAt: 1000, updatedAt: 1000, endedAt: null, ...over,
+    id, provider: 'claude', nativeId: `native-${id}`, cwd: join(dir, 'demo'), model: null, effort: null,
+    permissionMode: 'ask', parentId: null, title: '', createdAt: 1000, updatedAt: 1000, endedAt: null,
+    workspaceId: null, handoffSourceSessionId: null, ...over,
   };
 }
 const user = (seq: number, text = `m${seq}`): ChatItem => ({ kind: 'user', seq, ts: 10 + seq, text });
@@ -34,8 +35,24 @@ test('migrates a phase-1 db (user_version 1) without losing settings', () => {
   expect(db.getSetting('k')).toBe('"v"');
   const repo = createSessionRepo(db);
   repo.insert(rec('a'));
-  expect(repo.open()).toHaveLength(1);
-  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(3);
+  expect(repo.open()).toEqual([rec('a')]);
+  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(4);
+  expect(db.raw().prepare('SELECT COUNT(*) AS count FROM workspaces').get()).toEqual({ count: 0 });
+});
+
+test('session links round-trip through insert and update', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  db.raw().prepare(`INSERT INTO workspaces (id, path, path_key, name, created_at, last_used_at)
+    VALUES (?, ?, ?, ?, ?, ?)`).run('workspace-1', dir, process.platform === 'win32' ? dir.toLowerCase() : dir, 'Demo', 1, 1);
+  repo.insert(rec('source', { endedAt: 1001 }));
+  const session = rec('a', { workspaceId: 'workspace-1', handoffSourceSessionId: 'source' });
+  repo.insert(session);
+  expect(repo.open()).toEqual([session]);
+  repo.update('a', { workspaceId: null, handoffSourceSessionId: null });
+  expect(repo.open()).toEqual([rec('a')]);
+  repo.update('a', { workspaceId: 'workspace-1', handoffSourceSessionId: 'source' });
+  expect(repo.open()).toEqual([session]);
 });
 
 test('insert/open/update; ended sessions are excluded from open()', () => {
@@ -90,12 +107,13 @@ test('page returns newest-first windows in ascending order with hasMore', () => 
 test('non-ASCII text round-trips', () => {
   db = openAppDb(dir);
   const repo = createSessionRepo(db);
-  repo.insert(rec('u', { cwd: 'C:/Çalışma klasörü/ğüşiöç', title: 'Başlık 🚀' }));
+  const cwd = join(dir, 'Çalışma klasörü', 'ğüşiöç');
+  repo.insert(rec('u', { cwd, title: 'Başlık 🚀' }));
   const text = 'Merhaba dünya, İstanbul ŞĞÜ 😀 日本語';
   repo.appendItem('u', user(0, text));
   repo.appendItem('u', { kind: 'notice', seq: 1, ts: 1, code: 'spawnFailed', detail: 'hata: ığ' });
   expect(repo.page('u', null, 10).items[0]).toMatchObject({ kind: 'user', text });
-  expect(repo.open()[0]).toMatchObject({ cwd: 'C:/Çalışma klasörü/ğüşiöç', title: 'Başlık 🚀' });
+  expect(repo.open()[0]).toMatchObject({ cwd, title: 'Başlık 🚀' });
 });
 
 test('page skips a corrupt row instead of throwing', () => {

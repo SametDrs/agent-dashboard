@@ -115,6 +115,9 @@ export interface PendingApproval {
   /** Normalized questions (kind 'question'); the UI renders these, not the provider input. */
   questions?: Question[];
 }
+export interface Workspace {
+  id: string; path: string; name: string; createdAt: number; lastUsedAt: number; archived: boolean;
+}
 export interface ControlledSession {
   id: string; provider: Provider; nativeId: string; cwd: string; title: string;
   model: string | null;
