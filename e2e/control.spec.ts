@@ -50,8 +50,10 @@ async function setup() {
 async function newSession(page: Page, cwd: string) {
   await expect(page.locator('.ws')).toHaveText('connected');
   await page.getByRole('button', { name: /New session/ }).click();
-  await page.getByLabel('Folder').fill(cwd);
-  await page.getByRole('button', { name: 'Start session' }).click();
+  const dialog = page.getByRole('dialog', { name: 'New session' });
+  await expect(dialog.getByLabel('Folder')).toHaveValue('');
+  await dialog.getByLabel('Folder').fill(cwd);
+  await dialog.getByRole('button', { name: 'Start session' }).click();
   await expect(page.getByRole('textbox', { name: 'Message' })).toBeVisible();
 }
 
@@ -86,7 +88,8 @@ test('new session, message, streamed reply', async () => {
   const { home, userData, cwd } = await setup();
   const { page, errors } = await launch('new-session', home, userData);
   await newSession(page, cwd);
-  await expect(page.locator('#controlled h5')).toBeVisible();
+  await expect(page.getByRole('tablist', { name: 'Workspaces' }).getByRole('tab', { selected: true })).toHaveText(path.basename(cwd));
+  await expect(page.getByRole('tablist', { name: 'Controlled sessions' }).getByRole('tab', { selected: true })).toBeVisible();
   await say(page, 'hi');
   await expect(page.locator('.msg.user')).toHaveText('hi');
   await expect(page.locator('.msg.assistant')).toHaveText('ok');
@@ -116,11 +119,12 @@ test('reload keeps the pending approval and it can still be answered', async () 
   await say(page, 'make a file');
   await expect(page.getByRole('group', { name: /Approval needed/ })).toBeVisible();
   await page.reload();
-  // The badge is visible in every view; it opens the session that waits.
   const badge = page.getByRole('button', { name: '1 pending approval' });
   await expect(badge).toBeVisible();
-  await badge.click();
   const card = page.getByRole('group', { name: /Approval needed/ });
+  await page.getByRole('button', { name: /All sessions/ }).click();
+  await expect(card).toHaveCount(0);
+  await badge.click();
   await expect(card).toBeVisible();
   await card.getByRole('button', { name: 'Allow', exact: true }).click();
   await expect(page.getByRole('group', { name: /Approval needed/ })).toHaveCount(0);
@@ -150,9 +154,11 @@ test('restart resumes the session as controlled', async () => {
 
   const second = await launch('resume', home, userData);
   await expect(second.page.locator('.ws')).toHaveText('connected');
-  const item = second.page.locator('#controlled .sess');
+  const workspace = second.page.getByRole('tablist', { name: 'Workspaces' }).getByRole('tab', { name: path.basename(cwd) });
+  await expect(workspace).toHaveAttribute('aria-selected', 'true');
+  const item = second.page.getByRole('tablist', { name: 'Controlled sessions' }).getByRole('tab');
   await expect(item).toHaveCount(1);
-  await item.click();
+  await expect(item).toHaveAttribute('aria-selected', 'true');
   // History comes from app.db; nothing is spawned until the next send.
   await expect(second.page.locator('.msg.user')).toHaveText('hi');
   expect(await reportLines(second.report)).toEqual([]);

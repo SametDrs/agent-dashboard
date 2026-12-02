@@ -24,20 +24,21 @@ const hasNul = (value: string) => value.includes(String.fromCharCode(0));
 interface NewSessionProps {
   connected: boolean;
   providers?: ProviderInfo[];
+  initialCwd?: string;
   onClose: () => void;
   /** Called with the new controlled session id. */
   onCreated: (sessionId: string) => void;
   onSettings: () => void;
 }
 
-export function NewSession({ connected, providers = [], onClose, onCreated, onSettings }: NewSessionProps) {
+export function NewSession({ connected, providers = [], initialCwd = '', onClose, onCreated, onSettings }: NewSessionProps) {
   const t = useT();
   const entries = providerOrder.map(item =>
     providers.find(info => info.provider === item) ?? { provider: item, available: false, efforts: [], capabilities: fallbackCapabilities },
   );
   const firstAvailable = entries.find(item => item.available)?.provider;
   const [provider, setProvider] = useState<Provider>(() => firstAvailable ?? 'claude');
-  const [cwd, setCwd] = useState('');
+  const [cwd, setCwd] = useState(initialCwd);
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('ask');

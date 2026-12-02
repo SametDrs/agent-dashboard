@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS } from '@shared/types';
-import type { Agent, Session } from '@shared/types';
+import type { Agent, ControlledSession, Session, Workspace } from '@shared/types';
 import { AgentGrid } from './components/AgentGrid';
 import { formatDuration, isLive } from './components/AgentCard';
 import { LimitCards } from './components/LimitCards';
@@ -14,6 +14,7 @@ import { Settings } from './components/Settings';
 import { PendingBadge, Sidebar } from './components/Sidebar';
 import { Terminal, type TerminalTab, type TerminalTarget } from './components/Terminal';
 import { UsageModal } from './components/UsageModal';
+import { WorkspaceBar } from './components/WorkspaceBar';
 import { Mascot } from './mascots';
 import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
 import { onEvent, useCore } from './coreStore';
@@ -139,7 +140,45 @@ function SessionHeader({ selected, active, onOpen }: {
   );
 }
 
-type Dialog = { type: 'settings' | 'usage' | 'new' } | { type: 'agent' | 'session'; id: string; tab: TerminalTab };
+type Dialog = { type: 'settings' | 'usage' } | { type: 'new'; initialCwd: string } |
+  { type: 'agent' | 'session'; id: string; tab: TerminalTab };
+
+interface WorkspaceSelection {
+  workspaceId: string | null;
+  sessionIds: Record<string, string>;
+}
+
+type RequestedTab = { type: 'workspace'; id: string } | { type: 'session'; id: string; createdAtEpoch?: number };
+
+const selectionKey = 'ad-workspace-selection';
+
+function loadSelection(): WorkspaceSelection {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(selectionKey) ?? 'null') as Partial<WorkspaceSelection> | null;
+    const ids = saved?.sessionIds;
+    return {
+      workspaceId: typeof saved?.workspaceId === 'string' ? saved.workspaceId : null,
+      sessionIds: ids && typeof ids === 'object' && !Array.isArray(ids)
+        ? Object.fromEntries(Object.entries(ids).filter(([, id]) => typeof id === 'string')) : {},
+    };
+  } catch {
+    return { workspaceId: null, sessionIds: {} };
+  }
+}
+
+function validateSelection(selection: WorkspaceSelection, workspaces: Workspace[], open: ControlledSession[]): WorkspaceSelection {
+  const workspaceId = workspaces.find(item => item.id === selection.workspaceId)?.id ?? workspaces[0]?.id ?? null;
+  const sessionIds = Object.fromEntries(Object.entries(selection.sessionIds).filter(([id, sessionId]) =>
+    workspaces.some(item => item.id === id) && open.some(item => item.id === sessionId && item.workspaceId === id),
+  ));
+  if (workspaceId !== null && !Object.hasOwn(sessionIds, workspaceId)) {
+    const first = open.find(item => item.workspaceId === workspaceId);
+    if (first) sessionIds[workspaceId] = first.id;
+  }
+  return workspaceId === selection.workspaceId && Object.keys(sessionIds).length === Object.keys(selection.sessionIds).length &&
+    Object.entries(sessionIds).every(([id, sessionId]) => sessionId === selection.sessionIds[id])
+    ? selection : { workspaceId, sessionIds };
+}
 
 function terminalTarget(dialog: Dialog | null, agents: Agent[], sessions: Session[], now: number, t: T): TerminalTarget | null {
   if (dialog?.type === 'agent') {
@@ -160,9 +199,11 @@ function AppBody() {
   const t = useT();
   const tRef = useRef(t);
   tRef.current = t;
-  const { agents, sessions, limits, daily, settings, connected, controlled, providers } = useCore();
+  const { agents, sessions, limits, daily, settings, connected, snapshotEpoch, controlled, providers, workspaces } = useCore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [chatId, setChatId] = useState<string | null>(null);
+  const [showReader, setShowReader] = useState(false);
+  const [selection, setSelection] = useState(loadSelection);
+  const [requestedTab, setRequestedTab] = useState<RequestedTab | null>(null);
   const [now, setNow] = useState(Date.now);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [sound, setSound] = useState(loadSoundSettings);
@@ -182,16 +223,47 @@ function AppBody() {
     agents.some(agent => agent.provider === 'codex' && isLive(agent));
   const target = terminalTarget(dialog, agents, sessions, now, t);
   const threshold = settings?.limitPct ?? DEFAULT_SETTINGS.limitPct;
-  const links = useMemo(() => controlledLinks(controlled), [controlled]);
-  const pickReader = (id: string | null) => { setChatId(null); setSelectedId(id); };
+  const openSessions = useMemo(() => controlled.filter(item => item.endedAt === null), [controlled]);
+  const activeWorkspaces = useMemo(() => workspaces.filter(item => !item.archived), [workspaces]);
+  const requestedSession = requestedTab?.type === 'session' ? controlled.find(item => item.id === requestedTab.id) : undefined;
+  const requestedOpenSession = requestedSession?.endedAt === null ? requestedSession : undefined;
+  // A create reply can arrive before its session is visible. The next snapshot settles that request.
+  const awaitingCreatedSession = requestedTab?.type === 'session' && requestedTab.createdAtEpoch === snapshotEpoch && !requestedSession;
+  const requestedWorkspaceId = requestedTab?.type === 'workspace' ? requestedTab.id : requestedOpenSession?.workspaceId;
+  const requestedWorkspace = activeWorkspaces.find(item => item.id === requestedWorkspaceId);
+  const resolvedSelection = useMemo(() => validateSelection(requestedWorkspace ? {
+    workspaceId: requestedWorkspace.id,
+    sessionIds: requestedOpenSession ? { ...selection.sessionIds, [requestedWorkspace.id]: requestedOpenSession.id } : selection.sessionIds,
+  } : selection, activeWorkspaces, openSessions), [requestedWorkspace, requestedOpenSession, selection, activeWorkspaces, openSessions]);
+  const { workspaceId, sessionIds } = resolvedSelection;
+  const sessionId = workspaceId === null ? null : sessionIds[workspaceId] ?? null;
+  const chatId = requestedOpenSession && !requestedWorkspace
+    ? requestedOpenSession.id : showReader && !requestedWorkspace ? null : sessionId;
+  const activeSessionId = chatId === sessionId ? sessionId : null;
+  const links = useMemo(() => controlledLinks(openSessions), [openSessions]);
+  const pickReader = (id: string | null) => { setRequestedTab(null); setShowReader(true); setSelectedId(id); };
+  const pickSession = (id: string) => setRequestedTab({ type: 'session', id });
   // Pending approvals of all controlled sessions, oldest first.
   const pendingAll = useMemo(
-    () => controlled.flatMap(item => item.pending.map(approval => ({ ...approval, sessionId: item.id }))).sort((a, b) => a.createdAt - b.createdAt),
-    [controlled],
+    () => openSessions.flatMap(item => item.pending.map(approval => ({ ...approval, sessionId: item.id }))).sort((a, b) => a.createdAt - b.createdAt),
+    [openSessions],
   );
   const pendingCount = pendingAll.length;
   const closeDialog = () => setDialog(null);
   const openSettings = () => setDialog({ type: 'settings' });
+
+  useEffect(() => {
+    if (!connected) return; // The store marks the connection ready when its snapshot arrives.
+    setSelection(resolvedSelection);
+    if (requestedWorkspace) {
+      setRequestedTab(null);
+      setShowReader(false);
+      setSelectedId(null);
+    } else if (requestedTab && !requestedOpenSession && !awaitingCreatedSession) {
+      setRequestedTab(null);
+    }
+    try { window.localStorage.setItem(selectionKey, JSON.stringify(resolvedSelection)); } catch { /* storage may be unavailable */ }
+  }, [connected, requestedTab, requestedWorkspace, requestedOpenSession, awaitingCreatedSession, resolvedSelection]);
 
   // Title prefix "(N) " while approvals wait; the base title is whatever the page had on mount.
   useEffect(() => {
@@ -268,26 +340,35 @@ function AppBody() {
   return (
     <div className="app">
       <Sidebar active={active} selected={chatId ? null : selected?.session.id ?? null} connected={connected}
-        onPick={pickReader} onSettings={openSettings} controlled={controlled} selectedChat={chatId}
-        onPickChat={setChatId} onNew={() => setDialog({ type: 'new' })} />
+        onPick={pickReader} onSettings={openSettings} showingChat={chatId !== null} />
       <main>
-        <LimitCards limits={limits} now={now} threshold={threshold}
-          agyIntervalMin={settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin}
-          connected={connected} claudeActive={claudeActive} codexActive={codexActive} />
-        {chatId ? <ChatView key={chatId} sessionId={chatId} onSettings={openSettings} /> : <>
+        <div className="dashboard-top">
+          <WorkspaceBar workspaces={workspaces} controlled={controlled} connected={connected}
+            workspaceId={workspaceId} sessionId={activeSessionId} onWorkspace={id => setRequestedTab({ type: 'workspace', id })}
+            onSession={pickSession} onNew={() => setDialog({ type: 'new', initialCwd: activeWorkspaces.find(item => item.id === workspaceId)?.path ?? '' })} />
+          <LimitCards limits={limits} now={now} threshold={threshold}
+            agyIntervalMin={settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin}
+            connected={connected} claudeActive={claudeActive} codexActive={codexActive} />
+        </div>
+        <div className="workspace-chat" id="workspace-session-panel" hidden={!chatId}
+          role={activeSessionId ? 'tabpanel' : undefined}
+          aria-labelledby={activeSessionId ? `workspace-session-${activeSessionId}` : undefined}>
+          {chatId && <ChatView key={chatId} sessionId={chatId} onSettings={openSettings} />}
+        </div>
+        {!chatId && <>
           <SessionHeader selected={selected} active={active} onOpen={id => setDialog({ type: 'session', id, tab: 'conv' })} />
           {selected ? <AgentGrid key={selected.session.id} entry={selected} now={now} today={today}
             onOpen={(id, tab) => setDialog({ type: 'agent', id, tab })} /> :
-            <SessionGrid entries={active} onPick={setSelectedId} controlled={links} onPickChat={setChatId} />}
+            <SessionGrid entries={active} onPick={pickReader} controlled={links} onPickChat={pickSession} />}
         </>}
       </main>
       {target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab} onClose={closeDialog} />}
       {dialog?.type === 'settings' && <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
         onClose={closeDialog} onUsage={() => setDialog({ type: 'usage' })} />}
-      {dialog?.type === 'new' && <NewSession connected={connected} providers={providers} onClose={closeDialog} onSettings={openSettings}
-        onCreated={id => { setChatId(id); closeDialog(); }} />}
+      {dialog?.type === 'new' && <NewSession connected={connected} providers={providers} initialCwd={dialog.initialCwd}
+        onClose={closeDialog} onSettings={openSettings} onCreated={id => { setRequestedTab({ type: 'session', id, createdAtEpoch: snapshotEpoch }); closeDialog(); }} />}
       {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
-      <PendingBadge count={pendingCount} onOpen={() => { setChatId(pendingAll[0].sessionId); closeDialog(); }} />
+      <PendingBadge count={pendingCount} onOpen={() => { pickSession(pendingAll[0].sessionId); closeDialog(); }} />
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
   );

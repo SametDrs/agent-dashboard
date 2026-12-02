@@ -112,11 +112,12 @@ async function openPicker(page: Page) {
 async function newSession(page: Page, cwd: string, provider: Provider) {
   const picker = await openPicker(page);
   await picker.getByRole('button', { name: provider.label, exact: true }).click();
+  await expect(picker.getByLabel('Folder')).toHaveValue('');
   await picker.getByLabel('Folder').fill(cwd);
   if ('model' in provider) await picker.getByLabel(/^Model/).fill(provider.model);
   await picker.getByRole('button', { name: 'Start session' }).click();
   await expect(page.getByRole('textbox', { name: 'Message' })).toBeVisible();
-  await expect(page.locator('#controlled .sess')).toHaveCount(1);
+  await expect(sessionTabs(page)).toHaveCount(1);
 }
 
 async function say(page: Page, text: string) {
@@ -127,6 +128,8 @@ async function say(page: Page, text: string) {
 
 const approvalCard = (page: Page) => page.getByRole('group', { name: /Approval needed/ });
 const chat = (page: Page) => page.getByRole('log', { name: 'Messages' });
+const workspaceTabs = (page: Page) => page.getByRole('tablist', { name: 'Workspaces' }).getByRole('tab');
+const sessionTabs = (page: Page) => page.getByRole('tablist', { name: 'Controlled sessions' }).getByRole('tab');
 
 function alive(pid: number) {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
@@ -148,6 +151,9 @@ for (const provider of providers) {
       await expect(chat(page).locator('.msg.user')).toHaveText('hi');
       await expect(chat(page).locator('.msg.assistant:not(.delta)')).toHaveText('ok');
       await expect(chat(page).getByText(/Turn finished/)).toHaveCount(1);
+      const picker = await openPicker(page);
+      await expect(picker.getByLabel('Folder')).toHaveValue(work.cwd);
+      await picker.getByRole('button', { name: 'Cancel' }).click();
     });
 
     test('allow clears the approval card and badge', async () => {
@@ -158,6 +164,8 @@ for (const provider of providers) {
       const card = approvalCard(page);
       await expect(card).toBeVisible();
       await expect(page.getByRole('button', { name: '1 pending approval' })).toBeVisible();
+      await expect(workspaceTabs(page)).toHaveAccessibleName(/1 pending approval/);
+      await expect(sessionTabs(page)).toHaveAccessibleName(/1 pending approval/);
       await expect.poll(() => page.title()).toMatch(/^\(1\) /);
       await card.getByRole('button', { name: 'Allow', exact: true }).click();
       await expect(card).toHaveCount(0);
@@ -198,9 +206,10 @@ for (const provider of providers) {
       await close(first.app);
 
       const second = await launch(work, { provider, fixture: provider.resume });
-      const session = second.page.locator('#controlled .sess');
+      await expect(workspaceTabs(second.page)).toHaveAttribute('aria-selected', 'true');
+      const session = sessionTabs(second.page);
       await expect(session).toHaveCount(1);
-      await session.click();
+      await expect(session).toHaveAttribute('aria-selected', 'true');
       const log = chat(second.page);
       await expect(log.locator('.msg.user')).toHaveText(['hi']);
       await expect(log.locator('.msg.assistant')).toHaveText(['ok']);
@@ -211,7 +220,7 @@ for (const provider of providers) {
       await expect(log.getByText(/Turn finished/)).toHaveCount(2);
       await expect(log.locator('.msg.user')).toHaveText(['hi', 'say again']);
       await expect(log.locator('.msg.assistant')).toHaveText(['ok', 'again']);
-      await expect(second.page.locator('#controlled .sess')).toHaveCount(1);
+      await expect(sessionTabs(second.page)).toHaveCount(1);
       const requests = await readReport(second.report);
       const firstSessionRequest = requests.find(line => line.method && sessionRequests.includes(line.method));
       expect(firstSessionRequest).toMatchObject({

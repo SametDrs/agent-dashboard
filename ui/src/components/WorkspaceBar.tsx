@@ -1,0 +1,185 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import type { KeyboardEvent } from 'react';
+import type { ControlledSession, Workspace } from '@shared/types';
+import { request } from '../coreStore';
+import type { CtlRequest } from '../coreStore';
+import { useT } from '../i18n';
+import { Mascot } from '../mascots';
+import { replyErrorText, requestErrorText } from './ctlError';
+import { projectName, providerName } from './SessionGrid';
+
+interface WorkspaceBarProps {
+  workspaces: Workspace[];
+  controlled: ControlledSession[];
+  connected: boolean;
+  workspaceId: string | null;
+  sessionId: string | null;
+  onWorkspace: (workspaceId: string) => void;
+  onSession: (sessionId: string) => void;
+  onNew: () => void;
+}
+
+type WorkspaceCommand = { type: 'ctlWorkspaceRecent' } |
+  Extract<CtlRequest, { type: 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive' }>;
+type WorkspaceEditor = { type: 'recent'; folders: Workspace[] } | { type: 'rename'; workspaceId: string; name: string };
+
+function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
+  const { key } = event;
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
+  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]'));
+  const index = tabs.findIndex(tab => tab === event.target);
+  if (index < 0) return;
+  const step = key === 'ArrowLeft' ? -1 : 1;
+  const next = key === 'Home' ? 0 : key === 'End' ? tabs.length - 1 : (index + step + tabs.length) % tabs.length;
+  event.preventDefault();
+  tabs[next].focus();
+  tabs[next].click();
+}
+
+export function WorkspaceBar({ workspaces, controlled, connected, workspaceId, sessionId, onWorkspace, onSession, onNew }: WorkspaceBarProps): React.JSX.Element {
+  const t = useT();
+  const [editor, setEditor] = useState<WorkspaceEditor | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const activeRun = useRef<symbol | null>(null);
+  const folders = workspaces.filter(item => !item.archived);
+  const workspace = folders.find(item => item.id === workspaceId);
+  const sessions = controlled.filter(item => item.endedAt === null);
+  const tabs = workspace ? sessions.filter(item => item.workspaceId === workspace.id) : [];
+  const pendingCounts = new Map<string, number>();
+  for (const item of sessions) {
+    if (item.workspaceId === null) continue;
+    pendingCounts.set(item.workspaceId, (pendingCounts.get(item.workspaceId) ?? 0) + item.pending.length);
+  }
+  const disabled = !connected || busy;
+  const recent = editor?.type === 'recent' ? editor.folders : null;
+  const rename = editor?.type === 'rename' && editor.workspaceId === workspaceId ? editor : null;
+  const name = rename?.name.trim() ?? '';
+
+  useLayoutEffect(() => {
+    setEditor(null);
+    setError('');
+    setBusy(false);
+    return () => { activeRun.current = null; };
+  }, [workspaceId]);
+
+  function selectWorkspace(id: string) {
+    setEditor(null);
+    setError('');
+    onWorkspace(id);
+  }
+
+  async function run(action: WorkspaceCommand | 'pick') {
+    if (disabled || activeRun.current !== null) return;
+    const runId = Symbol();
+    activeRun.current = runId;
+    setBusy(true);
+    setError('');
+    try {
+      let command = action;
+      if (command === 'pick') {
+        const path = await window.core?.pickFolder().catch(() => {
+          if (activeRun.current === runId) setError(t('workspace.pickerFailed'));
+          return null;
+        });
+        if (!path || activeRun.current !== runId) return;
+        command = { type: 'ctlWorkspaceAdd', path };
+      }
+      const reply = await request(command);
+      if (activeRun.current !== runId) return;
+      if (!reply.ok) {
+        setError(command.type === 'ctlWorkspaceArchive' && reply.error === 'busy'
+          ? t('workspace.archiveBusy') : replyErrorText(reply, t));
+      } else if (command.type === 'ctlWorkspaceRecent') {
+        setEditor({ type: 'recent', folders: reply.recentFolders ?? [] });
+      } else {
+        setEditor(null);
+        if (command.type === 'ctlWorkspaceAdd' && reply.workspaceId) onWorkspace(reply.workspaceId);
+      }
+    } catch (failure) {
+      if (activeRun.current === runId) setError(requestErrorText(failure, t));
+    } finally {
+      if (activeRun.current === runId) {
+        activeRun.current = null;
+        setBusy(false);
+      }
+    }
+  }
+
+  const pendingLabel = (count: number) => count ? ` · ${t('sidebar.pending', { n: count })}` : '';
+
+  return (
+    <div className="workspace-bar">
+      <div className="workspace-row">
+        <div className="workspace-tabs" role="tablist" aria-label={t('workspace.tabs')} onKeyDown={navigateTabs}>
+          {folders.map(folder => {
+            const count = pendingCounts.get(folder.id) ?? 0;
+            const selected = folder.id === workspaceId;
+            return <button type="button" role="tab" className="workspace-tab" key={folder.id} id={`workspace-tab-${folder.id}`}
+              aria-selected={selected} aria-controls="workspace-panel" tabIndex={selected ? 0 : -1}
+              aria-label={`${folder.name}${pendingLabel(count)}`} title={folder.path} onClick={() => selectWorkspace(folder.id)}>
+              <span className="workspace-tab-title">{folder.name}</span>
+              {count > 0 && <span className="workspace-count" aria-hidden="true">{count}</span>}
+            </button>;
+          })}
+        </div>
+        <div className="workspace-actions">
+          <button type="button" className="btn" disabled={disabled || !window.core?.pickFolder}
+            onClick={() => void run('pick')}>{t('workspace.add')}</button>
+          <button type="button" className="btn" disabled={disabled} aria-expanded={recent !== null}
+            onClick={() => recent ? setEditor(null) : void run({ type: 'ctlWorkspaceRecent' })}>{t('workspace.recent')}</button>
+          {workspace && <>
+            <button type="button" className="btn" disabled={disabled} aria-expanded={rename !== null}
+              onClick={() => {
+                setError('');
+                setEditor(rename ? null : { type: 'rename', workspaceId: workspace.id, name: workspace.name });
+              }}>
+              {t('workspace.rename')}
+            </button>
+            <button type="button" className="btn" disabled={disabled}
+              onClick={() => void run({ type: 'ctlWorkspaceArchive', workspaceId: workspace.id })}>{t('workspace.archive')}</button>
+          </>}
+        </div>
+      </div>
+      {recent && <div className="workspace-editor" role="group" aria-label={t('workspace.recent')}>
+        {recent.length === 0 ? <p>{t('workspace.recentEmpty')}</p> : recent.map(folder =>
+          <button type="button" className="btn workspace-recent-item" key={folder.id} disabled={disabled}
+            onClick={() => void run({ type: 'ctlWorkspaceAdd', path: folder.path })}>
+            <span>{folder.name}</span><small>{folder.path}</small>
+          </button>,
+        )}
+      </div>}
+      {rename && <form className="workspace-editor workspace-rename" aria-label={t('workspace.rename')} onSubmit={event => {
+        event.preventDefault();
+        if (name) void run({ type: 'ctlWorkspaceRename', workspaceId: rename.workspaceId, name });
+      }}>
+        <label htmlFor="workspace-name">{t('workspace.name')}</label>
+        <input id="workspace-name" className="num" autoFocus value={rename.name} maxLength={120}
+          onChange={event => setEditor({ ...rename, name: event.currentTarget.value })} />
+        <button type="button" className="btn" disabled={busy} onClick={() => { setEditor(null); setError(''); }}>{t('new.cancel')}</button>
+        <button type="submit" className="btn primary" disabled={disabled || !name}>{t('workspace.save')}</button>
+      </form>}
+      {error && <div className="cerr" role="alert">{error}</div>}
+      <div className="workspace-row" id="workspace-panel" role={workspace ? 'tabpanel' : undefined}
+        aria-labelledby={workspace ? `workspace-tab-${workspace.id}` : undefined}>
+        <div className="workspace-tabs" role="tablist" aria-label={t('workspace.sessions')} onKeyDown={navigateTabs}>
+          {tabs.map((item, index) => {
+            const title = item.title || projectName(item.cwd);
+            const status = t(`chat.status.${item.status}`);
+            const selected = item.id === sessionId;
+            return <button type="button" role="tab" className="workspace-tab" key={item.id} id={`workspace-session-${item.id}`}
+              aria-selected={selected} aria-controls={sessionId === null ? undefined : 'workspace-session-panel'}
+              tabIndex={selected || (sessionId === null && index === 0) ? 0 : -1}
+              aria-label={`${title} · ${providerName[item.provider]} · ${status}${pendingLabel(item.pending.length)}`}
+              title={title} onClick={() => onSession(item.id)}>
+              <Mascot provider={item.provider} size={24} />
+              <span className="workspace-tab-title">{title}<small>{status}</small></span>
+              {item.pending.length > 0 && <span className="workspace-count" aria-hidden="true">{item.pending.length}</span>}
+            </button>;
+          })}
+        </div>
+        <button type="button" className="btn primary" disabled={!connected} onClick={onNew}>{t('new.title')}</button>
+      </div>
+    </div>
+  );
+}

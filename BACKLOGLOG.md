@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 4: workspace top bar, session tabs and saved selection
+
+- Commit: see git log: feat(ui): workspace top bar, session tabs and saved selection.
+- Writer: Codex Sol high in a separate worktree (`p4-t4`), in parallel with Task 3; squashed into `v2`. Reviewer: Neon high, 7 findings, all fixed (approval navigation when the workspace is missing; stale tab request after reconnect; `aria-selected` in the reader view; per-workspace draft/error reset and late replies ignored; rename toggle; e2e badge test leaves the chat first; bounded chat height).
+- Tests: vitest 807 passed, 4 skipped; `tsc -b` clean; `npm run e2e` 24 passed.
+
 ## 2026-12-03 — Phase 4 Task 3: history search and lazy reopen
 
 - Commit: see git log: feat(core): search ended sessions and reopen them lazily.

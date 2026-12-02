@@ -243,16 +243,45 @@
     .diffwrap{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.files{border-right:0;border-bottom:1px solid #222836;max-height:120px}
   }
 
-  /* ---------- controlled sessions: sidebar, new session, chat ---------- */
-  .newbtn{border:1px dashed var(--line);justify-content:center;margin-bottom:6px}
-  .newbtn:disabled{opacity:.5;cursor:default}
-  .ctl-list h5{font-size:11px;color:var(--dim);text-transform:uppercase;letter-spacing:.08em;margin:8px 6px 4px}
-  .sess.ctl{grid-template-columns:32px 1fr auto}
-  .cdot{width:9px;height:9px;border-radius:50%;background:var(--dim);display:inline-block}
-  .cdot.running,.cstatus.running i{background:var(--run);animation:p 1.4s infinite}
-  .cdot.idle,.cstatus.idle i{background:var(--done)}
-  .cdot.waiting,.cstatus.waiting i{background:var(--warn);animation:p 1.4s infinite}
-  .cdot.error,.cstatus.error i{background:var(--err)}
+  /* ---------- workspace and session tabs ---------- */
+  .dashboard-top{display:grid;gap:12px;align-items:start}
+  @media (min-width:1560px){.dashboard-top{grid-template-columns:minmax(0,1fr) minmax(620px,1.3fr)}}
+  .workspace-bar{display:grid;gap:8px;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 10px}
+  .workspace-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+  .workspace-tabs{display:flex;align-items:stretch;gap:4px;flex:1 1 150px;min-width:0;overflow-x:auto;padding:3px;scrollbar-width:thin}
+  .workspace-tabs:empty{flex-basis:0;padding:0}
+  .workspace-tab{display:flex;align-items:center;gap:7px;flex:none;max-width:min(240px,100%);padding:5px 9px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer}
+  .workspace-tab:hover,.workspace-tab[aria-selected="true"]{background:var(--panel2);color:var(--text)}
+  .workspace-tab[aria-selected="true"]{border-color:var(--muted)}
+  .workspace-tab:focus-visible{outline:2px solid var(--done);outline-offset:1px}
+  .workspace-tab-title{font-size:13px;font-weight:600;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .workspace-tab-title small{display:block;color:var(--muted);font:11px var(--mono);overflow:hidden;text-overflow:ellipsis}
+  .workspace-tab .mascot{flex:none}
+  .workspace-count{flex:none;border:1px solid #f5a52466;border-radius:99px;padding:0 6px;color:var(--warn);font:11px/1.5 var(--mono)}
+  .workspace-actions,.workspace-editor{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .workspace-editor{padding:8px;border:1px solid var(--line);border-radius:8px;color:var(--muted)}
+  .workspace-rename input{min-width:100px;max-width:100%}
+  .workspace-recent-item{min-width:0;max-width:100%;text-align:left;overflow-wrap:anywhere}
+  .workspace-recent-item small{display:block;color:var(--muted)}
+  main:has(.workspace-chat:not([hidden])){
+    height:100dvh;
+    grid-template-rows:minmax(0,auto) minmax(min(420px,60%),1fr);
+  }
+  main:has(.workspace-chat:not([hidden])) .dashboard-top{min-height:0;overflow:auto}
+  .workspace-chat{min-height:0;overflow:auto}
+  .workspace-chat .chatview{height:100%;min-height:0}
+  .workspace-chat .composer{flex-shrink:0}
+  @media (max-width:760px){
+    .app:has(.workspace-chat:not([hidden])){height:100dvh;min-height:0;grid-template-rows:auto minmax(0,1fr)}
+    .app:has(.workspace-chat:not([hidden])) > aside.side{max-height:25dvh}
+    main:has(.workspace-chat:not([hidden])){height:100%}
+  }
+
+  /* ---------- controlled sessions: new session and chat ---------- */
+  .cstatus.running i{background:var(--run);animation:p 1.4s infinite}
+  .cstatus.idle i{background:var(--done)}
+  .cstatus.waiting i{background:var(--warn);animation:p 1.4s infinite}
+  .cstatus.error i{background:var(--err)}
   .ctlbadge{margin-left:4px}
   .btn.primary{border-color:#22c55e66;color:var(--run)}
   .btn:disabled{opacity:.5;cursor:default}
