@@ -211,15 +211,27 @@ function hunk(oldS: string, newS: string): string {
 
 export function approvalSummary(tool: string, input: unknown): string {
   const i = obj(input);
-  const pick = tool === 'Bash' || tool === 'PowerShell' ? str(i.command)
-    : tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' ? str(i.file_path) : null;
+  const pick = tool === 'Bash' || tool === 'PowerShell' || tool === 'shell' ? str(i.command)
+    : tool === 'Edit' || tool === 'Write' || tool === 'MultiEdit' ? str(i.file_path)
+    : tool === 'edit' && Array.isArray(i.changes) ? str(obj(i.changes[0]).path) : null;
   return clip(pick || tool);
 }
 
 export function approvalDetail(tool: string, input: unknown): string {
   const i = obj(input);
   let detail: string | null = null;
-  if (tool === 'Edit') {
+  if (tool === 'edit' && Array.isArray(i.changes)) {
+    const diffs: string[] = [];
+    let total = 0;
+    for (const change of i.changes) {
+      const diff = str(obj(change).diff);
+      if (diff === null) continue;
+      diffs.push(diff);
+      total += diff.length + 1;
+      if (total > TEXT_CAP) break;
+    }
+    if (diffs.length) detail = diffs.join('\n');
+  } else if (tool === 'Edit') {
     const a = str(i.old_string), b = str(i.new_string);
     if (a !== null && b !== null) detail = hunk(a, b);
   } else if (tool === 'MultiEdit' && Array.isArray(i.edits)) {
@@ -1219,8 +1231,11 @@ export class SessionManager {
         return;
       }
       case 'notice': {
-        this.safe('notice', () => this.append(rt, { kind: 'notice', code: e.code, detail: clip(e.detail, NOTICE_CAP) }));
-        if (e.code !== 'resumeFailed') return;
+        // App-server warnings are logged by the adapter. Chat notices have localized codes.
+        const { code, detail } = e;
+        if (code === 'warning') return;
+        this.safe('notice', () => this.append(rt, { kind: 'notice', code, detail: clip(detail, NOTICE_CAP) }));
+        if (code !== 'resumeFailed') return;
         // The CLI cannot continue this session: the process is closed, a restart tries again.
         try {
           this.detach(rt);

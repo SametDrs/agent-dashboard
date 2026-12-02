@@ -9,7 +9,8 @@ import { paths, type Paths } from './paths';
 import { bridgeBackupPath } from './process/recoverBridge';
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from './providers/capabilities';
 import { createClaudeAdapter } from './providers/claude/adapter';
-import { resolveClaudeBinary } from './providers/resolveBinary';
+import { createCodexAdapter } from './providers/codex/adapter';
+import { resolveClaudeBinary, resolveCodexBinary } from './providers/resolveBinary';
 import type { ProviderAdapter } from './providers/types';
 import { parseCtlMsg, isCtlType, type CtlClientMsg } from './sessions/clientMsg';
 import { SessionManager, type CtlFailure } from './sessions/manager';
@@ -65,6 +66,7 @@ export class CoreHub {
   /** Fixed e2e commands of the providers without an adapter yet (phase 3 Tasks 5 and 6). */
   readonly fixedCommands: Readonly<Partial<Record<'codex' | 'agy', readonly string[]>>>;
   private fixedClaude: ProviderAdapter | undefined;
+  private codex: { command: string; adapter: ProviderAdapter } | undefined;
   private manager: SessionManager | undefined;
   private ready = false;
   private owner = false;
@@ -233,8 +235,19 @@ export class CoreHub {
     return binary ? createClaudeAdapter({ command: binary, prefixArgs: [] }) : null;
   }
 
-  /** The adapter of a provider (null = binary not found). Codex and agy have none yet (phase 3 Tasks 5 and 6). */
+  private codexAdapter(): ProviderAdapter | null {
+    const fixed = this.fixedCommands.codex;
+    const command = fixed?.[0] ?? (this.settings && resolveCodexBinary(this.settings.codexPath, process.env));
+    if (!command) return null;
+    if (this.codex?.command !== command) {
+      this.codex = { command, adapter: createCodexAdapter({ command, prefixArgs: fixed?.slice(1) ?? [] }) };
+    }
+    return this.codex.adapter;
+  }
+
+  /** The adapter of a provider (null = binary not found). */
   private adapterFor(provider: Provider): ProviderAdapter | null {
+    if (provider === 'codex') return this.codexAdapter();
     return provider === 'claude' ? this.claudeAdapter() : null;
   }
 
@@ -404,7 +417,7 @@ export class CoreHub {
     this.bridgeWanted = this.settings.statuslineBridge;
     this.manager = new SessionManager({
       repo: createSessionRepo(this.db),
-      adapters: { claude: () => this.claudeAdapter(), codex: () => this.adapterFor('codex'), agy: () => this.adapterFor('agy') },
+      adapters: { claude: () => this.claudeAdapter(), codex: () => this.codexAdapter(), agy: () => this.adapterFor('agy') },
       publish: session => this.broadcast({ type: 'ctl', session }),
       chat: this.pushChat,
       delta: this.pushDelta,
