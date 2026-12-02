@@ -7,9 +7,10 @@ import { DailyTokens } from './daily';
 import { openAppDb, type AppDb } from './db';
 import { paths, type Paths } from './paths';
 import { bridgeBackupPath } from './process/recoverBridge';
+import { createAgyAdapter } from './providers/agy/adapter';
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from './providers/capabilities';
 import { createClaudeAdapter } from './providers/claude/adapter';
-import { resolveClaudeBinary } from './providers/resolveBinary';
+import { resolveAgyBinary, resolveClaudeBinary } from './providers/resolveBinary';
 import type { ProviderAdapter } from './providers/types';
 import { parseCtlMsg, isCtlType, type CtlClientMsg } from './sessions/clientMsg';
 import { SessionManager, type CtlFailure } from './sessions/manager';
@@ -65,6 +66,7 @@ export class CoreHub {
   /** Fixed e2e commands of the providers without an adapter yet (phase 3 Tasks 5 and 6). */
   readonly fixedCommands: Readonly<Partial<Record<'codex' | 'agy', readonly string[]>>>;
   private fixedClaude: ProviderAdapter | undefined;
+  private fixedAgy: ProviderAdapter | undefined;
   private manager: SessionManager | undefined;
   private ready = false;
   private owner = false;
@@ -233,9 +235,21 @@ export class CoreHub {
     return binary ? createClaudeAdapter({ command: binary, prefixArgs: [] }) : null;
   }
 
-  /** The adapter of a provider (null = binary not found). Codex and agy have none yet (phase 3 Tasks 5 and 6). */
+  /** The agy adapter for a create/resume: the fixed e2e command, else the binary from settings (null = not found). */
+  private agyAdapter(): ProviderAdapter | null {
+    if (this.fixedCommands.agy) {
+      return this.fixedAgy ??= createAgyAdapter({ command: this.fixedCommands.agy[0], prefixArgs: this.fixedCommands.agy.slice(1) });
+    }
+    if (!this.settings) return null;
+    const binary = resolveAgyBinary(this.settings.agyPath, process.env);
+    return binary ? createAgyAdapter({ command: binary, prefixArgs: [] }) : null;
+  }
+
+  /** The adapter of a provider (null = binary not found). Codex has none yet (phase 3 Task 5). */
   private adapterFor(provider: Provider): ProviderAdapter | null {
-    return provider === 'claude' ? this.claudeAdapter() : null;
+    if (provider === 'claude') return this.claudeAdapter();
+    if (provider === 'agy') return this.agyAdapter();
+    return null;
   }
 
   /** Every provider in a fixed order, resolved now. */
