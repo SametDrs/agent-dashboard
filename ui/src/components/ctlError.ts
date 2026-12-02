@@ -1,14 +1,22 @@
-import type { CtlError } from '@shared/types';
+import type { CtlError, Provider } from '@shared/types';
 import type { CtlReply } from '../coreStore';
 import type { T } from '../i18n';
+import { providerName } from './SessionGrid';
 
 const known: Record<CtlError, true> = {
   'cli-not-found': true, 'invalid-cwd': true, 'invalid-input': true, 'unknown-session': true,
   ended: true, 'spawn-failed': true, busy: true, unsupported: true,
 };
 
+function isProvider(value: string | undefined): value is Provider {
+  return value === 'claude' || value === 'codex' || value === 'agy';
+}
+
 /** Text for a failed ctlReply. Core's `detail` is appended as plain text when present. */
 export function replyErrorText(reply: CtlReply, t: T) {
+  if (reply.error === 'cli-not-found' && isProvider(reply.detail)) {
+    return t('ctl.error.cli-not-found-provider', { provider: providerName[reply.detail] });
+  }
   const label = reply.error && known[reply.error] ? t(`ctl.error.${reply.error}`) : t('ctl.error.unknown');
   return reply.detail ? `${label} (${reply.detail})` : label;
 }

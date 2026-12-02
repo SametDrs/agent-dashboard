@@ -141,6 +141,8 @@ function controlledWith(id: string, title: string, pending: { id: string; create
   return {
     id, provider: 'claude', nativeId: `n-${id}`, cwd: '/w', title, model: null, resolvedModel: null, effort: null,
     permissionMode: 'ask', status: 'waiting', live: true, models: [], efforts: [], costUsd: null, createdAt: 1, endedAt: null,
+    capabilities: { permissionModes: ['ask', 'acceptEdits', 'plan', 'bypass'], liveModel: true, liveEffort: false, livePermissionMode: true, allowSession: true, chooseSessionId: true },
+    tokens: null, contextWindow: null,
     pending: pending.map(p => ({ ...p, sessionId: id, tool: 'Bash', kind: 'tool', summary: `run ${p.id}`, detail: '', canAllowSession: false })),
   } as const;
 }

@@ -314,3 +314,26 @@
   .approval .aq legend{font-size:12px;padding:0 4px}
   .approval .aopt{display:flex;gap:6px;align-items:center;font-size:13px}
   .approval .reason{flex:1;min-width:120px;width:auto}
+  .ashell{display:grid;gap:4px}
+  .ashell-cmd{font:12px var(--mono);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 10px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
+  .ashell-meta{font:12px var(--mono);color:var(--muted);overflow-wrap:anywhere}
+  .ashell-meta .ashell-lbl{color:var(--dim)}
+
+  /* ---------- provider picker & header badges ---------- */
+  .prov-label{font-size:12px;color:var(--muted);margin-top:8px}
+  .prov-picker{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .prov-opt{display:grid;gap:4px;align-content:start}
+  .prov-pick{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;background:var(--panel2);border:1px solid var(--line);color:var(--text);cursor:pointer;font-weight:600;font-size:12px}
+  .prov-pick .mascot{width:24px;height:24px;border-radius:6px}
+  .prov-pick .mascot svg{width:18px;height:18px}
+  .prov-opt.claude.on .prov-pick{border-color:var(--claude);color:var(--claude);background:color-mix(in srgb,var(--claude) 12%,var(--panel2))}
+  .prov-opt.codex.on .prov-pick{border-color:var(--codex);color:var(--codex);background:color-mix(in srgb,var(--codex) 12%,var(--panel2))}
+  .prov-opt.agy.on .prov-pick{border-color:var(--agy);color:var(--agy);background:color-mix(in srgb,var(--agy) 12%,var(--panel2))}
+  .prov-opt.off .prov-pick{opacity:.45;cursor:default}
+  .prov-missing{font-size:11px;color:var(--dim);display:grid;gap:2px;justify-items:start}
+  .prov-missing .linkbtn{font-size:11px}
+  .cmuted{font:11px var(--mono);color:var(--dim)}
+  .chathead-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .pbadge.claude{color:var(--claude);border-color:color-mix(in srgb,var(--claude) 40%,transparent)}
+  .pbadge.codex{color:var(--codex);border-color:color-mix(in srgb,var(--codex) 40%,transparent)}
+  .pbadge.agy{color:var(--agy);border-color:color-mix(in srgb,var(--agy) 40%,transparent)}

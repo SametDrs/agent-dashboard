@@ -1,6 +1,7 @@
-import type { ChatItem } from '@shared/types';
+import type { ChatItem, Provider } from '@shared/types';
 import { useT } from '../i18n';
 import type { MessageKey, T } from '../i18n';
+import { providerName } from './SessionGrid';
 
 type ToolResult = Extract<ChatItem, { kind: 'toolResult' }>;
 
@@ -17,10 +18,10 @@ function parseNotice(detail: string | undefined): { code: number | null; stderr:
   return { code: null, stderr: detail };
 }
 
-function Notice({ item }: { item: Extract<ChatItem, { kind: 'notice' }> }) {
+function Notice({ item, provider }: { item: Extract<ChatItem, { kind: 'notice' }>; provider: Provider }) {
   const t = useT();
   const { code, stderr } = parseNotice(item.detail);
-  const label = t(`chat.notice.${item.code}`) + (code === null ? '' : ` · ${t('chat.exitCode', { code })}`);
+  const label = t(`chat.notice.${item.code}`, { provider: providerName[provider] }) + (code === null ? '' : ` · ${t('chat.exitCode', { code })}`);
   if (!stderr) return <div className="cline">{label}</div>;
   return (
     <details className="cline">
@@ -39,7 +40,7 @@ function turnText(item: Extract<ChatItem, { kind: 'turn' }>, t: T) {
   return parts.join(' · ');
 }
 
-function ChatEntry({ item, result, live }: { item: ChatItem; result: ToolResult | undefined; live: boolean }) {
+function ChatEntry({ item, result, live, provider }: { item: ChatItem; result: ToolResult | undefined; live: boolean; provider: Provider }) {
   const t = useT();
   const truncated = 'truncated' in item && item.truncated ? ` ${t('chat.truncated')}` : '';
   switch (item.kind) {
@@ -67,12 +68,12 @@ function ChatEntry({ item, result, live }: { item: ChatItem; result: ToolResult 
     case 'turn':
       return <div className="cline">{turnText(item, t)}</div>;
     case 'notice':
-      return <Notice item={item} />;
+      return <Notice item={item} provider={provider} />;
   }
 }
 
 /** The timeline: tool results nest under their call, everything is plain text. */
-export function ChatItems({ items, live = true }: { items: ChatItem[]; live?: boolean }) {
+export function ChatItems({ items, live = true, provider = 'claude' }: { items: ChatItem[]; live?: boolean; provider?: Provider }) {
   const calls = new Set<string>();
   const results = new Map<string, ToolResult>();
   for (const item of items) {
@@ -83,7 +84,7 @@ export function ChatItems({ items, live = true }: { items: ChatItem[]; live?: bo
     <>
       {items.map(item => {
         if (item.kind === 'toolResult' && calls.has(item.toolUseId)) return null;
-        return <ChatEntry key={item.seq} item={item} result={item.kind === 'tool' ? results.get(item.toolUseId) : undefined} live={live} />;
+        return <ChatEntry key={item.seq} item={item} result={item.kind === 'tool' ? results.get(item.toolUseId) : undefined} live={live} provider={provider} />;
       })}
     </>
   );

@@ -318,3 +318,22 @@ test('every snapshot bumps snapshotEpoch and drops chat subscriptions', () => {
   expect(store.getSnapshot().snapshotEpoch).toBe(first + 1);
   expect(store.getSnapshot().chat).toEqual({});
 });
+
+test('providers message updates state', () => {
+  const claude = {
+    provider: 'claude' as const, available: true, efforts: ['low', 'high'],
+    capabilities: { permissionModes: ['ask', 'acceptEdits', 'plan', 'bypass'] as const, liveModel: true, liveEffort: false, livePermissionMode: true, allowSession: true, chooseSessionId: true },
+  };
+  const codex = {
+    provider: 'codex' as const, available: false, efforts: ['low', 'medium'],
+    capabilities: { permissionModes: ['ask', 'bypass'] as const, liveModel: true, liveEffort: true, livePermissionMode: true, allowSession: true, chooseSessionId: false },
+  };
+  const t = fakeTransport();
+  const store = createCoreStore(t.transport);
+  store.subscribe(() => {});
+  t.receive({ ...snapshot, providers: [claude, codex] });
+  expect(store.getSnapshot().providers).toEqual([claude, codex]);
+  const updated = [claude, { ...codex, available: true }];
+  t.receive({ type: 'providers', providers: updated });
+  expect(store.getSnapshot().providers).toEqual(updated);
+});

@@ -93,3 +93,30 @@ test('a tool call without result shows running only while the session is busy', 
   render(<ChatView sessionId="c1" onSettings={() => {}} />);
   expect(document.querySelector('.tstate')!.textContent).toBe('no result');
 });
+
+test('header shows provider badge and token usage when known', () => {
+  setChat([]);
+  state.value = {
+    ...state.value,
+    controlled: [controlledSession({ provider: 'codex', tokens: 12_300, contextWindow: 200_000 })],
+  };
+  render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  expect(screen.getByText('Codex')).toBeTruthy();
+  expect(screen.getByText('12.3k / 200k')).toBeTruthy();
+});
+
+test('exited and spawnFailed notices name the session provider', () => {
+  setChat([
+    { seq: 1, ...at, kind: 'notice', code: 'exited', detail: JSON.stringify({ code: 1, stderr: '' }) },
+    { seq: 2, ...at, kind: 'notice', code: 'spawnFailed', detail: JSON.stringify({ code: null, stderr: '' }) },
+  ]);
+  state.value = { ...state.value, controlled: [controlledSession({ provider: 'codex' })] };
+  render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  expect(screen.getByText(/The Codex process exited/)).toBeTruthy();
+  expect(screen.getByText(/Codex could not be started/)).toBeTruthy();
+  cleanup();
+  state.value = { ...state.value, controlled: [controlledSession({ provider: 'agy' })] };
+  render(<ChatView sessionId="c1" onSettings={() => {}} />);
+  expect(screen.getByText(/The agy process exited/)).toBeTruthy();
+  expect(screen.getByText(/agy could not be started/)).toBeTruthy();
+});

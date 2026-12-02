@@ -175,6 +175,16 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
             <SettingInput id="claudepath" label={t('settings.claudePath')} value={fields.claudePath} disabled={serverDisabled} allowEmpty
               onCommit={input => update({ claudePath: input.value.trim() })} />
           </div>
+          <div className="opt">
+            <label htmlFor="codexpath">{t('settings.codexPath')}<small>{t('settings.codexPathHint')}</small></label>
+            <SettingInput id="codexpath" label={t('settings.codexPath')} value={fields.codexPath} disabled={serverDisabled} allowEmpty
+              onCommit={input => update({ codexPath: input.value.trim() })} />
+          </div>
+          <div className="opt">
+            <label htmlFor="agypath">{t('settings.agyPath')}<small>{t('settings.agyPathHint')}</small></label>
+            <SettingInput id="agypath" label={t('settings.agyPath')} value={fields.agyPath} disabled={serverDisabled} allowEmpty
+              onCommit={input => update({ agyPath: input.value.trim() })} />
+          </div>
           <h5>{t('settings.data')}</h5>
           <button type="button" className="opt opt-link" onClick={onUsage}>
             <span>{t('settings.usage')}<small>{t('settings.usageHint')}</small></span><span className="r">›</span>
