@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import type { Agent, ControlledSession, Session, Workspace } from '@shared/types';
 import { AgentGrid } from './components/AgentGrid';
@@ -15,6 +15,7 @@ import { PendingBadge, Sidebar } from './components/Sidebar';
 import { Terminal, type TerminalTab, type TerminalTarget } from './components/Terminal';
 import { UsageModal } from './components/UsageModal';
 import { WorkspaceBar } from './components/WorkspaceBar';
+import { WorkspaceHistory } from './components/WorkspaceHistory';
 import { Mascot } from './mascots';
 import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
 import { onEvent, useCore } from './coreStore';
@@ -140,7 +141,7 @@ function SessionHeader({ selected, active, onOpen }: {
   );
 }
 
-type Dialog = { type: 'settings' | 'usage' } | { type: 'new'; initialCwd: string } |
+type Dialog = { type: 'settings' | 'usage' } | { type: 'new'; initialCwd: string } | { type: 'history'; workspaceId: string } |
   { type: 'agent' | 'session'; id: string; tab: TerminalTab };
 
 interface WorkspaceSelection {
@@ -148,9 +149,12 @@ interface WorkspaceSelection {
   sessionIds: Record<string, string>;
 }
 
-type RequestedTab = { type: 'workspace'; id: string } | { type: 'session'; id: string; createdAtEpoch?: number };
+type RequestedTab = { type: 'workspace'; id: string } | {
+  type: 'session'; id: string; requestEpoch?: number; resume?: { previousSession: ControlledSession | undefined };
+};
 
 const selectionKey = 'ad-workspace-selection';
+const resumePublicationWaitMs = 2000;
 
 function loadSelection(): WorkspaceSelection {
   try {
@@ -206,6 +210,7 @@ function AppBody() {
   const [requestedTab, setRequestedTab] = useState<RequestedTab | null>(null);
   const [now, setNow] = useState(Date.now);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const background = useRef<HTMLDivElement>(null);
   const [sound, setSound] = useState(loadSoundSettings);
   const soundRef = useRef(sound);
   const [toast, setToast] = useState('');
@@ -225,10 +230,13 @@ function AppBody() {
   const threshold = settings?.limitPct ?? DEFAULT_SETTINGS.limitPct;
   const openSessions = useMemo(() => controlled.filter(item => item.endedAt === null), [controlled]);
   const activeWorkspaces = useMemo(() => workspaces.filter(item => !item.archived), [workspaces]);
+  const historyWorkspace = dialog?.type === 'history' ? workspaces.find(item => item.id === dialog.workspaceId) : undefined;
   const requestedSession = requestedTab?.type === 'session' ? controlled.find(item => item.id === requestedTab.id) : undefined;
   const requestedOpenSession = requestedSession?.endedAt === null ? requestedSession : undefined;
-  // A create reply can arrive before its session is visible. The next snapshot settles that request.
-  const awaitingCreatedSession = requestedTab?.type === 'session' && requestedTab.createdAtEpoch === snapshotEpoch && !requestedSession;
+  const resume = requestedTab?.type === 'session' ? requestedTab.resume : undefined;
+  const endedAgain = resume && requestedSession?.endedAt != null && requestedSession !== resume.previousSession;
+  // A reply can precede its open session. A new snapshot or a newer ended record settles the wait.
+  const awaitingOpenSession = requestedTab?.type === 'session' && requestedTab.requestEpoch === snapshotEpoch && !requestedOpenSession && !endedAgain;
   const requestedWorkspaceId = requestedTab?.type === 'workspace' ? requestedTab.id : requestedOpenSession?.workspaceId;
   const requestedWorkspace = activeWorkspaces.find(item => item.id === requestedWorkspaceId);
   const resolvedSelection = useMemo(() => validateSelection(requestedWorkspace ? {
@@ -236,6 +244,7 @@ function AppBody() {
     sessionIds: requestedOpenSession ? { ...selection.sessionIds, [requestedWorkspace.id]: requestedOpenSession.id } : selection.sessionIds,
   } : selection, activeWorkspaces, openSessions), [requestedWorkspace, requestedOpenSession, selection, activeWorkspaces, openSessions]);
   const { workspaceId, sessionIds } = resolvedSelection;
+  const workspace = activeWorkspaces.find(item => item.id === workspaceId);
   const sessionId = workspaceId === null ? null : sessionIds[workspaceId] ?? null;
   const chatId = requestedOpenSession && !requestedWorkspace
     ? requestedOpenSession.id : showReader && !requestedWorkspace ? null : sessionId;
@@ -251,6 +260,32 @@ function AppBody() {
   const pendingCount = pendingAll.length;
   const closeDialog = () => setDialog(null);
   const openSettings = () => setDialog({ type: 'settings' });
+  function selectSessionFromDialog(id: string, resumed = false) {
+    // The history action retains the controlled state from when Resume was clicked.
+    const resume = resumed ? { previousSession: controlled.find(item => item.id === id) } : undefined;
+    setRequestedTab({ type: 'session', id, requestEpoch: snapshotEpoch, resume });
+    closeDialog();
+  }
+
+  const historyOpen = historyWorkspace !== undefined;
+  useLayoutEffect(() => {
+    const app = background.current;
+    app?.toggleAttribute('inert', historyOpen);
+    if (historyOpen) app?.setAttribute('aria-hidden', 'true');
+    else app?.removeAttribute('aria-hidden');
+  }, [historyOpen]);
+
+  useEffect(() => {
+    if (dialog?.type === 'history' && !historyOpen) setDialog(null);
+  }, [dialog, historyOpen]);
+
+  useEffect(() => {
+    if (!resume || !awaitingOpenSession) return;
+    const timer = setTimeout(() => {
+      setRequestedTab(current => current === requestedTab ? null : current);
+    }, resumePublicationWaitMs);
+    return () => clearTimeout(timer);
+  }, [resume, awaitingOpenSession, requestedTab]);
 
   useEffect(() => {
     if (!connected) return; // The store marks the connection ready when its snapshot arrives.
@@ -259,11 +294,11 @@ function AppBody() {
       setRequestedTab(null);
       setShowReader(false);
       setSelectedId(null);
-    } else if (requestedTab && !requestedOpenSession && !awaitingCreatedSession) {
+    } else if (requestedTab && !requestedOpenSession && !awaitingOpenSession) {
       setRequestedTab(null);
     }
     try { window.localStorage.setItem(selectionKey, JSON.stringify(resolvedSelection)); } catch { /* storage may be unavailable */ }
-  }, [connected, requestedTab, requestedWorkspace, requestedOpenSession, awaitingCreatedSession, resolvedSelection]);
+  }, [connected, requestedTab, requestedWorkspace, requestedOpenSession, awaitingOpenSession, resolvedSelection]);
 
   // Title prefix "(N) " while approvals wait; the base title is whatever the page had on mount.
   useEffect(() => {
@@ -312,12 +347,13 @@ function AppBody() {
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
+      if (event.isComposing || event.defaultPrevented) return;
       if (event.key === 'Escape' && dialog) {
         event.preventDefault();
         setDialog(null);
         return;
       }
-      if (dialog || event.isComposing || event.defaultPrevented || event.repeat ||
+      if (dialog || event.repeat ||
           event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
       const target = event.target;
       if (target instanceof HTMLElement &&
@@ -337,15 +373,16 @@ function AppBody() {
     saveSoundSettings(next);
   }
 
-  return (
-    <div className="app">
+  return <>
+    <div className="app" ref={background}>
       <Sidebar active={active} selected={chatId ? null : selected?.session.id ?? null} connected={connected}
         onPick={pickReader} onSettings={openSettings} showingChat={chatId !== null} />
-      <main>
+      <main tabIndex={-1}>
         <div className="dashboard-top">
           <WorkspaceBar workspaces={workspaces} controlled={controlled} connected={connected}
             workspaceId={workspaceId} sessionId={activeSessionId} onWorkspace={id => setRequestedTab({ type: 'workspace', id })}
-            onSession={pickSession} onNew={() => setDialog({ type: 'new', initialCwd: activeWorkspaces.find(item => item.id === workspaceId)?.path ?? '' })} />
+            onSession={pickSession} onNew={() => setDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
+            onHistory={() => { if (workspace) setDialog({ type: 'history', workspaceId: workspace.id }); }} />
           <LimitCards limits={limits} now={now} threshold={threshold}
             agyIntervalMin={settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin}
             connected={connected} claudeActive={claudeActive} codexActive={codexActive} />
@@ -366,12 +403,14 @@ function AppBody() {
       {dialog?.type === 'settings' && <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
         onClose={closeDialog} onUsage={() => setDialog({ type: 'usage' })} />}
       {dialog?.type === 'new' && <NewSession connected={connected} providers={providers} initialCwd={dialog.initialCwd}
-        onClose={closeDialog} onSettings={openSettings} onCreated={id => { setRequestedTab({ type: 'session', id, createdAtEpoch: snapshotEpoch }); closeDialog(); }} />}
+        onClose={closeDialog} onSettings={openSettings} onCreated={selectSessionFromDialog} />}
       {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
       <PendingBadge count={pendingCount} onOpen={() => { pickSession(pendingAll[0].sessionId); closeDialog(); }} />
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
-  );
+    {historyWorkspace && <WorkspaceHistory workspace={historyWorkspace} connected={connected} snapshotEpoch={snapshotEpoch}
+      onClose={closeDialog} onResumed={id => selectSessionFromDialog(id, true)} />}
+  </>;
 }
 
 export function App() {

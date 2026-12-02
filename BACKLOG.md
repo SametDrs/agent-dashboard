@@ -12,7 +12,7 @@
 - Phase 3 Task 4 done (`7dd8cc2`), and its review findings are fixed. The fixes went through two Neon high review rounds and are committed with this update. Next is phase 3 Task 5 (Codex adapter), then Tasks 6-8 and the phase end.
 - Phase 3 Tasks 5-7 done and merged into `v2`: Codex app-server adapter (`core/src/providers/codex/`), agy ACP adapter (`core/src/providers/agy/`), and the codex/agy control UI. They were built in parallel git worktrees (`p3-t5`, `p3-t6`, `p3-t7`). Phase 3 Task 8 done (`e2e/control-multi.spec.ts`). Next is the phase end: manual smoke with the real CLIs, branch review, `git push origin v2:main`.
 - Phase 3 done (2026-12-02): branch review (Neon high partial + reviewer-critical, two rounds), four Codex Sol fix rounds, real-CLI smoke with Codex and agy passed, `v2` fast-forwarded to `main`. Next: write the phase 4 plan (workspace tabs + hand-off).
-- Phase 4 plan written (`docs/superpowers/plans/2026-12-02-v2-phase4-workspaces-handoff.md`, 12 tasks): workspaces, history, hand-off, external session resume/hand-off, automatic self hand-off, git diff summary. Only `/role` is deferred to phase 5. Phase 4 Tasks 1-4 and 6 done (workspace storage, schema v4, workspace commands, history + reopen, workspace top bar, hand-off fallback summary + edited files + git diff summary). Task 5 in review. Next: Task 7.
+- Phase 4 plan written (`docs/superpowers/plans/2026-12-02-v2-phase4-workspaces-handoff.md`, 12 tasks): workspaces, history, hand-off, external session resume/hand-off, automatic self hand-off, git diff summary. Only `/role` is deferred to phase 5. Phase 4 Tasks 1-6 done (workspace storage, schema v4, workspace commands, history + reopen, workspace top bar, history UI, hand-off fallback summary + edited files + git diff summary). Task 7 in review. Next: Task 8, then Task 9.
 - Routing (user, 2026-12-02): Codex is back in rotation, but Astra runs at medium effort at most. Codex (Sol) does the main coding, agy (Neon/Hydrogen) does reviews and simple work, and Claude subagents handle critical work.
 - Blockers: none.
 
@@ -103,3 +103,4 @@ Obsolete after phase 1 Task 2 (the WS server is removed): WS Origin parsing, por
 Still relevant for `CoreHub` and the store:
 - `older` page requests carry no reset generation; a reset plus many appends between request and handling can skip lines inside `CoreHub` (the client side is fixed in `coreStore`).
 - A same-length agy payload edit is detected only if another signature field changes.
+- Low (phase 4 Task 5 review): `WorkspaceHistory` loses focus restoration if its `workspace` prop changes while it stays mounted. Not reachable from `App.tsx` today (background is `inert`).

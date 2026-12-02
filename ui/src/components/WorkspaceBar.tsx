@@ -17,6 +17,7 @@ interface WorkspaceBarProps {
   onWorkspace: (workspaceId: string) => void;
   onSession: (sessionId: string) => void;
   onNew: () => void;
+  onHistory: () => void;
 }
 
 type WorkspaceCommand = { type: 'ctlWorkspaceRecent' } |
@@ -36,7 +37,7 @@ function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
   tabs[next].click();
 }
 
-export function WorkspaceBar({ workspaces, controlled, connected, workspaceId, sessionId, onWorkspace, onSession, onNew }: WorkspaceBarProps): React.JSX.Element {
+export function WorkspaceBar({ workspaces, controlled, connected, workspaceId, sessionId, onWorkspace, onSession, onNew, onHistory }: WorkspaceBarProps): React.JSX.Element {
   const t = useT();
   const [editor, setEditor] = useState<WorkspaceEditor | null>(null);
   const [busy, setBusy] = useState(false);
@@ -129,6 +130,10 @@ export function WorkspaceBar({ workspaces, controlled, connected, workspaceId, s
           <button type="button" className="btn" disabled={disabled} aria-expanded={recent !== null}
             onClick={() => recent ? setEditor(null) : void run({ type: 'ctlWorkspaceRecent' })}>{t('workspace.recent')}</button>
           {workspace && <>
+            <button type="button" className="btn" disabled={disabled} onClick={event => {
+              event.currentTarget.focus();
+              onHistory();
+            }}>{t('history.open')}</button>
             <button type="button" className="btn" disabled={disabled} aria-expanded={rename !== null}
               onClick={() => {
                 setError('');

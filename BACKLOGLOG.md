@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 5: workspace history UI
+
+- Commit: see git log: feat(ui): workspace history search and resume.
+- Writer: Codex Sol high in worktree `p4-t5` (in parallel with Task 6/7 in the main checkout); squashed into `v2`. Reviewer: Neon high, 2 rounds. Round 1: 20 findings (concurrent resumes, stale resume after query change, query lost on reconnect, misleading error texts, no focus trap, unlabeled Resume buttons, Escape/IME, invalid dates, missing tests, etc.); 19 fixed, the docs item done in this commit. Round 2: all confirmed fixed; 1 new low, unreachable today, logged in BACKLOG.
+- Tests: vitest 846 passed, 4 skipped (worktree); `tsc -b` clean; `npm run e2e` 24 passed.
+
 ## 2026-12-03 — Phase 4 Task 6: hand-off fallback summary, edited files and git diff summary
 
 - Commit: see git log: feat(core): hand-off fallback summary, edited files and git diff summary.

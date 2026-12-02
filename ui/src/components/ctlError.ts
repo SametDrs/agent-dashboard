@@ -22,9 +22,13 @@ export function replyErrorText(reply: CtlReply, t: T) {
   return reply.detail ? `${label} (${reply.detail})` : label;
 }
 
-/** Text for a rejected request(): the store rejects with `timeout` or `disconnected`. */
+/** The store rejects with `timeout` or `disconnected`. */
+export function requestErrorKey(error: unknown) {
+  return error instanceof Error && error.message === 'disconnected' ? 'ctl.error.disconnected' : 'ctl.error.timeout';
+}
+
 export function requestErrorText(error: unknown, t: T) {
-  return error instanceof Error && error.message === 'disconnected' ? t('ctl.error.disconnected') : t('ctl.error.timeout');
+  return t(requestErrorKey(error));
 }
 
 /** `rejected`: no reply arrived (timeout or disconnect), so the command may still have been applied. */

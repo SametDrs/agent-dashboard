@@ -263,6 +263,19 @@
   .workspace-rename input{min-width:100px;max-width:100%}
   .workspace-recent-item{min-width:0;max-width:100%;text-align:left;overflow-wrap:anywhere}
   .workspace-recent-item small{display:block;color:var(--muted)}
+  .app[inert]{isolation:isolate}
+  .workspace-history{width:min(620px,100%);display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere}
+  .workspace-history .sh{flex:none}
+  .history-body{display:flex;flex-direction:column;min-height:0;gap:8px}
+  .workspace-history .history-body > :not(.history-entries){flex:none}
+  .history-body label{color:var(--muted);font-size:12px}
+  .history-status{margin:0}
+  .history-entries{min-height:0;overflow:auto;overscroll-behavior:contain;margin:0;padding:0;list-style:none}
+  .history-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+  .history-entry:last-child{border-bottom:0}
+  .history-entry h4{margin:0;font-size:14px}
+  .history-meta{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:4px;color:var(--muted);font:11px var(--mono)}
+  .history-preview{margin:6px 0 0;color:var(--muted);font-size:12px;white-space:pre-wrap}
   main:has(.workspace-chat:not([hidden])){
     height:100dvh;
     grid-template-rows:minmax(0,auto) minmax(min(420px,60%),1fr);
