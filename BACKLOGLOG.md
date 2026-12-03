@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 12: e2e for workspaces, history, hand-off and external sessions
+
+- Commit: see git log: test(e2e): cover workspaces, history, external sessions and hand-off.
+- Writer: Codex Sol high; manager fixed two fixtures missing `model/list` (deadlock); 1 Neon review round (6 fixed, 1 logged in BACKLOG as host-dependent flake).
+- Each new spec was checked to fail with one broken assertion (6/6 failed), then restored.
+- Tests: `npm run e2e` 30 passed; `tsc -b` clean.
+
 ## 2026-12-03 — Phase 4 Task 11: automatic self hand-off on native resume failure
 
 - Commit: see git log: feat(core): auto self hand-off when native resume fails.

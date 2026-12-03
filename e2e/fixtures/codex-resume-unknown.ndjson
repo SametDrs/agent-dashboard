@@ -1,0 +1,10 @@
+{"dir": "note", "synthetic": true, "text": "SYNTHETIC: resume-unknown.ndjson with the model/list step the adapter sends before thread/resume; client request ids shifted by one."}
+{"dir": "in", "msg": {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent-dashboard-probe", "title": null, "version": "0.0.0"}, "capabilities": {"experimentalApi": false, "requestAttestation": false}}}}
+{"dir": "out", "msg": {"id": 1, "result": {"userAgent": "agent-dashboard-probe/0.172.0 (Windows 10.0.26300; x86_64) xterm-256color (agent-dashboard-probe; 0.0.0)", "codexHome": "C:/Users/user/.codex", "platformFamily": "windows", "platformOs": "windows"}}}
+{"dir": "in", "msg": {"method": "initialized"}}
+{"dir": "in", "msg": {"id": 2, "method": "model/list"}}
+{"dir": "out", "msg": {"id": 2, "result": {"data": []}}}
+{"dir": "in", "msg": {"id": 3, "method": "thread/resume", "params": {"threadId": "00000000-0000-4000-8000-000000000001", "excludeTurns": true}}}
+{"dir": "out", "msg": {"method": "remoteControl/status/changed", "params": {"status": "disabled", "serverName": "host", "installationId": "00000000-0000-4000-8000-000000000002", "environmentId": null}, "emittedAtMs": 1796048561644}}
+{"dir": "out", "msg": {"error": {"code": -32600, "message": "no rollout found for thread id 00000000-0000-4000-8000-000000000001"}, "id": 3}}
+{"dir": "exit", "code": 0}

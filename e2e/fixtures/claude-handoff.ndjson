@@ -1,0 +1,7 @@
+{"dir":"note","text":"SYNTHETIC: initialize and answer one ordinary turn."}
+{"dir":"in","msg":{"type":"control_request","request_id":"e2e-init","request":{"subtype":"initialize"}}}
+{"dir":"out","msg":{"type":"control_response","response":{"subtype":"success","request_id":"e2e-init","response":{}}}}
+{"dir":"in","msg":{"type":"user"}}
+{"dir":"out","msg":{"type":"system","subtype":"init","session_id":"00000000-0000-4000-8000-000000000011","model":"test-model","permissionMode":"default","cwd":"/synthetic-workspace","tools":[]}}
+{"dir":"out","msg":{"type":"assistant","session_id":"00000000-0000-4000-8000-000000000011","message":{"id":"synthetic-assistant","role":"assistant","content":[{"type":"text","text":"Claude saved the context."}]}}}
+{"dir":"out","msg":{"type":"result","subtype":"success","session_id":"00000000-0000-4000-8000-000000000011","is_error":false}}
