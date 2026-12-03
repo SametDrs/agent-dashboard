@@ -2,6 +2,15 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 Task 1: per-session MCP probe
+
+- Commit: see git log: docs: probe per-session MCP on Claude, Codex and agy.
+- Writer: Codex Sol high (`core/scripts/probe-session-mcp.ts`, `core/test/sessionMcpProbe.test.ts`); manager pinned cheap models (Claude haiku, Codex `gpt-6-luna`), fixed the agy launch (`agy acp` has no `--model`) and agy `systemPrompt` capability detection (`_meta.antigravity`), ran the real probe and wrote the research note.
+- Tests: `npx vitest run core/test/sessionMcpProbe.test.ts core/test/boundary.test.ts` 4 passed; `npx tsc -b` clean.
+- Real CLI: Claude, Codex and agy all verified (new + resume, authenticated tools/call). Charged turns: Claude 4, Codex 2, agy 4.
+- Decisions: no `--strict-mcp-config`; instruction prefix on resumed processes and all agy processes; own MCP tool calls currently raise CLI approvals (Task 4/6 decide pre-approval). `/role` = start a child of the current session (Samet).
+- Deviation: no synthetic startup/resume fixtures recorded; Task 4 builds them from the research shapes.
+
 ## 2026-12-03 — Phase 5 plan
 
 - Commit: see git log: docs: phase 5 plan.

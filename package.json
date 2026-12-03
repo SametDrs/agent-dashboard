@@ -14,6 +14,7 @@
     "e2e": "electron-vite build && playwright test"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "chokidar": "^4.0.3",
     "koffi": "3.3.8",
     "react": "^18.3.1",
