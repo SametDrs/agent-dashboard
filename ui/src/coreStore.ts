@@ -1,18 +1,18 @@
 import { useSyncExternalStore } from 'react';
-import { SELF_HANDOFF_REQUEST_ID } from '@shared/types';
+import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type {
-  Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
-  HandoffDoneMsg, Workspace,
+  Agent, ChatItem, ClientMsg, ControlledSession, CtlReplyMsg, DailyTokens, EventKind, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
+  HandoffDoneMsg, RoleView, Workspace,
 } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
 type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
 /** Timeline of one subscribed controlled session. */
 export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string }
-export type CtlReply = Extract<ServerMsg, { type: 'ctlReply' }>;
+export type CtlReply = CtlReplyMsg;
 type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlExternalResume' | 'ctlExternalHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
   | 'ctlWorkspaceList' | 'ctlWorkspaceRecent' | 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive'
-  | 'ctlWorkspaceHistory' | 'ctlHistoryResume';
+  | 'ctlWorkspaceHistory' | 'ctlHistoryResume' | 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete';
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** A command to which the store assigns the requestId. */
 export type CtlRequest = DistributiveOmit<Extract<ClientMsg, { type: RequestType }>, 'requestId'>;
@@ -27,6 +27,7 @@ export interface DashState {
   controlled: ControlledSession[];
   providers: ProviderInfo[];
   workspaces: Workspace[];
+  roles: RoleView[];
   /** Filled only for sessions the UI subscribed to (chatSubscribe). */
   chat: Record<string, ChatState>;
   connected: boolean;
@@ -48,6 +49,7 @@ export const initialDashState: DashState = {
   controlled: [],
   providers: [],
   workspaces: [],
+  roles: [],
   chat: {},
   connected: false,
   snapshotEpoch: 0,
@@ -62,13 +64,27 @@ function upsert<T extends { id: string }>(items: T[], item: T) {
   return next;
 }
 
+function withSettingsDefaults(settings: ServerSettings, previous?: ServerSettings['enabledProviders']): ServerSettings {
+  const defaults = DEFAULT_SETTINGS.enabledProviders;
+  const { claude = defaults.claude, codex = defaults.codex, agy = defaults.agy } = settings.enabledProviders ?? defaults;
+  // Keep ordinary settings echoes comparable after the port clones the provider map.
+  const enabledProviders = previous && previous.claude === claude && previous.codex === codex && previous.agy === agy
+    ? previous : { claude, codex, agy };
+  return {
+    ...DEFAULT_SETTINGS, ...settings, enabledProviders,
+    spawnApprovalMode: settings.spawnApprovalMode ?? DEFAULT_SETTINGS.spawnApprovalMode,
+    concurrentAgentLimit: settings.concurrentAgentLimit ?? DEFAULT_SETTINGS.concurrentAgentLimit,
+    nativeSubagents: settings.nativeSubagents ?? DEFAULT_SETTINGS.nativeSubagents,
+  };
+}
+
 export function dashReducer(state: DashState, message: ServerMsg): DashState {
   switch (message.type) {
     case 'snapshot': {
-      const { sessions, agents, limits, daily, settings, controlled, providers, workspaces } = message;
+      const { sessions, agents, limits, daily, settings, controlled, providers, workspaces, roles = [] } = message;
       // chat is dropped: the new port has no chat subscriptions, the views subscribe again.
-      return { ...initialDashState, sessions, agents, limits, daily, settings, controlled, providers, workspaces,
-        connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
+      return { ...initialDashState, sessions, agents, limits, daily, settings: withSettingsDefaults(settings),
+        controlled, providers, workspaces, roles, connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
     }
     case 'session':
       return { ...state, sessions: upsert(state.sessions, message.session) };
@@ -87,11 +103,13 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
     case 'daily':
       return { ...state, daily: message.daily };
     case 'settings':
-      return { ...state, settings: message.settings };
+      return { ...state, settings: withSettingsDefaults(message.settings, state.settings?.enabledProviders) };
     case 'providers':
       return { ...state, providers: message.providers };
     case 'workspaces':
       return { ...state, workspaces: message.workspaces };
+    case 'roles':
+      return { ...state, roles: message.roles };
     case 'ctl':
       return { ...state, controlled: upsert(state.controlled, message.session) };
     case 'chat': {
@@ -266,7 +284,7 @@ export function createCoreStore(transport: Transport) {
     request(message: CtlRequest): Promise<CtlReply> {
       if (!state.connected) return Promise.reject(new Error('disconnected'));
       const requestId = ++lastRequestId;
-      return new Promise<CtlReply>((resolve, reject) => {
+      return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pendingRequests.delete(requestId);
           reject(new Error('timeout'));
@@ -274,7 +292,7 @@ export function createCoreStore(transport: Transport) {
         const handoffSource = message.type === 'ctlHandoff' ? message.sessionId
           : message.type === 'ctlExternalHandoff' ? message.targetId : undefined;
         pendingRequests.set(requestId, { resolve, reject, timer, handoffSource });
-        transport.send({ ...message, requestId } as ClientMsg);
+        transport.send({ ...message, requestId });
       });
     },
     onEvent(notify: (event: DashEvent, state: DashState) => void) {

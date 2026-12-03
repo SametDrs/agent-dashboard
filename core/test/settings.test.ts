@@ -100,3 +100,34 @@ test('codexPath/agyPath parse and default', () => {
     }
   }
 });
+
+test('legacy settings gain provider and spawn defaults', () => {
+  db.setSetting('server', JSON.stringify({ language: 'tr' }));
+  expect(loadSettings(db)).toMatchObject({
+    language: 'tr', enabledProviders: { claude: true, codex: true, agy: true },
+    spawnApprovalMode: 'never', concurrentAgentLimit: 5, nativeSubagents: true,
+  });
+});
+
+test('defaults only missing and invalid provider flags in stored settings', () => {
+  db.setSetting('server', JSON.stringify({ ...DEFAULT_SETTINGS, enabledProviders: { claude: false, agy: 'no' } }));
+  expect(loadSettings(db).enabledProviders).toEqual({ claude: false, codex: true, agy: true });
+});
+
+test.each([
+  ['enabledProviders', { claude: true, codex: 'no', agy: false }],
+  ['enabledProviders', { claude: true, codex: true }],
+  ['spawnApprovalMode', 'sometimes'], ['nativeSubagents', 0],
+  ['concurrentAgentLimit', 0], ['concurrentAgentLimit', 21], ['concurrentAgentLimit', 5.5],
+])('rejects invalid role setting %s=%j', (key, value) => {
+  expect(() => parseSettings({ ...DEFAULT_SETTINGS, [key]: value }, 'reject')).toThrow(`Invalid setting: ${key}`);
+});
+
+test('provider and spawn settings round-trip at the concurrency bounds', () => {
+  const settings = { ...DEFAULT_SETTINGS, enabledProviders: { claude: false, codex: true, agy: false },
+    spawnApprovalMode: 'threshold' as const, concurrentAgentLimit: 1, nativeSubagents: false };
+  expect(parseSettings(settings, 'reject')).toEqual(settings);
+  saveSettings(db, settings);
+  expect(loadSettings(db)).toEqual(settings);
+  expect(parseSettings({ ...settings, concurrentAgentLimit: 20 }, 'reject').concurrentAgentLimit).toBe(20);
+});

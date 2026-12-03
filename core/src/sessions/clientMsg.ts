@@ -1,11 +1,10 @@
-// zod schemas for controlled-session and workspace client messages.
+// zod schemas for controlled-session, workspace and role client messages.
 import { z } from 'zod';
 import type { ClientMsg } from '../../../shared/types';
+import { effortSchema as effort, modelSchema as model, noNul, permissionModeSchema as permissionMode,
+  providerSchema as provider, roleInputSchema } from '../roles/schema';
 
 export type CtlClientMsg = Extract<ClientMsg, { type: `ctl${string}` | `chat${string}` }>;
-
-const NUL = String.fromCharCode(0);
-const noNul = (s: string) => !s.includes(NUL);
 
 export function isRequestId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -15,12 +14,8 @@ const requestId = z.number().refine(isRequestId);
 const sessionId = z.string().min(1).max(128);
 const targetId = sessionId.refine(s => noNul(s) && /^(claude|codex|agy):.+$/u.test(s));
 const workspaceId = z.string().min(1).max(128).refine(s => noNul(s) && !/\s/.test(s));
+const roleId = workspaceId;
 const folderPath = z.string().min(1).max(4096).refine(noNul);
-const provider = z.enum(['claude', 'codex', 'agy']);
-const permissionMode = z.enum(['ask', 'acceptEdits', 'plan', 'bypass']);
-/** No leading whitespace or `-` (never mistaken for a CLI flag), no NUL. */
-const model = z.string().min(1).max(256).refine(s => noNul(s) && !/^[\s-]/.test(s));
-const effort = z.string().min(1).max(32).refine(noNul);
 /** User messages go to the CLI in full (only the persisted copy is capped). */
 const MAX_SEND = 200_000;
 
@@ -34,6 +29,9 @@ const answer = z.union([
 ]);
 
 const schemas = {
+  ctlRoleList: z.object({ type: z.literal('ctlRoleList'), requestId }),
+  ctlRoleSave: z.object({ type: z.literal('ctlRoleSave'), requestId, id: roleId.nullable(), role: roleInputSchema }),
+  ctlRoleDelete: z.object({ type: z.literal('ctlRoleDelete'), requestId, id: roleId }),
   ctlWorkspaceList: z.object({ type: z.literal('ctlWorkspaceList'), requestId }),
   ctlWorkspaceRecent: z.object({ type: z.literal('ctlWorkspaceRecent'), requestId }),
   ctlWorkspaceAdd: z.object({ type: z.literal('ctlWorkspaceAdd'), requestId, path: folderPath }),

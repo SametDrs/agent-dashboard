@@ -36,7 +36,7 @@ test('migrates a phase-1 db (user_version 1) without losing settings', () => {
   const repo = createSessionRepo(db);
   repo.insert(rec('a'));
   expect(repo.open()).toEqual([rec('a')]);
-  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(4);
+  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(5);
   expect(db.raw().prepare('SELECT COUNT(*) AS count FROM workspaces').get()).toEqual({ count: 0 });
 });
 

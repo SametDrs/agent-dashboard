@@ -31,6 +31,18 @@ export interface Limits {
 export interface ConvLine { seq: number; kind: 'sys'|'user'|'ai'|'tool'|'out'; text: string; ts: number }
 export interface FileDiff { path: string; added: number; removed: number; unified: string }
 export interface DailyTokens { day: string; claude: number; codex: number; agy: number } // day = 'YYYY-MM-DD' local
+export type SpawnApprovalMode = 'always' | 'threshold' | 'never';
+export type WorkingFolderMode = 'shared' | 'worktree';
+export interface RoleInput {
+  name: string; provider: Provider; model: string | null; effort: string | null;
+  instructions: string; allowedTools: string[] | null; permissionMode: PermissionMode;
+  workingFolder: WorkingFolderMode; appearanceId: string | null;
+}
+export interface Role extends RoleInput { id: string }
+export interface RoleView extends Role {
+  inactiveReason: 'provider-disabled' | 'cli-not-found' | 'unsupported-role-policy' | null;
+}
+
 export interface ServerSettings {
   stuckMinutes: number; limitPct: number; agyIntervalMin: number; agyOnlyWhenRunning: boolean;
   projectsRoot: string;          // '' = no filter
@@ -38,6 +50,10 @@ export interface ServerSettings {
   claudePath: string;            // '' = search PATH; else an absolute path to the claude binary
   codexPath: string;             // same rule for the codex binary
   agyPath: string;               // same rule for the agy binary
+  enabledProviders: Record<Provider, boolean>;
+  spawnApprovalMode: SpawnApprovalMode;
+  concurrentAgentLimit: number;
+  nativeSubagents: boolean;
 }
 export type EventKind = 'done' | 'err' | 'stuck' | 'limit';
 export type LimitKey = 'claude.fiveHour' | 'claude.weekly' | 'codex.fiveHour' | 'codex.weekly'
@@ -50,7 +66,7 @@ export type EventText =
 export const AGY_INCOMPLETE = 'agy:incomplete';
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings;
-      controlled: ControlledSession[]; providers: ProviderInfo[]; workspaces: Workspace[] }
+      controlled: ControlledSession[]; providers: ProviderInfo[]; workspaces: Workspace[]; roles?: RoleView[] }
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
   | { type: 'event'; kind: EventKind; msg: string /* JSON of EventText */; agentId: string | null }
@@ -62,6 +78,7 @@ export type ServerMsg =
   // Provider availability, re-sent after a settings change (phase 3).
   | { type: 'providers'; providers: ProviderInfo[] }
   | { type: 'workspaces'; workspaces: Workspace[] }
+  | { type: 'roles'; roles: RoleView[] }
   // Controlled sessions (phase 2). `ctl` carries the full current state of one session.
   | { type: 'ctl'; session: ControlledSession }
   // Chat timeline: reset = replace (chatSubscribe), older = prepend (chatOlder), neither = append.
@@ -69,8 +86,15 @@ export type ServerMsg =
   // Accumulated partial text of the current assistant message; '' clears it. Never persisted.
   | { type: 'chatDelta'; sessionId: string; text: string }
   | HandoffDoneMsg
-  | { type: 'ctlReply'; requestId: number; ok: boolean; sessionId?: string; error?: CtlError; detail?: string;
-      workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[]; history?: WorkspaceHistoryEntry[] };
+  | CtlReplyMsg;
+
+export interface CtlReplyMsg {
+  type: 'ctlReply'; requestId: number; sessionId?: string; detail?: string;
+  ok: boolean; error?: CtlError;
+  workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[]; history?: WorkspaceHistoryEntry[];
+  roleId?: string; roles?: RoleView[];
+}
+export type RoleCtlError = 'unknown-role' | 'role-name-taken';
 /** Server-initiated recovery has no client request ID (client IDs are non-negative). */
 export const SELF_HANDOFF_REQUEST_ID = -1;
 
@@ -87,6 +111,9 @@ export type ClientMsg =
   | { type: 'ctlWorkspaceArchive'; requestId: number; workspaceId: string }
   | { type: 'ctlWorkspaceHistory'; requestId: number; workspaceId: string; query: string }
   | { type: 'ctlHistoryResume'; requestId: number; workspaceId: string; sessionId: string }
+  | { type: 'ctlRoleList'; requestId: number }
+  | { type: 'ctlRoleSave'; requestId: number; id: string | null; role: RoleInput }
+  | { type: 'ctlRoleDelete'; requestId: number; id: string }
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.
   | { type: 'ctlCreate'; requestId: number; provider: Provider; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
   | { type: 'ctlHandoff'; requestId: number; sessionId: string; provider: Provider }
@@ -126,8 +153,8 @@ export interface ProviderCapabilities {
   /** The app picks the native session id (Claude `--session-id`); false = the CLI reports it at init. */
   chooseSessionId: boolean;
 }
-/** `available` = the binary resolves now. */
-export interface ProviderInfo { provider: Provider; available: boolean; efforts: string[]; capabilities: ProviderCapabilities }
+/** `available` = the binary resolves now. Older snapshots omit `enabled` and imply true. */
+export interface ProviderInfo { provider: Provider; enabled?: boolean; available: boolean; efforts: string[]; capabilities: ProviderCapabilities }
 export interface PendingApproval {
   id: string; sessionId: string; tool: string; kind: 'tool' | 'plan' | 'question';
   summary: string; detail: string /* JSON, plan text or unified diff, ≤ 16 000 chars */; canAllowSession: boolean; createdAt: number;
@@ -164,10 +191,13 @@ export interface ControlledSession {
   costUsd: number | null; createdAt: number; endedAt: number | null;
 }
 /** `cli-not-found`: the provider's binary cannot be resolved (`detail` = provider). `unsupported`: outside the provider's capabilities. */
-export type CtlError = 'cli-not-found' | 'invalid-cwd' | 'invalid-input' | 'unknown-session' | 'unknown-workspace' | 'ended' | 'spawn-failed' | 'busy' | 'unsupported' | 'confirm-required';
+export type CtlError = 'cli-not-found' | 'invalid-cwd' | 'invalid-input' | 'unknown-session' | 'unknown-workspace'
+  | 'ended' | 'spawn-failed' | 'busy' | 'unsupported' | 'confirm-required' | RoleCtlError;
 export const DEFAULT_SETTINGS: ServerSettings = {
   stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,
   projectsRoot: '', language: 'en', statuslineBridge: false, claudePath: '', codexPath: '', agyPath: '',
+  enabledProviders: { claude: true, codex: true, agy: true },
+  spawnApprovalMode: 'never', concurrentAgentLimit: 5, nativeSubagents: true,
 };
 
 /** Persisted chat timeline entry of a controlled session. seq is assigned by the caller (previous max + 1). */

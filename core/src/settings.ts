@@ -1,15 +1,16 @@
 import { DEFAULT_SETTINGS as sharedDefaults } from '../../shared/types';
-import type { ServerSettings } from '../../shared/types';
+import type { Provider, ServerSettings } from '../../shared/types';
 import type { AppDb } from './db';
 
-export const DEFAULT_SETTINGS: ServerSettings = { ...sharedDefaults };
+export const DEFAULT_SETTINGS: ServerSettings = { ...sharedDefaults, enabledProviders: { ...sharedDefaults.enabledProviders } };
 const settingsKey = 'server';
 const maxMinutes = 7 * 24 * 60; // one week; keeps timers and thresholds sane
 const maxPathLength = 1024;
 
 export function parseSettings(value: unknown, mode: 'default' | 'reject'): ServerSettings {
   const fields = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, projectsRoot, language, statuslineBridge, claudePath, codexPath, agyPath } = fields;
+  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, projectsRoot, language, statuslineBridge,
+    claudePath, codexPath, agyPath, enabledProviders, spawnApprovalMode, concurrentAgentLimit, nativeSubagents } = fields;
   const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
     if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
     return DEFAULT_SETTINGS[key];
@@ -17,6 +18,10 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
   // '' = search PATH. Kept as given (the resolver validates it); settings saved before phase 2/3 lack them.
   const binaryPath = (key: 'claudePath' | 'codexPath' | 'agyPath', value: unknown): string =>
     typeof value === 'string' && value.length <= maxPathLength && !value.includes(String.fromCharCode(0)) ? value : invalid(key);
+  const { claude, codex, agy } = typeof enabledProviders === 'object' && enabledProviders !== null && !Array.isArray(enabledProviders)
+    ? enabledProviders as Record<string, unknown> : {};
+  const providerEnabled = (provider: Provider, value: unknown): boolean =>
+    typeof value === 'boolean' ? value : invalid('enabledProviders')[provider];
 
   return {
     stuckMinutes: typeof stuckMinutes === 'number' && Number.isSafeInteger(stuckMinutes) && stuckMinutes >= 1 && stuckMinutes <= maxMinutes
@@ -34,6 +39,14 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
     claudePath: binaryPath('claudePath', claudePath),
     codexPath: binaryPath('codexPath', codexPath),
     agyPath: binaryPath('agyPath', agyPath),
+    enabledProviders: {
+      claude: providerEnabled('claude', claude), codex: providerEnabled('codex', codex), agy: providerEnabled('agy', agy),
+    },
+    spawnApprovalMode: spawnApprovalMode === 'always' || spawnApprovalMode === 'threshold' || spawnApprovalMode === 'never'
+      ? spawnApprovalMode : invalid('spawnApprovalMode'),
+    concurrentAgentLimit: typeof concurrentAgentLimit === 'number' && Number.isInteger(concurrentAgentLimit)
+      && concurrentAgentLimit >= 1 && concurrentAgentLimit <= 20 ? concurrentAgentLimit : invalid('concurrentAgentLimit'),
+    nativeSubagents: typeof nativeSubagents === 'boolean' ? nativeSubagents : invalid('nativeSubagents'),
   };
 }
 
@@ -41,10 +54,10 @@ export function loadSettings(db: AppDb): ServerSettings {
   let value: unknown;
   try {
     const raw = db.getSetting(settingsKey);
-    if (raw === undefined) return { ...DEFAULT_SETTINGS };
+    if (raw === undefined) return parseSettings(undefined, 'default');
     value = JSON.parse(raw);
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return parseSettings(undefined, 'default');
   }
   return parseSettings(value, 'default');
 }

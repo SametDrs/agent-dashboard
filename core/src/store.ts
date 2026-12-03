@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type {
-  ProviderInfo, Workspace,
+  ProviderInfo, RoleView, Workspace,
   Agent, AgentStatus, ControlledSession, DailyTokens, EventText, LimitKey, Limits, LimitWindow, ServerMsg, ServerSettings, Session,
 } from '../../shared/types';
 import { classifyExternalLiveness, isLivePid, SESSION_IDLE_MS } from './sessions/external';
@@ -53,6 +53,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
     private readonly readControlled: () => ControlledSession[] = () => [],
     private readonly readProviders: () => ProviderInfo[] = () => [],
     private readonly readWorkspaces: () => Workspace[] = () => [],
+    private readonly readRoles?: (providers: ProviderInfo[]) => RoleView[],
   ) { super(); }
 
   private readonly sessions = new Map<string, SessionRecord>();
@@ -121,6 +122,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
   }
 
   snapshot(): Extract<ServerMsg, { type: 'snapshot' }> {
+    const providers = this.readProviders();
     return structuredClone({
       type: 'snapshot',
       sessions: Array.from(this.sessions.values(), ({ session }) => session),
@@ -129,8 +131,9 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
       daily: this.readDaily(),
       settings: this.settings,
       controlled: this.readControlled(),
-      providers: this.readProviders(),
+      providers,
       workspaces: this.readWorkspaces(),
+      ...(this.readRoles && { roles: this.readRoles(providers) }),
     });
   }
 

@@ -221,6 +221,8 @@ export const en = {
   'ctl.error.invalid-input': 'The request was rejected as invalid.',
   'ctl.error.unknown-session': 'This session no longer exists.',
   'ctl.error.unknown-workspace': 'This workspace no longer exists.',
+  'ctl.error.unknown-role': 'This role no longer exists.',
+  'ctl.error.role-name-taken': 'A role with this name already exists.',
   'ctl.error.ended': 'This session has ended.',
   'ctl.error.spawn-failed': 'The CLI process could not be started.',
   'ctl.error.busy': 'The session is busy. Try again in a moment.',

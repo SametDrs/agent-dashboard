@@ -31,11 +31,11 @@ function createV3Schema(db: DatabaseSync): void {
   `);
 }
 
-test('openAppDb creates app.db and user_version is 4', () => {
+test('openAppDb creates app.db and user_version is 5', () => {
   const nested = join(dir, 'a', 'b');
   openAppDb(nested).close();
   expect(existsSync(join(nested, 'app.db'))).toBe(true);
-  expect(userVersion(join(nested, 'app.db'))).toBe(4);
+  expect(userVersion(join(nested, 'app.db'))).toBe(5);
 });
 
 test('workspace path_key is the only unique path column', () => {
@@ -74,7 +74,7 @@ test('opening twice on the same dir runs migrations once', () => {
   const second = openAppDb(dir);
   first.setSetting('k', '1');
   expect(second.getSetting('k')).toBe('1');
-  expect(userVersion(join(dir, 'app.db'))).toBe(4);
+  expect(userVersion(join(dir, 'app.db'))).toBe(5);
   first.close();
   second.close();
 });
@@ -109,7 +109,7 @@ test('v3 attaches open and ended rows by cwd', () => {
   const db = openAppDb(dir);
   try {
     const version = userVersion(file);
-    expect(version).toBe(4);
+    expect(version).toBe(5);
     const rows = db.raw().prepare(`SELECT id, native_id AS nativeId, cwd, title, ended_at AS endedAt,
       runtime_json AS runtime, workspace_id AS workspaceId, handoff_source_session_id AS handoffSourceSessionId
       FROM controlled_sessions WHERE id IN ('open', 'ended') ORDER BY id DESC`).all();
@@ -131,6 +131,52 @@ test('v3 attaches open and ended rows by cwd', () => {
     expect(history).toEqual(oldHistory);
   } finally {
     db.close();
+  }
+});
+
+test('v4 migration seeds roles once and preserves existing data', () => {
+  const file = join(dir, 'app.db');
+  const tables = ['settings', 'workspaces', 'controlled_sessions', 'chat_items'];
+  const readRows = (handle: DatabaseSync) => tables.map(table => handle.prepare(`SELECT * FROM ${table}`).all());
+  const legacy = new DatabaseSync(file);
+  const legacyRows = (() => {
+    try {
+      createV3Schema(legacy);
+      legacy.exec(`CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY, path TEXT NOT NULL, path_key TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+        created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
+        ALTER TABLE controlled_sessions ADD COLUMN workspace_id TEXT;
+        ALTER TABLE controlled_sessions ADD COLUMN handoff_source_session_id TEXT;
+        CREATE INDEX controlled_sessions_workspace_ended ON controlled_sessions (workspace_id, ended_at);
+        PRAGMA user_version = 4;
+        INSERT INTO settings VALUES ('server', '{"language":"tr"}');
+        INSERT INTO controlled_sessions (id, provider, native_id, cwd, permission_mode, created_at, updated_at, workspace_id)
+          VALUES ('session', 'claude', 'native', 'work', 'ask', 1, 2, 'workspace');
+        INSERT INTO chat_items VALUES ('session', 0, 2, '{"kind":"user","seq":0,"ts":2,"text":"Keep this"}');`);
+      legacy.prepare('INSERT INTO workspaces VALUES (?, ?, ?, ?, ?, ?, ?)').run('workspace', dir, dir, 'Work', 1, 2, 0);
+      return readRows(legacy);
+    } finally {
+      legacy.close();
+    }
+  })();
+
+  const db = openAppDb(dir);
+  const names = (handle: DatabaseSync) => handle.prepare('SELECT name FROM roles ORDER BY name').all().map(row => row.name);
+  const starters = ['coder', 'coder-critical', 'researcher', 'reviewer', 'reviewer-critical', 'scout'];
+  try {
+    expect(userVersion(file)).toBe(5);
+    expect(readRows(db.raw())).toEqual(legacyRows);
+    expect(names(db.raw())).toEqual(starters);
+    db.raw().prepare('DELETE FROM roles WHERE name = ?').run('scout');
+  } finally {
+    db.close();
+  }
+  const reopened = openAppDb(dir);
+  try {
+    expect(names(reopened.raw())).toEqual(starters.slice(0, -1));
+    expect(readRows(reopened.raw())).toEqual(legacyRows);
+  } finally {
+    reopened.close();
   }
 });
 

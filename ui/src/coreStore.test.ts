@@ -1,8 +1,8 @@
 import { expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
-import type { Agent, ChatItem, ClientMsg, ControlledSession, ConvLine, HandoffDoneMsg, ServerMsg, Session } from '@shared/types';
+import type { Agent, ChatItem, ClientMsg, ControlledSession, ConvLine, HandoffDoneMsg, RoleInput, RoleView, ServerMsg, ServerSettings, Session } from '@shared/types';
 import { createCoreStore, dashReducer, initialDashState } from './coreStore';
-import type { Transport } from './coreStore';
+import type { CtlReply, Transport } from './coreStore';
 
 const agent: Agent = {
   id: 'codex:one', provider: 'codex', model: null, task: 'Test', now: 'Edit', status: 'run',
@@ -15,7 +15,7 @@ const session = {
 } satisfies Session;
 const snapshot: Extract<ServerMsg, { type: 'snapshot' }> = {
   type: 'snapshot', agents: [agent], sessions: [], limits: initialDashState.limits,
-  daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' }, controlled: [], providers: [], workspaces: [],
+  daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' }, controlled: [], providers: [], workspaces: [], roles: [],
 };
 const line = (seq: number): ConvLine => ({ seq, kind: 'out', text: `l${seq}` } as ConvLine);
 
@@ -58,6 +58,73 @@ test('workspace snapshot replaces stale metadata', () => {
   const reconnectedSnapshot = { ...snapshot, workspaces: [{ ...workspace, name: 'Renamed', archived: true }] };
   t.receive(reconnectedSnapshot);
   expect(store.getSnapshot().workspaces).toEqual(reconnectedSnapshot.workspaces);
+});
+
+test('role broadcasts and reconnect snapshots replace stale roles', async () => {
+  const role: RoleView = { id: 'r1', name: 'editor', provider: 'claude', model: null, effort: null, instructions: '',
+    allowedTools: null, permissionMode: 'ask', workingFolder: 'shared', appearanceId: null, inactiveReason: null };
+  const t = fakeTransport();
+  const store = createCoreStore(t.transport);
+  store.subscribe(() => {});
+  t.receive({ ...snapshot, roles: [role] });
+  expect(store.getSnapshot().roles).toEqual([role]);
+
+  const pending = store.request({ type: 'ctlRoleList' });
+  const sent = t.sent[0];
+  expect(sent).toMatchObject({ type: 'ctlRoleList', requestId: expect.any(Number) });
+  if (sent.type !== 'ctlRoleList') throw new Error('Expected a role list request');
+  t.receive({ type: 'ctlReply', requestId: sent.requestId, ok: true, roles: [role] });
+  await expect(pending).resolves.toMatchObject({ roles: [role] });
+
+  const inactive = { ...role, inactiveReason: 'provider-disabled' as const };
+  t.receive({ type: 'roles', roles: [inactive] });
+  expect(store.getSnapshot().roles).toEqual([inactive]);
+  t.connection(false);
+  t.connection(true);
+  t.receive(snapshot);
+  expect(store.getSnapshot().roles).toEqual([]);
+});
+
+test('role save and delete resolve with their correlated control replies', async () => {
+  const { t, store } = connected();
+  const role: RoleInput = { name: 'editor', provider: 'claude', model: null, effort: null, instructions: '',
+    allowedTools: null, permissionMode: 'ask', workingFolder: 'shared', appearanceId: null };
+  const save: Promise<CtlReply> = store.request({ type: 'ctlRoleSave', id: null, role });
+  const remove: Promise<CtlReply> = store.request({ type: 'ctlRoleDelete', id: 'missing' });
+  const [saveRequest, deleteRequest] = t.sent;
+  if (saveRequest.type !== 'ctlRoleSave' || deleteRequest.type !== 'ctlRoleDelete') throw new Error('Expected role requests');
+  expect(saveRequest).toMatchObject({ id: null, role, requestId: expect.any(Number) });
+  expect(deleteRequest).toMatchObject({ id: 'missing', requestId: expect.any(Number) });
+
+  const deleted: CtlReply = { type: 'ctlReply', requestId: deleteRequest.requestId, ok: false, error: 'unknown-role' };
+  const saved: CtlReply = { type: 'ctlReply', requestId: saveRequest.requestId, ok: true, roleId: 'r1' };
+  t.receive(deleted);
+  t.receive(saved);
+  await expect(save).resolves.toEqual(saved);
+  await expect(remove).resolves.toEqual(deleted);
+});
+
+test('legacy settings in snapshots and updates receive current defaults', () => {
+  const legacy = { language: 'tr', projectsRoot: 'C:/legacy' } as ServerSettings;
+  const expected = { ...DEFAULT_SETTINGS, ...legacy };
+  const state = dashReducer(initialDashState, { ...snapshot, settings: legacy });
+  expect(state.settings).toEqual(expected);
+
+  const updated = dashReducer(state, { type: 'settings', settings: { ...legacy, language: 'en' } });
+  expect(updated.settings).toEqual({ ...expected, language: 'en' });
+  expect(updated.settings?.enabledProviders).toBe(state.settings?.enabledProviders);
+});
+
+test('settings echoes preserve unchanged provider flags and replace changed flags', () => {
+  const state = dashReducer(initialDashState, snapshot);
+  const settings = structuredClone(snapshot.settings);
+  settings.language = 'tr';
+  const echoed = dashReducer(state, { type: 'settings', settings });
+  expect(echoed.settings).toMatchObject({ language: 'tr' });
+  expect(echoed.settings?.enabledProviders).toBe(state.settings?.enabledProviders);
+  settings.enabledProviders.agy = false;
+  const changed = dashReducer(echoed, { type: 'settings', settings });
+  expect(changed.settings?.enabledProviders).toEqual({ claude: true, codex: true, agy: false });
 });
 
 test('session upsert, sessionRemoved, limits, daily and settings reduce', () => {

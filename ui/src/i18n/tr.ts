@@ -223,6 +223,8 @@ export const tr: Record<MessageKey, string> = {
   'ctl.error.invalid-input': 'İstek geçersiz bulunup reddedildi.',
   'ctl.error.unknown-session': 'Bu oturum artık yok.',
   'ctl.error.unknown-workspace': 'Bu çalışma alanı artık yok.',
+  'ctl.error.unknown-role': 'Bu rol artık yok.',
+  'ctl.error.role-name-taken': 'Bu ada sahip bir rol zaten var.',
   'ctl.error.ended': 'Bu oturum sona erdi.',
   'ctl.error.spawn-failed': 'CLI işlemi başlatılamadı.',
   'ctl.error.busy': 'Oturum meşgul. Birazdan tekrar dene.',

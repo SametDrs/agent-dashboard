@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import type { ClientMsg, ControlledSession, ServerMsg } from '../../shared/types';
+import type { ClientMsg, ControlledSession, RoleInput, ServerMsg } from '../../shared/types';
+import { runAgyUsage } from '../src/agyUsage';
 import * as bridge from '../src/bridge/statusline';
 import { openAppDb, type AppDb } from '../src/db';
 import { CoreHub } from '../src/hub';
@@ -1091,7 +1092,7 @@ test('A9/A10: ctlSet and ctlInterrupt reply after the CLI answered', async () =>
 // ---- phase 3: provider-neutral core ----
 
 const claudeInfo = {
-  provider: 'claude', available: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  provider: 'claude', enabled: true, available: true, efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   capabilities: { permissionModes: ['ask', 'acceptEdits', 'plan', 'bypass'], liveModel: true, liveEffort: false, livePermissionMode: true, allowSession: true, chooseSessionId: true },
 };
 
@@ -1106,6 +1107,82 @@ test('snapshot lists providers with availability', async () => {
   expect(snap.providers[2].available).toBe(resolveAgyBinary('', process.env) !== null);
   for (const p of snap.providers) expect(p.capabilities.chooseSessionId).toBe(p.provider === 'claude');
   expect(snap.providers.find(p => p.provider === 'agy')!.capabilities.allowSession).toBe(false);
+});
+
+test('closed providers remain editable but disappear from active roles', async () => {
+  const agy = vi.spyOn(binaries, 'resolveAgyBinary').mockReturnValue(join(home, 'agy'));
+  await startHub();
+  const client = await connect();
+  const snapshot = await client.next('snapshot');
+  const researcher = snapshot.roles!.find(role => role.name === 'researcher')!;
+  expect(researcher.inactiveReason).toBeNull();
+
+  let usageSignal: AbortSignal | undefined;
+  vi.mocked(runAgyUsage).mockImplementationOnce(signal => {
+    usageSignal = signal;
+    return new Promise(resolve => signal!.addEventListener('abort', () => resolve(''), { once: true }));
+  });
+  client.send({ type: 'refreshAgy' });
+  await vi.waitFor(() => expect(usageSignal).toBeDefined());
+
+  client.send({ type: 'settings', settings: { ...snapshot.settings, enabledProviders: { ...snapshot.settings.enabledProviders, agy: false } } });
+  const disabled = (await client.next('settings')).settings;
+  expect(usageSignal?.aborted).toBe(true);
+  expect((await client.next('providers')).providers.find(info => info.provider === 'agy')).toMatchObject({ enabled: false, available: true });
+  let roles = (await client.next('roles')).roles;
+  expect(roles.find(role => role.id === researcher.id)).toMatchObject({ inactiveReason: 'provider-disabled' });
+  expect(roles.filter(role => role.inactiveReason === null).some(role => role.provider === 'agy')).toBe(false);
+  vi.mocked(runAgyUsage).mockClear();
+  client.send({ type: 'refreshAgy' });
+  client.send({ type: 'ctlCreate', requestId: 1, provider: 'agy', cwd: home, model: null, effort: null, permissionMode: 'ask' });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 1, ok: false, error: 'cli-not-found', detail: 'agy' });
+  expect(runAgyUsage).not.toHaveBeenCalled();
+
+  const { id, inactiveReason: _inactiveReason, ...role } = researcher;
+  client.send({ type: 'ctlRoleSave', requestId: 2, id, role: { ...role, instructions: 'Collect evidence.' } });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: true, roleId: id });
+  expect((await client.next('roles')).roles.find(saved => saved.id === id))
+    .toMatchObject({ instructions: 'Collect evidence.', inactiveReason: 'provider-disabled' });
+
+  client.send({ type: 'settings', settings: { ...disabled, enabledProviders: snapshot.settings.enabledProviders } });
+  await client.next('settings');
+  expect((await client.next('roles')).roles.find(saved => saved.id === id)?.inactiveReason).toBeNull();
+  client.send({ type: 'refreshAgy' });
+  await vi.waitFor(() => expect(runAgyUsage).toHaveBeenCalledTimes(1));
+  agy.mockReturnValue(null);
+  client.send({ type: 'refreshProviders' });
+  roles = (await client.next('roles')).roles;
+  expect(roles.find(saved => saved.id === id)?.inactiveReason).toBe('cli-not-found');
+});
+
+test('role commands reject duplicate folded names and unknown update ids', async () => {
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  const role: RoleInput = { name: ' Editor ', provider: 'claude', model: null, effort: null, instructions: '',
+    permissionMode: 'ask', allowedTools: null, workingFolder: 'shared', appearanceId: null };
+  client.send({ type: 'ctlRoleSave', requestId: 1, id: null, role });
+  const created = await client.next('ctlReply');
+  expect(created).toMatchObject({ requestId: 1, ok: true, roleId: expect.any(String) });
+  const id = created.roleId!;
+  expect((await client.next('roles')).roles).toContainEqual(expect.objectContaining({ id, name: 'Editor' }));
+  client.send({ type: 'ctlRoleSave', requestId: 2, id: null, role: { ...role, name: 'eDITOR' } });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: false, error: 'role-name-taken' });
+  client.send({ type: 'ctlRoleSave', requestId: 20, id, role: { ...role, name: 'SCOUT' } });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 20, ok: false, error: 'role-name-taken' });
+  client.send({ type: 'ctlRoleSave', requestId: 3, id: 'missing', role: { ...role, name: 'Other' } });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 3, ok: false, error: 'unknown-role' });
+  client.send({ type: 'ctlRoleSave', requestId: 4, id, role: { ...role, name: 'bad-' } });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 4, ok: false, error: 'invalid-input' });
+  client.send({ type: 'ctlRoleList', requestId: 5 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 5, ok: true, roles: expect.arrayContaining([expect.objectContaining({ id, name: 'Editor' })]) });
+  client.send({ type: 'ctlRoleDelete', requestId: 6, id });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 6, ok: true, roleId: id });
+  const update = await client.next('roles');
+  expect(update.roles.some(saved => saved.id === id)).toBe(false);
+  expect((await (await connect()).next('snapshot')).roles).toEqual(update.roles);
+  client.send({ type: 'ctlRoleDelete', requestId: 7, id });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 7, ok: false, error: 'unknown-role' });
 });
 
 test('providers re-sent after settings change', async () => {

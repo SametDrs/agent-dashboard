@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import type { ChatItem, ConvLine, CtlError, Provider, ProviderInfo, ServerMsg, ServerSettings } from '../../shared/types';
+import type { ChatItem, ConvLine, CtlError, Provider, ProviderInfo, RoleView, ServerMsg, ServerSettings } from '../../shared/types';
 import { AgyUsagePoller, runAgyUsage } from './agyUsage';
 import { installBridge, uninstallBridge } from './bridge/statusline';
 import { DailyTokens } from './daily';
@@ -13,6 +13,7 @@ import { createClaudeAdapter } from './providers/claude/adapter';
 import { createCodexAdapter } from './providers/codex/adapter';
 import { binarySearchPath, resolveAgyBinary, resolveClaudeBinary, resolveCodexBinary } from './providers/resolveBinary';
 import type { ProviderAdapter } from './providers/types';
+import { createRoleRepo, RoleError, type RoleRepo } from './roles/repo';
 import { isCtlType, isRequestId, parseCtlMsg, type CtlClientMsg } from './sessions/clientMsg';
 import { SessionManager, type CtlFailure } from './sessions/manager';
 import { createSessionRepo } from './sessions/repo';
@@ -50,6 +51,7 @@ const pageSize = 500;
 const maxSubscriptions = 64;
 const recentFolderLimit = 10;
 type WorkspaceCommand = Extract<CtlClientMsg, { type: `ctlWorkspace${string}` | 'ctlHistoryResume' }>;
+type RoleCommand = Extract<CtlClientMsg, { type: `ctlRole${string}` }>;
 
 function lowerBound(lines: ConvLine[], seq: number) {
   let lo = 0, hi = lines.length;
@@ -69,6 +71,7 @@ export class CoreHub {
   private readonly roots: Paths;
   private readonly backup: string;
   private readonly abort = new AbortController();
+  private signal = this.abort.signal;
   private readonly subscriptions = new Map<CoreClient, Map<string, number>>();
   /** Per client: subscribed controlled session id -> last chat seq sent. */
   private readonly chatCursors = new WeakMap<CoreClient, Map<string, number>>();
@@ -86,9 +89,10 @@ export class CoreHub {
   private bridgeWanted = false;
   private db: AppDb | undefined;
   private workspaces: WorkspaceRepo | undefined;
+  private roles: RoleRepo | undefined;
   private daily: DailyTokens | undefined;
   private watcher: DashboardWatcher | undefined;
-  private poller: AgyUsagePoller | undefined;
+  private agyPolling: { poller: AgyUsagePoller; abort: AbortController } | undefined;
   private tick: NodeJS.Timeout | undefined;
   private settings: ServerSettings | undefined;
   private bridgeOps: Promise<void> = Promise.resolve();
@@ -115,7 +119,7 @@ export class CoreHub {
     };
     this.store = new Store(
       () => this.daily?.last7(localDay(Date.now())) ?? [], () => this.manager?.list() ?? [], () => this.providerInfos(),
-      () => this.workspaces?.list() ?? [],
+      () => this.workspaces?.list() ?? [], providers => this.roleViews(providers),
     );
   }
 
@@ -164,11 +168,10 @@ export class CoreHub {
   private applySettings(next: ServerSettings) {
     saveSettings(this.db!, next);
     this.settings = next;
+    this.configureAgyPolling();
     this.store.applySettings(next);
     this.store.tick(Date.now());
-    this.configure();
-    // A binary path may have changed.
-    this.broadcast({ type: 'providers', providers: this.providerInfos() });
+    this.publishProviders();
   }
 
   private page(client: CoreClient, targetId: string, lines: ConvLine[], beforeSeq?: number, requestId?: number) {
@@ -203,10 +206,28 @@ export class CoreHub {
     }
   };
 
-  private configure() {
+  private configureAgyPolling() {
     const settings = this.settings!;
-    this.poller?.configure(settings.agyIntervalMin, settings.agyOnlyWhenRunning);
-    this.poller?.setAgyRunning(this.watcher?.agyRunning(settings.stuckMinutes) ?? false);
+    if (!settings.enabledProviders.agy || this.signal.aborted) {
+      this.stopAgyPolling();
+      return;
+    }
+    if (!this.agyPolling) {
+      const abort = new AbortController();
+      const signal = AbortSignal.any([this.signal, abort.signal]);
+      const poller = new AgyUsagePoller({ run: () => runAgyUsage(signal), onResult: agy => this.store.setLimits({ agy }) });
+      this.agyPolling = { poller, abort };
+    }
+    const { poller } = this.agyPolling;
+    poller.configure(settings.agyIntervalMin, settings.agyOnlyWhenRunning);
+    poller.setAgyRunning(this.watcher?.agyRunning(settings.stuckMinutes) ?? false);
+  }
+
+  private stopAgyPolling(): void {
+    const polling = this.agyPolling;
+    this.agyPolling = undefined;
+    polling?.poller.stop();
+    polling?.abort.abort();
   }
 
   /**
@@ -245,7 +266,13 @@ export class CoreHub {
 
   private refreshProviderBinaries(): void {
     this.binaries.clear();
-    this.broadcast({ type: 'providers', providers: this.providerInfos() });
+    this.publishProviders();
+  }
+
+  private publishProviders(): void {
+    const providers = this.providerInfos();
+    this.broadcast({ type: 'providers', providers });
+    this.broadcast({ type: 'roles', roles: this.roleViews(providers) });
   }
 
   private providerBinary(provider: Provider): string | null {
@@ -274,7 +301,7 @@ export class CoreHub {
     if (!command) return null;
     if (this.codex?.command !== command) {
       const adapter = createCodexAdapter({ command, prefixArgs: fixed?.slice(1) ?? [] }, () => {
-        if (this.codex?.adapter === adapter) this.broadcast({ type: 'providers', providers: this.providerInfos() });
+        if (this.codex?.adapter === adapter) this.publishProviders();
       });
       this.codex = { command, adapter };
     }
@@ -290,8 +317,9 @@ export class CoreHub {
     return binary ? createAgyAdapter({ command: binary, prefixArgs: [] }) : null;
   }
 
-  /** The adapter of a provider (null = binary not found). */
+  /** The adapter for a launch, when the provider is enabled and its binary resolves. */
   private adapterFor(provider: Provider): ProviderAdapter | null {
+    if (!this.settings?.enabledProviders[provider]) return null;
     if (provider === 'claude') return this.claudeAdapter();
     if (provider === 'codex') return this.codexAdapter();
     if (provider === 'agy') return this.agyAdapter();
@@ -301,18 +329,31 @@ export class CoreHub {
   /** Every provider in a fixed order, with current availability. */
   private providerInfos(): ProviderInfo[] {
     return PROVIDERS.map(provider => {
-      let adapter: ProviderAdapter | null = null;
+      let command: string | null = null;
       try {
-        adapter = this.adapterFor(provider);
+        const fixed = provider === 'claude' ? this.claudeCommand : this.fixedCommands[provider];
+        command = fixed?.[0] ?? this.providerBinary(provider);
       } catch (error) {
         console.error(`CoreHub: ${provider} lookup failed:`, error);
       }
+      const adapter = provider === 'codex' && this.codex?.command === command ? this.codex.adapter : undefined;
       return {
-        provider, available: adapter !== null,
+        provider, enabled: this.settings?.enabledProviders[provider] ?? true, available: command !== null,
         efforts: [...(adapter?.efforts ?? KNOWN_EFFORTS[provider])],
         capabilities: copyCapabilities(adapter?.capabilities ?? PROVIDER_CAPABILITIES[provider]),
       };
     });
+  }
+
+  private roleViews(providers = this.providerInfos()): RoleView[] {
+    return this.roles?.list().map((role): RoleView => {
+      const provider = providers.find(info => info.provider === role.provider);
+      let inactiveReason: RoleView['inactiveReason'] = null;
+      if (provider?.enabled === false) inactiveReason = 'provider-disabled';
+      else if (!provider?.available) inactiveReason = 'cli-not-found';
+      else if (!provider.capabilities.permissionModes.includes(role.permissionMode)) inactiveReason = 'unsupported-role-policy';
+      return { ...role, inactiveReason };
+    }) ?? [];
   }
 
   /** Appended chat items go to the clients subscribed to the session, past each client's cursor. */
@@ -390,6 +431,29 @@ export class CoreHub {
     return { ...reply, ok: true, workspaceId };
   }
 
+  private roleReply(msg: RoleCommand): Extract<ServerMsg, { type: 'ctlReply' }> {
+    const reply = { type: 'ctlReply', requestId: msg.requestId } as const;
+    const repo = this.roles!;
+    let roleId: string;
+    try {
+      if (msg.type === 'ctlRoleList') return { ...reply, ok: true, roles: this.roleViews() };
+      if (msg.type === 'ctlRoleSave') roleId = repo.save(msg.id, msg.role).id;
+      else {
+        if (!repo.remove(msg.id)) return { ...reply, ok: false, error: 'unknown-role' };
+        roleId = msg.id;
+      }
+    } catch (error) {
+      if (error instanceof RoleError) return { ...reply, ok: false, error: error.code };
+      throw error;
+    }
+    try {
+      this.broadcast({ type: 'roles', roles: this.roleViews() });
+    } catch (error) {
+      console.error('CoreHub: role publication failed:', error);
+    }
+    return { ...reply, ok: true, roleId };
+  }
+
   private receiveCtl(client: CoreClient, msg: CtlClientMsg) {
     const manager = this.manager!;
     // Only ctl requests get a ctlReply; chat messages answer with chat pages.
@@ -423,6 +487,11 @@ export class CoreHub {
     };
     try {
       switch (msg.type) {
+        case 'ctlRoleList':
+        case 'ctlRoleSave':
+        case 'ctlRoleDelete':
+          answer(this.roleReply(msg));
+          return;
         case 'ctlWorkspaceList':
         case 'ctlWorkspaceRecent':
         case 'ctlWorkspaceAdd':
@@ -519,7 +588,7 @@ export class CoreHub {
       return;
     }
     if (msg.type === 'refreshAgy') {
-      void this.poller?.refresh().catch(error => console.error('agy:', error));
+      if (this.settings?.enabledProviders.agy) void this.agyPolling?.poller.refresh().catch(error => console.error('agy:', error));
     } else if (msg.type === 'refreshProviders') {
       this.refreshProviderBinaries();
     } else if (msg.type === 'settings' && 'settings' in msg) {
@@ -548,16 +617,18 @@ export class CoreHub {
 
   private async initialize(external?: AbortSignal) {
     const signal = external ? AbortSignal.any([external, this.abort.signal]) : this.abort.signal;
+    this.signal = signal;
     mkdirSync(this.dataDir, { recursive: true });
     this.db = openAppDb(this.dataDir);
     this.workspaces = createWorkspaceRepo(this.db);
+    this.roles = createRoleRepo(this.db);
     this.settings = loadSettings(this.db);
     this.bridgeWanted = this.settings.statuslineBridge;
     this.manager = new SessionManager({
       repo: createSessionRepo(this.db),
       workspaces: this.workspaces,
       workspaceChanged: this.publishWorkspaces,
-      adapters: { claude: () => this.claudeAdapter(), codex: () => this.codexAdapter(), agy: () => this.adapterFor('agy') },
+      adapters: { claude: () => this.adapterFor('claude'), codex: () => this.adapterFor('codex'), agy: () => this.adapterFor('agy') },
       publish: session => this.broadcast({ type: 'ctl', session }),
       chat: this.pushChat,
       delta: this.pushDelta,
@@ -572,12 +643,11 @@ export class CoreHub {
     await this.watcher.start(signal);
     signal.throwIfAborted();
     const sources = this.watcher;
-    this.poller = new AgyUsagePoller({ run: () => runAgyUsage(signal), onResult: agy => this.store.setLimits({ agy }) });
-    this.configure();
+    this.configureAgyPolling();
     this.tick = setInterval(() => {
       this.store.tick(Date.now());
       sources.publishDaily();
-      this.poller?.setAgyRunning(sources.agyRunning(this.settings!.stuckMinutes));
+      this.agyPolling?.poller.setAgyRunning(sources.agyRunning(this.settings!.stuckMinutes));
     }, 5000);
     this.store.on('msg', this.broadcast);
     this.ready = true;
@@ -609,7 +679,7 @@ export class CoreHub {
       await attempt(() => uninstallBridge(this.roots.statuslinePs1, this.backup));
     }
     await closeManager;
-    await attempt(() => this.poller?.stop());
+    await attempt(() => this.stopAgyPolling());
     await attempt(() => this.watcher?.close());
     await attempt(() => this.daily?.save());
     await attempt(() => this.db?.close());

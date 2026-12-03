@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+import { seedStarterRoles } from './roles/repo';
 import { DatabaseSync } from './util/sqlite';
 import { normalizeWorkspacePath } from './workspaces/path';
 
@@ -25,7 +26,16 @@ const migrations: (string | ((db: DatabaseSync) => void))[] = [
     PRIMARY KEY (session_id, seq));`,
   'ALTER TABLE controlled_sessions ADD COLUMN runtime_json TEXT',
   migrateWorkspaces,
+  migrateRoles,
 ];
+
+function migrateRoles(db: DatabaseSync): void {
+  db.exec(`CREATE TABLE roles (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE, provider TEXT NOT NULL,
+    model TEXT, effort TEXT, instructions TEXT NOT NULL, allowed_tools_json TEXT,
+    permission_mode TEXT NOT NULL, working_folder TEXT NOT NULL, appearance_id TEXT);`);
+  seedStarterRoles(db);
+}
 
 function migrateWorkspaces(db: DatabaseSync): void {
   db.exec(`CREATE TABLE workspaces (

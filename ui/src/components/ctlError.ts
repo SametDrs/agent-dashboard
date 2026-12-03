@@ -1,11 +1,10 @@
-import type { CtlError, Provider } from '@shared/types';
-import type { CtlReply } from '../coreStore';
+import type { CtlError, CtlReplyMsg, Provider } from '@shared/types';
 import type { T } from '../i18n';
 import { providerName } from './SessionGrid';
 
 const known: Record<CtlError, true> = {
   'cli-not-found': true, 'invalid-cwd': true, 'invalid-input': true, 'unknown-session': true,
-  'unknown-workspace': true,
+  'unknown-workspace': true, 'unknown-role': true, 'role-name-taken': true,
   ended: true, 'spawn-failed': true, busy: true, unsupported: true, 'confirm-required': true,
 };
 
@@ -14,7 +13,7 @@ function isProvider(value: string | undefined): value is Provider {
 }
 
 /** Text for a failed ctlReply. Core's `detail` is appended as plain text when present. */
-export function replyErrorText(reply: CtlReply, t: T) {
+export function replyErrorText(reply: CtlReplyMsg, t: T) {
   if (reply.error === 'busy' && reply.detail === 'running-elsewhere') return t('external.live');
   if (reply.error === 'cli-not-found' && isProvider(reply.detail)) {
     return t('ctl.error.cli-not-found-provider', { provider: providerName[reply.detail] });
@@ -36,7 +35,7 @@ export function requestErrorText(error: unknown, t: T) {
 export interface Failure { text: string; settings: boolean; rejected?: boolean }
 
 /** Runs a session command and returns what to show when it failed, or null when it succeeded. */
-export async function runCommand(run: () => Promise<CtlReply>, t: T): Promise<Failure | null> {
+export async function runCommand(run: () => Promise<CtlReplyMsg>, t: T): Promise<Failure | null> {
   try {
     const reply = await run();
     return reply.ok ? null : { text: replyErrorText(reply, t), settings: reply.error === 'cli-not-found' };

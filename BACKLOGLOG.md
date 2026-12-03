@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 Task 3: roles and v5 migration
+
+- Commit: see git log: feat: add roles, v5 migration and provider settings.
+- Writer: Codex Sol high (roles repo/defaults/schema, v5 migration, settings, `ctlRoleList/Save/Delete`, UI store); fix round by Codex Sol high; manager updated the schema version expectation in `sessionRepo.test.ts`.
+- Review: Hydrogen xhigh (migration confirmed transactional, forward-only, seeds once). Fixed: `appearanceId` bounds, role ctl errors merged into `CtlError` (en/tr texts), legacy settings TypeError in the UI store, corrupt `allowedTools` rows, duplicate-name mapping, partial `enabledProviders`.
+- Tests: targeted core/ui suites 319 passed; `npx tsc -b` clean. Full suite deferred to phase end.
+- Deviation: `researcher` role uses agy default model (Flash id rejected over ACP, Task 1).
+
 ## 2026-12-04 — Phase 5 Task 2: authenticated loopback MCP transport
 
 - Commit: see git log: feat: add authenticated loopback MCP transport.
