@@ -65,6 +65,19 @@ test('external snapshots expose only top-level transcripts and refresh the Claud
   expect(w.externalSnapshot('claude:parent')).toMatchObject({ liveness: 'uncertain' });
 });
 
+test('an external transcript with a network cwd is displayed without a working folder', async () => {
+  const project = join(paths(home).claudeProjects, 'fixture');
+  await mkdir(project, { recursive: true });
+  await writeFile(join(project, 'reader.jsonl'), JSON.stringify({
+    type: 'user', cwd: '//fixture/share', message: { content: 'reader prompt' },
+  }) + '\n');
+  const store = new Store();
+  const w = create(store);
+  await w.start(new AbortController().signal);
+  expect(w.externalSnapshot('claude:reader')).toMatchObject({ cwd: null });
+  expect(store.snapshot().sessions).toContainEqual(expect.objectContaining({ id: 'claude:reader', cwd: '' }));
+});
+
 test('a partial Claude PID write preserves cached live state after the watcher reads it', async () => {
   const roots = paths(home);
   await mkdir(join(roots.claudeProjects, 'fixture'), { recursive: true });

@@ -1,7 +1,7 @@
 import { ChildProcess, execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test, vi } from 'vitest';
 import type { ChatItem, ConvLine } from '../../shared/types';
@@ -124,8 +124,9 @@ test.each([20, 800])('appending a diff preserves complete edited paths of length
   expect(combined.endsWith('\n\nEdited files:\n- ' + path + '\n\nWorkspace diff:\n' + diff)).toBe(true);
 });
 
-const GIT_OPTIONS = ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'color.ui=never'];
-const UNBORN_DIFF = [...GIT_OPTIONS, 'diff', '--stat', '--no-color', '--'];
+const GIT_OPTIONS = ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'color.ui=never',
+  '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath='];
+const UNBORN_DIFF = [...GIT_OPTIONS, 'diff', '--stat', '--no-color', '--no-ext-diff', '--no-textconv', '--'];
 const DIFF = [...UNBORN_DIFF.slice(0, -1), 'HEAD', '--'];
 const VERIFY_HEAD = [...GIT_OPTIONS, 'rev-parse', '--verify', '-q', 'HEAD'];
 const UNTRACKED = [...GIT_OPTIONS, 'ls-files', '--others', '--exclude-standard', '-z'];
@@ -284,9 +285,10 @@ test('real git handles unborn and non-repository directories, Unicode names and 
     }
     expect(git.mock.calls.map(([, args]) => args)).toEqual([DIFF, VERIFY_HEAD, UNBORN_DIFF, UNTRACKED]);
     for (const [file, , options] of git.mock.calls) {
-      expect(file).toBe('git');
+      expect(isAbsolute(file)).toBe(true);
       const { cwd, shell, windowsHide, timeout, maxBuffer, signal, env } = options!;
       expect(env?.LC_ALL).toBe('C');
+      expect(env?.GIT_OPTIONAL_LOCKS).toBe('0');
       expect({ cwd, shell, windowsHide, timeout, maxBuffer, signal }).toEqual({
         cwd: repo,
         shell: false,
@@ -298,6 +300,24 @@ test('real git handles unborn and non-repository directories, Unicode names and 
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('git does not spawn or retry resolution when PATH has no absolute entries', async () => {
+  const workspace = mkdtempSync(join(tmpdir(), 'handoff-missing-git-'));
+  vi.stubEnv('PATH', '.');
+  vi.resetModules();
+  const git = vi.mocked(promisify(execFile));
+  git.mockClear();
+  try {
+    const { readWorkspaceDiffSummary: read } = await import('../src/sessions/handoffSummary');
+    expect(await read(workspace)).toBeNull();
+    vi.unstubAllEnvs();
+    expect(await read(workspace)).toBeNull();
+    expect(git).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(workspace, { recursive: true, force: true });
   }
 });
 

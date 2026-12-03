@@ -52,13 +52,13 @@ const schemas = {
   ctlHandoff: z.object({ type: z.literal('ctlHandoff'), requestId, sessionId, provider }),
   ctlExternalResume: z.object({ type: z.literal('ctlExternalResume'), requestId, targetId, confirm: z.boolean().optional() }),
   ctlExternalHandoff: z.object({ type: z.literal('ctlExternalHandoff'), requestId, targetId, provider }),
-  ctlSend: z.object({ type: z.literal('ctlSend'), sessionId, text: z.string().min(1).max(MAX_SEND), requestId: requestId.optional() }),
+  ctlSend: z.object({ type: z.literal('ctlSend'), sessionId, text: z.string().min(1).max(MAX_SEND), requestId: requestId.optional(), confirm: z.boolean().optional() }),
   ctlApprove: z.object({
     type: z.literal('ctlApprove'), sessionId, approvalId: z.string().min(1).max(256), answer, requestId: requestId.optional(),
   }),
   ctlInterrupt: z.object({ type: z.literal('ctlInterrupt'), sessionId, requestId: requestId.optional() }),
   ctlEnd: z.object({ type: z.literal('ctlEnd'), sessionId, requestId: requestId.optional() }),
-  ctlRestart: z.object({ type: z.literal('ctlRestart'), sessionId, requestId: requestId.optional() }),
+  ctlRestart: z.object({ type: z.literal('ctlRestart'), sessionId, requestId: requestId.optional(), confirm: z.boolean().optional() }),
   ctlSet: z.object({
     type: z.literal('ctlSet'), sessionId, model: model.optional(), effort: effort.optional(),
     permissionMode: permissionMode.optional(), requestId: requestId.optional(),

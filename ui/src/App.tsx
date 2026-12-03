@@ -377,6 +377,14 @@ function AppBody() {
       selectSessionFromDialog(id, resumed);
     },
   });
+  const { resumeConfirmation, cancelResume, confirmResume } = composerState;
+  const confirmingReopen = !!resumeConfirmation && resumeConfirmation.sessionId === chatId && connected && !dialog;
+  const confirmingResume = confirmingReopen || external.confirming;
+  const cancelConfirmation = confirmingReopen ? cancelResume : external.cancel;
+  const confirmResumeAction = confirmingReopen ? confirmResume : external.confirm;
+  useLayoutEffect(() => {
+    if (resumeConfirmation && !confirmingReopen) cancelResume();
+  }, [resumeConfirmation, confirmingReopen, cancelResume]);
   const leaveExternalView = external.leave;
   const updateHistoryEntries = useCallback((entries: WorkspaceHistoryEntry[] | undefined) => {
     leaveExternalView();
@@ -389,12 +397,12 @@ function AppBody() {
   useLayoutEffect(() => {
     const app = background.current;
     const history = historyBackground.current;
-    for (const [element, hidden] of [[app, historyOpen || external.confirming], [history, external.confirming]] as const) {
+    for (const [element, hidden] of [[app, historyOpen || confirmingResume], [history, confirmingResume]] as const) {
       element?.toggleAttribute('inert', hidden);
       if (hidden) element?.setAttribute('aria-hidden', 'true');
       else element?.removeAttribute('aria-hidden');
     }
-  }, [historyOpen, external.confirming]);
+  }, [historyOpen, confirmingResume]);
 
   useEffect(() => {
     if (dialog?.type === 'history' && !historyOpen) setDialog(null);
@@ -469,10 +477,10 @@ function AppBody() {
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (event.isComposing || event.defaultPrevented) return;
-      if (external.confirming) {
+      if (confirmingResume) {
         if (event.key === 'Escape') {
           event.preventDefault();
-          external.cancel();
+          cancelConfirmation();
         }
         return;
       }
@@ -493,7 +501,7 @@ function AppBody() {
     }
     document.addEventListener('keydown', shortcut);
     return () => document.removeEventListener('keydown', shortcut);
-  }, [dialog, external.confirming, external.cancel]);
+  }, [dialog, confirmingResume, cancelConfirmation]);
 
   function updateSound(next: SoundSettings) {
     soundRef.current = next;
@@ -549,7 +557,7 @@ function AppBody() {
         onEntries={updateHistoryEntries} externalResumePending={external.resuming} hasExternalResume={external.hasExternalResume}
         externalActions={(id, entry) => external.actionsFor(historySource(id, entry, sessionsById.get(id)), providers)} />
     </div>}
-    {external.confirming && <ExternalResumeConfirm onCancel={external.cancel} onConfirm={external.confirm} />}
+    {confirmingResume && <ExternalResumeConfirm onCancel={cancelConfirmation} onConfirm={confirmResumeAction} />}
   </>;
 }
 

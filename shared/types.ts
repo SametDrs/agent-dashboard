@@ -92,9 +92,10 @@ export type ClientMsg =
   | { type: 'ctlHandoff'; requestId: number; sessionId: string; provider: Provider }
   | { type: 'ctlExternalResume'; requestId: number; targetId: string; confirm?: boolean }
   | { type: 'ctlExternalHandoff'; requestId: number; targetId: string; provider: Provider }
-  | { type: 'ctlSend'; sessionId: string; text: string; requestId?: number }
+  | { type: 'ctlSend'; sessionId: string; text: string; requestId?: number; confirm?: boolean }
   | { type: 'ctlApprove'; sessionId: string; approvalId: string; answer: ApprovalAnswer; requestId?: number }
-  | { type: 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart'; sessionId: string; requestId?: number }
+  | { type: 'ctlInterrupt' | 'ctlEnd'; sessionId: string; requestId?: number }
+  | { type: 'ctlRestart'; sessionId: string; requestId?: number; confirm?: boolean }
   | { type: 'ctlSet'; sessionId: string; model?: string; effort?: string; permissionMode?: PermissionMode; requestId?: number }
   | { type: 'chatSubscribe' | 'chatUnsubscribe'; sessionId: string }
   | { type: 'chatOlder'; sessionId: string; beforeSeq: number; requestId?: number };

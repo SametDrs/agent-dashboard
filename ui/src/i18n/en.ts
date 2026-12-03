@@ -164,7 +164,7 @@ export const en = {
   'external.askUnavailable': 'The provider does not support Ask mode.',
   'external.folderUnavailable': 'The session has no working folder.',
   'external.invalidClaudeId': 'This Claude session does not have a valid session ID.',
-  'external.confirmTitle': 'Resume external session?',
+  'external.confirmTitle': 'Resume session?',
   'external.confirmWarning': 'This session may still be open elsewhere. Close it there before resuming it in the app.',
   'external.cancel': 'Cancel',
   'external.confirm': 'Resume anyway',

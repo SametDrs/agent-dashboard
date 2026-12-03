@@ -10,6 +10,7 @@ import { appendHandoffDiff, buildHandoffFallback, GIT_DIFF_TIMEOUT_MS, HANDOFF_T
 import { approvalSummary, HANDOFF_CAPTURE_MS, SessionManager, TEXT_CAP, type CreateRequest, type SessionManagerOptions } from '../src/sessions/manager';
 import { createSessionRepo, type SessionRepo } from '../src/sessions/repo';
 import { existingWorkspacePath } from '../src/workspaces/path';
+import * as workspacePaths from '../src/workspaces/path';
 import { createWorkspaceRepo, type WorkspaceRepo } from '../src/workspaces/repo';
 
 class FakeSession implements ProviderSession {
@@ -777,7 +778,8 @@ test('loading after an interrupted target commit discards its unattached row and
 test('reopen during close waits and keeps one native id and chat sequence', async () => {
   const { adapter, starts, last } = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
   const workspaceChanged = vi.fn();
-  const m = makeManagerWith({ codex: adapter }, undefined, workspaceChanged);
+  const checkForeignProcess = vi.fn(async () => false);
+  const m = makeManagerWith({ codex: adapter }, undefined, workspaceChanged, { checkForeignProcess });
   const id = await created(m, { provider: 'codex' });
   const { workspaceId } = lastState(id);
   const originalNativeId = 'original-thread';
@@ -793,6 +795,7 @@ test('reopen during close waits and keeps one native id and chat sequence', asyn
   let finishClose!: () => void;
   const closing = new Promise<void>(resolve => { finishClose = resolve; });
   const close = vi.spyOn(old, 'close').mockReturnValue(closing);
+  let send!: ReturnType<SessionManager['send']>;
   try {
     expect(m.end(id)).toBeNull();
     expect(close).toHaveBeenCalledTimes(1);
@@ -804,18 +807,20 @@ test('reopen during close waits and keeps one native id and chat sequence', asyn
     expect(reopen()).toEqual({ ok: true, sessionId: id });
     expect(starts).toHaveLength(1);
 
-    expect(m.send(id, 'second prompt')).toBeNull();
+    send = m.send(id, 'second prompt');
     const running = lastState(id);
     expect(reopen()).toEqual({ ok: true, sessionId: id });
     expect(lastState(id)).toEqual(running);
     old.emit({ type: 'exit', code: 0, stderrTail: '' });
     await Promise.resolve();
     expect(starts).toHaveLength(1);
+    expect(checkForeignProcess).not.toHaveBeenCalled();
     expect(items(id)).toEqual(originalItems);
   } finally {
     finishClose();
   }
-  await vi.waitFor(() => expect(starts).toHaveLength(2));
+  expect(await send).toBeNull();
+  expect(starts).toHaveLength(2);
   const resumeOpts = starts[1].opts;
   expect(resumeOpts).toMatchObject({ resume: true, sessionId: originalNativeId });
   expect(last().sent).toEqual(['second prompt']);
@@ -858,6 +863,95 @@ test('reopen ignores a late live permission change cancelled by end', async () =
   expect(repo.get(id)).toMatchObject({ model: 'b', permissionMode: 'ask', endedAt: null });
   expect(lastState(id)).toMatchObject({ model: 'b', permissionMode: 'ask' });
 });
+
+test('the first send after history reopen checks current liveness and requires confirmation before spawning', async () => {
+  const fake = fakeAdapter();
+  const snapshot = claudeExternal();
+  const checkForeignProcess = vi.fn<NonNullable<SessionManagerOptions['checkForeignProcess']>>().mockResolvedValue(false);
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined, undefined, {
+    checkForeignProcess, externalLookup: () => snapshot,
+  });
+  const id = await created(manager);
+  fake.last().init(snapshot.nativeId);
+  const workspaceId = lastState(id).workspaceId!;
+  expect(manager.end(id)).toBeNull();
+  expect(manager.reopen(workspaceId, id)).toEqual({ ok: true, sessionId: id });
+  expect(checkForeignProcess).not.toHaveBeenCalled();
+  await manager.closeAll();
+
+  const restored = makeManagerWith({ claude: fake.adapter }, undefined, undefined, {
+    checkForeignProcess, externalLookup: () => snapshot,
+  });
+  restored.load();
+  snapshot.liveness = 'live';
+  expect(await restored.send(id, 'continue')).toMatchObject({ error: 'busy' });
+  snapshot.liveness = 'stopped';
+  checkForeignProcess.mockResolvedValueOnce(null).mockResolvedValueOnce(true);
+  expect(await restored.send(id, 'continue')).toEqual({ error: 'confirm-required' });
+  expect(await restored.send(id, 'continue', true)).toMatchObject({ error: 'busy' });
+  expect(fake.starts).toHaveLength(1);
+  expect(items(id)).not.toContainEqual(expect.objectContaining({ kind: 'user', text: 'continue' }));
+
+  expect(await restored.send(id, 'continue', true)).toBeNull();
+  expect(fake.starts).toHaveLength(2);
+  expect(fake.starts[1].opts).toMatchObject({ resume: true, sessionId: snapshot.nativeId });
+  expect(fake.last().sent).toEqual(['continue']);
+});
+
+test('restarting a reopened session rechecks the transcript and end cancels a pending check', async () => {
+  const fake = fakeAdapter();
+  const snapshot = claudeExternal();
+  let release!: (foreign: boolean) => void;
+  const checkForeignProcess = vi.fn((_nativeId: string, signal: AbortSignal) => new Promise<boolean>(resolve => {
+    release = resolve;
+    signal.addEventListener('abort', () => resolve(false), { once: true });
+  }));
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined, undefined, {
+    checkForeignProcess, externalLookup: () => snapshot,
+  });
+  const id = await created(manager);
+  fake.last().init(snapshot.nativeId);
+  const workspaceId = lastState(id).workspaceId!;
+  expect(manager.end(id)).toBeNull();
+  expect(manager.reopen(workspaceId, id)).toEqual({ ok: true, sessionId: id });
+
+  const changed = manager.restart(id, true);
+  await vi.waitFor(() => expect(checkForeignProcess).toHaveBeenCalledTimes(1));
+  expect(manager.send(id, 'racing prompt')).toBe('busy');
+  snapshot.mtime++;
+  release(false);
+  expect(await changed).toMatchObject({ error: 'busy' });
+
+  const cancelled = manager.restart(id, true);
+  await vi.waitFor(() => expect(checkForeignProcess).toHaveBeenCalledTimes(2));
+  expect(manager.end(id)).toBeNull();
+  expect(checkForeignProcess.mock.calls[1][1].aborted).toBe(true);
+  expect(await cancelled).toEqual({ error: 'ended' });
+  expect(fake.starts).toHaveLength(1);
+});
+
+test.each(['\\\\fixture\\share', '//fixture/share', '\\\\?\\C:\\fixture', '\\\\.\\C:\\fixture'])(
+  'transcript cwd %s is unavailable for hand-off and resume without filesystem access', async unsafe => {
+    const snapshot = { ...claudeExternal(), cwd: unsafe };
+    const claude = fakeAdapter();
+    const codex = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+    const readDiff = vi.fn(async () => null);
+    const manager = makeManagerWith({ claude: claude.adapter, codex: codex.adapter }, undefined, undefined, {
+      externalLookup: () => snapshot, checkForeignProcess: async () => false, readDiff,
+    });
+    const stat = vi.spyOn(workspacePaths, 'existingWorkspacePath');
+    try {
+      expect(manager.handoffExternal(snapshot.targetId, 'codex')).toBe('invalid-cwd');
+      expect(await manager.resumeExternal(snapshot.targetId)).toEqual({ ok: false, error: 'invalid-cwd' });
+      expect(stat).not.toHaveBeenCalled();
+      expect(readDiff).not.toHaveBeenCalled();
+      expect(codex.starts).toHaveLength(0);
+      expect(claude.starts).toHaveLength(0);
+    } finally {
+      stat.mockRestore();
+    }
+  },
+);
 
 test('invalid cwd', async () => {
   const f = fakeAdapter();

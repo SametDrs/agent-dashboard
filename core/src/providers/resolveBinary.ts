@@ -89,7 +89,7 @@ export function binarySearchPath(env: NodeJS.ProcessEnv, platform = process.plat
 /** A non-blank setting is authoritative. PATH entries and settings must be absolute;
  * Windows requires a native .exe, POSIX requires an executable file. */
 function resolveBinary(
-  provider: 'claude' | 'codex' | 'agy',
+  name: 'claude' | 'codex' | 'agy' | 'git',
   settingPath: string,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
@@ -104,16 +104,16 @@ function resolveBinary(
     if (win && !/\.exe$/i.test(setting)) return null
     return isFile(setting, !win) ? setting : null
   }
-  const name = win ? provider + '.exe' : provider
+  const executable = win ? name + '.exe' : name
   const codexDirs: string[] = []
   for (const value of binarySearchPath(env, platform)) {
     if (!value) continue
     for (const raw of value.split(win ? ';' : ':')) {
       const dir = raw.trim().replace(/^"(.*)"$/, '$1')
       if (!dir || dir.includes('\0') || !isAbs(dir)) continue
-      const candidate = p.join(dir, name)
+      const candidate = p.join(dir, executable)
       if (isFile(candidate, !win)) return candidate
-      if (win && provider === 'codex') codexDirs.push(dir)
+      if (win && name === 'codex') codexDirs.push(dir)
     }
   }
   return findVendorExe(codexDirs, arch)
@@ -134,4 +134,8 @@ export function resolveCodexBinary(
 
 export function resolveAgyBinary(settingPath: string, env: NodeJS.ProcessEnv, platform = process.platform): string | null {
   return resolveBinary('agy', settingPath, env, platform)
+}
+
+export function resolveGitBinary(env: NodeJS.ProcessEnv): string | null {
+  return resolveBinary('git', '', env, process.platform)
 }

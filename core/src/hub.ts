@@ -410,9 +410,11 @@ export class CoreHub {
       wait.then(
         f => {
           if (requestId === undefined) return;
+          const detail = f?.detail ?? (f?.error === 'cli-not-found' ? manager.providerOf(sessionId) ?? undefined : undefined);
           answer(f === null
             ? { type: 'ctlReply', requestId, ok: true, sessionId }
-            : { type: 'ctlReply', requestId, ok: false, ...(f.error !== undefined ? { error: f.error } : {}), ...(f.detail !== undefined ? { detail: f.detail } : {}) });
+            : { type: 'ctlReply', requestId, ok: false, ...(f.error !== undefined ? { error: f.error } : {}),
+              ...(detail !== undefined ? { detail } : {}) });
         },
         (error: unknown) => {
           console.error(`CoreHub: ${msg.type} failed:`, error);
@@ -456,11 +458,18 @@ export class CoreHub {
             : { type: 'ctlReply', requestId, ok: false, error, ...(error === 'cli-not-found' && { detail: provider }) });
           return;
         }
-        case 'ctlSend': reply(msg.requestId, manager.send(msg.sessionId, msg.text), msg.sessionId); return;
+        case 'ctlSend':
+        case 'ctlRestart': {
+          const result = msg.type === 'ctlSend'
+            ? manager.send(msg.sessionId, msg.text, msg.confirm)
+            : manager.restart(msg.sessionId, msg.confirm);
+          if (result instanceof Promise) confirmed(msg.requestId, msg.sessionId, result);
+          else reply(msg.requestId, result, msg.sessionId);
+          return;
+        }
         case 'ctlApprove': reply(msg.requestId, manager.approve(msg.sessionId, msg.approvalId, msg.answer), msg.sessionId); return;
         case 'ctlInterrupt': confirmed(msg.requestId, msg.sessionId, manager.interruptConfirmed(msg.sessionId)); return;
         case 'ctlEnd': reply(msg.requestId, manager.end(msg.sessionId), msg.sessionId); return;
-        case 'ctlRestart': reply(msg.requestId, manager.restart(msg.sessionId), msg.sessionId); return;
         case 'ctlSet': {
           const { model, effort, permissionMode } = msg;
           confirmed(msg.requestId, msg.sessionId, manager.setConfirmed(msg.sessionId, { model, effort, permissionMode }));

@@ -13,6 +13,7 @@ const runtimeData = z.object({
   contextWindow: z.number().nullable(),
   costUsd: z.number().nullable(),
   external: z.literal(true).optional(),
+  reopenPending: z.literal(true).optional(),
   selfHandoff: z.literal(true).optional(),
 });
 
@@ -76,7 +77,7 @@ export interface SessionRepo {
   /** Sessions with ended_at IS NULL, oldest first. */
   open(): SessionRecord[];
   history(workspaceId: string, query: string): WorkspaceHistoryEntry[];
-  reopen(workspaceId: string, sessionId: string, now: number, external?: { cwd: string; runtime: SessionRuntimeData }): boolean;
+  reopen(workspaceId: string, sessionId: string, now: number, data?: { cwd: string; runtime: SessionRuntimeData }): boolean;
   /** `item.seq` is assigned by the caller (lastSeq + 1). */
   appendItem(sessionId: string, item: ChatItem): void;
   /** -1 when the session has no items. */
@@ -135,7 +136,7 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
     WHERE workspace_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, id ASC`);
   const reopen = db.prepare(`UPDATE controlled_sessions SET ended_at = NULL, updated_at = ?
     WHERE workspace_id = ? AND id = ? AND ended_at IS NOT NULL`);
-  const reopenExternal = db.prepare(`UPDATE controlled_sessions SET ended_at = NULL, updated_at = ?, cwd = ?, runtime_json = ?
+  const reopenWithData = db.prepare(`UPDATE controlled_sessions SET ended_at = NULL, updated_at = ?, cwd = ?, runtime_json = ?
     WHERE workspace_id = ? AND id = ? AND ended_at IS NOT NULL`);
   const append = db.prepare('INSERT INTO chat_items (session_id, seq, ts, json) VALUES (?, ?, ?, ?)');
   const last = db.prepare('SELECT MAX(seq) AS m FROM chat_items WHERE session_id = ?');
@@ -217,9 +218,9 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
       }
       return entries;
     },
-    reopen: (workspaceId, sessionId, now, external) => {
-      const result = external
-        ? reopenExternal.run(now, external.cwd, JSON.stringify(external.runtime), workspaceId, sessionId)
+    reopen: (workspaceId, sessionId, now, data) => {
+      const result = data
+        ? reopenWithData.run(now, data.cwd, JSON.stringify(data.runtime), workspaceId, sessionId)
         : reopen.run(now, workspaceId, sessionId);
       return Number(result.changes) > 0;
     },

@@ -923,6 +923,43 @@ test('reopen after hub restart checks membership', async () => {
   expect((await client.next('chat')).items.map(item => item.seq)).toEqual([0, 1, 2]);
 });
 
+test('history reopen reports success if activation fails after the database commits', async () => {
+  const id = await seedSession(1);
+  const db = openAppDb(dataDir);
+  const workspaceId = createWorkspaceRepo(db).attachSession(id, existingWorkspacePath(home)!, 1);
+  createSessionRepo(db).update(id, { endedAt: 2 });
+  db.close();
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  const logger = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(SessionManager.prototype as unknown as { publish: () => void }, 'publish').mockImplementationOnce(() => {
+    throw new Error('fixture activation failure');
+  });
+  client.send({ type: 'ctlHistoryResume', workspaceId, sessionId: id, requestId: 1 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 1, ok: true, sessionId: id });
+  expect(logger).toHaveBeenCalledWith(expect.stringContaining('fixture activation failure'));
+});
+
+test('a history reopen replies with confirmation and running-elsewhere errors on its first send', async () => {
+  const id = await seedSession(1);
+  const db = openAppDb(dataDir);
+  const workspaceId = createWorkspaceRepo(db).attachSession(id, existingWorkspacePath(home)!, 1);
+  createSessionRepo(db).update(id, { endedAt: 2 });
+  db.close();
+  const foreign = vi.spyOn(external, 'hasForeignSessionProcess').mockResolvedValueOnce(null).mockResolvedValueOnce(true);
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'ctlHistoryResume', workspaceId, sessionId: id, requestId: 1 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 1, ok: true, sessionId: id });
+  expect(foreign).not.toHaveBeenCalled();
+  client.send({ type: 'ctlSend', sessionId: id, text: 'continue', requestId: 2 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: false, error: 'confirm-required' });
+  client.send({ type: 'ctlSend', sessionId: id, text: 'continue', requestId: 3, confirm: true });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 3, ok: false, error: 'busy', detail: 'running-elsewhere' });
+});
+
 test('chatOlder pages back', async () => {
   const id = await seedSession(450);
   await startHub();

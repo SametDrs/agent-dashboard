@@ -20,6 +20,7 @@ export function handoffError(t: T, error: CtlError, detail?: string): Failure {
 
 type Navigate = (targetId: string) => void;
 type ComposerRequest = Extract<CtlRequest, { type: 'ctlSend' | 'ctlSet' | 'ctlEnd' | 'ctlInterrupt' | 'ctlRestart' }>;
+type ResumeCommand = Extract<ComposerRequest, { type: 'ctlSend' | 'ctlRestart' }>;
 type HandoffRequest = Extract<CtlRequest, { type: 'ctlHandoff' | 'ctlExternalHandoff' }>;
 type PendingAction = { kind: 'resume' } | { kind: 'handoff'; provider: Provider };
 type ReportFailure = (failure: Failure) => void;
@@ -44,6 +45,7 @@ export function useComposerState({ connected = true, snapshotEpoch, controlled, 
   const attempts = useRef(new Map<string, { stop: () => void; external: boolean; action: PendingAction }>());
   const commands = useRef(new Map<string, ActiveCommands>());
   const [sessions, setSessions] = useState(new Map<string, SessionComposerState>());
+  const [resumeConfirmation, setResumeConfirmation] = useState<ResumeCommand | null>(null);
   const activeIds = useMemo(() => controlled && new Set(controlled
     .filter(session => session.endedAt === null && session.status !== 'ended')
     .map(session => session.id)), [controlled]);
@@ -53,6 +55,7 @@ export function useComposerState({ connected = true, snapshotEpoch, controlled, 
   useLayoutEffect(() => {
     const active = attempts.current;
     // Disconnects and new snapshots invalidate completions from the previous connection.
+    setResumeConfirmation(null);
     setSessions(current => {
       let next: Map<string, SessionComposerState> | undefined;
       for (const [id, session] of current) {
@@ -126,7 +129,13 @@ export function useComposerState({ connected = true, snapshotEpoch, controlled, 
       update(id, current => ({ ...current, draft: '', failure: null }));
     } else setFailure(id, null);
 
-    const failure = await runCommand(() => request(message), (key, vars) => translator.current(key, vars));
+    const resume = message.type === 'ctlSend' || message.type === 'ctlRestart' ? message : null;
+    let confirmationRequired = false;
+    const failure = await runCommand(async () => {
+      const reply = await request(message);
+      confirmationRequired = !reply.ok && reply.error === 'confirm-required';
+      return reply;
+    }, (key, vars) => translator.current(key, vars));
     // A command from an earlier lifetime must not write into a resumed session.
     if (commands.current.get(id) !== active) return;
     const ownsDraft = send !== undefined && active.restoreSend === send.token;
@@ -135,8 +144,17 @@ export function useComposerState({ connected = true, snapshotEpoch, controlled, 
     if (failure) {
       // Restore an explicitly refused send only while it still owns the cleared draft.
       const restoreText = ownsDraft && !failure.rejected ? send.text : undefined;
-      update(id, current => ({ ...current, draft: restoreText ?? current.draft, failure }));
+      const canConfirm = resume && !resume.confirm && confirmationRequired && (!send || ownsDraft);
+      update(id, current => ({ ...current, draft: restoreText ?? current.draft, failure: canConfirm ? null : failure }));
+      if (canConfirm) setResumeConfirmation(resume);
     }
+  }
+
+  const cancelResume = useCallback(() => setResumeConfirmation(null), []);
+
+  function confirmResume() {
+    cancelResume();
+    if (resumeConfirmation) void command({ ...resumeConfirmation, confirm: true });
   }
 
   function beginAttempt(id: string, action: PendingAction, external: boolean, reportFailure?: ReportFailure) {
@@ -217,6 +235,7 @@ export function useComposerState({ connected = true, snapshotEpoch, controlled, 
 
   return {
     connected, sessions, setDraft, setFailure, command, startHandoff, startExternalHandoff, resumeExternal,
+    resumeConfirmation, cancelResume, confirmResume,
     hasAttempt: (id: string) => attempts.current.has(id),
     hasExternalResume: () => [...attempts.current.values()].some(attempt => attempt.external && attempt.action.kind === 'resume'),
   };

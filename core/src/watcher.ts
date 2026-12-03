@@ -17,7 +17,7 @@ import { classifyExternalLiveness, isLivePid, type ExternalSessionMetadata, type
 import { Store } from './store';
 import { JsonlTail } from './util/jsonlTail';
 import { toWorkspace } from './util/workspace';
-import { normalizeWorkspacePath } from './workspaces/path';
+import { localTranscriptCwd, normalizeWorkspacePath } from './workspaces/path';
 
 const week = 7 * 24 * 60 * 60_000;
 type AgentInput = Parameters<Store['upsertAgent']>[0];
@@ -345,7 +345,7 @@ export class DashboardWatcher {
     const externalTargets = new Set<string>();
     const agents = new Map<string, AgentInput>();
     const session = (id: string, provider: Provider, live?: ClaudeLive, t?: Transcript) => {
-      const cwd = live?.cwd ?? t?.cwd ?? '';
+      const cwd = localTranscriptCwd(live?.cwd ?? t?.cwd) ?? '';
       const livePids = pids.get(id);
       const active = livePids?.some(isLivePid) ?? false;
       sessions.set(id, { mtime: t?.mtime, evidence: { livePids, lastLiveAt: live?.updatedAt, openToolCall: t?.fields.openToolCall }, session: {
@@ -370,7 +370,7 @@ export class DashboardWatcher {
       const finished = t.fields.finished ?? (meta?.finished ? 'done' : null);
       const lastEventAt = t.fields.lastEventAt || t.mtime;
       agents.set(t.id, {
-        ...t.fields, id: t.id, provider: t.provider, cwd: t.cwd ?? (parent && lives.get(parent)?.cwd) ?? null,
+        ...t.fields, id: t.id, provider: t.provider, cwd: localTranscriptCwd(t.cwd ?? (parent && lives.get(parent)?.cwd)),
         model: meta?.model ?? t.fields.model, task: meta?.description || t.fields.task || meta?.agentType || '',
         sessionId: parent, link: t.parent ? 'exact' : link?.link ?? 'none',
         startedAt: t.fields.startedAt || t.mtime, lastEventAt, finished, endedAt: finished ? lastEventAt : null,
@@ -465,7 +465,7 @@ export class DashboardWatcher {
       const target = this.targets.get(id);
       if (!target) continue;
       const live = target.provider === 'claude' ? active.get(id.slice(7)) : undefined;
-      const cwd = live?.cwd || target.cwd;
+      const cwd = localTranscriptCwd(live?.cwd || target.cwd);
       if (cwd && normalizeWorkspacePath(cwd)?.key === workspaceKey) {
         history.push(this.readerMetadata(target, target.mtime, live, now, target.mtime));
       }
@@ -505,7 +505,7 @@ export class DashboardWatcher {
     livenessMtime: number | undefined): ExternalSessionMetadata {
     const { id: targetId, provider, fields, firstUserText } = target;
     const nativeId = targetId.slice(provider.length + 1);
-    const cwd = live?.cwd || target.cwd;
+    const cwd = localTranscriptCwd(live?.cwd || target.cwd);
     return {
       targetId, provider, nativeId, cwd,
       title: fields.task || (cwd && path.basename(cwd)) || nativeId,

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ChatItem, ConvLine, FileDiff } from '../../../shared/types';
+import { resolveGitBinary } from '../providers/resolveBinary';
 import { boundedEditedFiles, EDITED_FILE_LIMIT } from '../providers/types';
 
 export const HANDOFF_TEXT_CAP = 12_000;
@@ -106,14 +107,18 @@ function formatFallback(dialogue: Dialogue[], paths: string[], budget = HANDOFF_
 
 type RunGit = (args: string[], cwd: string, timeoutMs: number, signal: AbortSignal) => Promise<string | null>;
 const git = promisify(execFile);
-const GIT_OPTIONS = ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'color.ui=never'];
-const DIFF_STAT = ['diff', '--stat', '--no-color'];
+const GIT_OPTIONS = ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'color.ui=never',
+  '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath='];
+const DIFF_STAT = ['diff', '--stat', '--no-color', '--no-ext-diff', '--no-textconv'];
 const GIT_CLOSE_GRACE_MS = 100;
+let gitPath: string | null | undefined;
 
 const runGit: RunGit = async (args, cwd, timeout, signal) => {
-  const command = git('git', args, {
+  if (gitPath === undefined) gitPath = resolveGitBinary(process.env);
+  if (gitPath === null) return null;
+  const command = git(gitPath, args, {
     cwd, shell: false, windowsHide: true, timeout, maxBuffer: 256 * 1024, signal,
-    env: { ...process.env, LC_ALL: 'C' },
+    env: { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
   });
   const { child } = command;
   let onClose!: () => void;

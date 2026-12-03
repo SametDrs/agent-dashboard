@@ -11,9 +11,9 @@ import type {
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../providers/capabilities';
 import { boundedEditedFiles, NeedsRestartError, type AdapterEvent, type ApprovalAsk, type ProviderAdapter, type ProviderSession } from '../providers/types';
 import { lineDiff } from '../readers/claude';
-import { existingWorkspacePath, normalizeWorkspacePath } from '../workspaces/path';
+import { existingWorkspacePath, localTranscriptCwd, normalizeWorkspacePath } from '../workspaces/path';
 import type { WorkspaceRepo } from '../workspaces/repo';
-import { hasForeignSessionProcess, type ExternalSessionMetadata, type ExternalSessionSnapshot } from './external';
+import { hasForeignSessionProcess, resumeLivenessError, type ExternalSessionMetadata, type ExternalSessionSnapshot } from './external';
 import { appendHandoffDiff, buildExternalHandoffFallback, buildHandoffFallback, capHandoffText, GIT_DIFF_TIMEOUT_MS, handoffSummaryBudget, readWorkspaceDiffSummary } from './handoffSummary';
 import type { SessionPatch, SessionRecord, SessionRepo, SessionRuntimeData } from './repo';
 
@@ -32,6 +32,7 @@ const DIFF_CONTEXT = 3;
 const MAX_CANCELLED = 256;
 /** Provider notice details (a version, an error message) are short; longer ones are cut. */
 const NOTICE_CAP = 2000;
+const RUNNING_ELSEWHERE = { error: 'busy', detail: 'running-elsewhere' } as const;
 
 type AdapterSource = ProviderAdapter | null | (() => ProviderAdapter | null);
 type ItemBody = ChatItem extends infer T ? T extends ChatItem ? Omit<T, 'seq' | 'ts'> : never : never;
@@ -60,6 +61,7 @@ export interface SetRequest { model?: string; effort?: string; permissionMode?: 
 export type CreateResult = { ok: true; sessionId: string } | { ok: false; error: CtlError; detail?: string };
 /** A failed control request: a CtlError code, or only a detail (e.g. the CLI rejected a change). */
 export type CtlFailure = { error?: CtlError; detail?: string };
+type SessionCommandResult = CtlError | null | Promise<CtlFailure | null>;
 type Confirmable = 'model' | 'permissionMode' | 'effort';
 /** Runtime counters when an interrupt was requested. */
 interface InterruptSnap { queued: number; sent: number; ended: number; aborted: number }
@@ -335,6 +337,7 @@ export class SessionManager {
   private readonly externalResumes = new Map<string, {
     confirmed: boolean; abort: AbortController; pending: Promise<CreateResult>;
   }>();
+  private readonly reopenChecks = new Map<Runtime, { abort: AbortController; pending: Promise<CtlFailure | null> }>();
   private readonly handoffStarts = new Set<Promise<CreateResult>>();
   private readonly handoffDiffs = new Set<Promise<void>>();
   private readonly now: () => number;
@@ -575,7 +578,8 @@ export class SessionManager {
     if (provider === rt.rec.provider) return 'invalid-input';
     const workspace = rt.rec.workspaceId && this.opts.workspaces.get(rt.rec.workspaceId);
     if (!workspace || workspace.archived) return 'unknown-workspace';
-    const folder = existingWorkspacePath(rt.rec.cwd);
+    const cwd = this.workingDirectory(rt.rec);
+    const folder = cwd && existingWorkspacePath(cwd);
     if (!folder || folder.key !== normalizeWorkspacePath(workspace.path)?.key) return 'invalid-cwd';
     const adapter = this.adapter(provider);
     if (!adapter) return 'cli-not-found';
@@ -618,7 +622,8 @@ export class SessionManager {
     if (this.externalHandoffs.has(targetId)) return 'busy';
     const snapshot = this.opts.externalLookup?.(targetId);
     if (!snapshot) return 'unknown-session';
-    const folder = snapshot.cwd && existingWorkspacePath(snapshot.cwd);
+    const cwd = localTranscriptCwd(snapshot.cwd);
+    const folder = cwd && existingWorkspacePath(cwd);
     if (!folder) return 'invalid-cwd';
     const adapter = this.adapter(provider);
     if (!adapter) return 'cli-not-found';
@@ -829,21 +834,19 @@ export class SessionManager {
 
   private async performExternalResume(targetId: string, confirmed: boolean, signal: AbortSignal): Promise<CreateResult> {
     if (this.closed) return { ok: false, error: 'spawn-failed' };
-    const { repo, externalLookup, checkForeignProcess } = this.opts;
+    const { repo, externalLookup } = this.opts;
     const initial = externalLookup?.(targetId);
     if (!initial) return { ok: false, error: 'unknown-session' };
     if (!repo.findByNativeId) return { ok: false, error: 'unsupported' };
     if (this.closed) return { ok: false, error: 'spawn-failed' };
-    const { provider, nativeId, mtime, liveness } = initial;
+    const { provider, nativeId, liveness, mtime } = initial;
     const existing = repo.findByNativeId(provider, nativeId);
     if (existing?.endedAt === null) return this.reuseOpenExternal(existing);
     if (liveness === 'live') return { ok: false, error: 'busy' };
     if (provider === 'claude' && !CLAUDE_NATIVE_ID.test(nativeId)) return { ok: false, error: 'unsupported' };
+    if (!localTranscriptCwd(initial.cwd)) return { ok: false, error: 'invalid-cwd' };
 
-    let foreign: boolean | null;
-    try {
-      foreign = await (checkForeignProcess ? checkForeignProcess(nativeId, signal) : hasForeignSessionProcess(nativeId, { signal }));
-    } catch { foreign = null; }
+    const foreign = await this.checkForeignProcess(nativeId, signal);
     if (this.closed) return { ok: false, error: 'spawn-failed' };
     const snapshot = externalLookup?.(targetId);
     if (!snapshot || snapshot.provider !== provider || snapshot.nativeId !== nativeId) {
@@ -853,12 +856,10 @@ export class SessionManager {
     // A controlled row can have acquired the native id during the process check.
     const record = repo.findByNativeId(provider, nativeId);
     if (record?.endedAt === null) return this.reuseOpenExternal(record);
-    if (foreign === true || snapshot.liveness === 'live' || snapshot.mtime > mtime ||
-        (liveness === 'stopped' && snapshot.liveness === 'uncertain')) return { ok: false, error: 'busy' };
-    if ((foreign !== false || liveness === 'uncertain' || snapshot.liveness === 'uncertain') && !confirmed) {
-      return { ok: false, error: 'confirm-required' };
-    }
-    const folder = snapshot.cwd && existingWorkspacePath(snapshot.cwd);
+    const error = resumeLivenessError({ liveness, mtime }, snapshot, foreign, confirmed);
+    if (error) return { ok: false, error };
+    const cwd = localTranscriptCwd(snapshot.cwd);
+    const folder = cwd && existingWorkspacePath(cwd);
     if (!folder) return { ok: false, error: 'invalid-cwd' };
     const adapter = this.adapter(provider);
     if (!adapter) return { ok: false, error: 'cli-not-found', detail: provider };
@@ -869,14 +870,14 @@ export class SessionManager {
 
     const now = this.now();
     if (record) {
+      const rt = this.reopenedRuntime(record);
       const runtime: SessionRuntimeData = {
-        ...(record.runtime ?? this.runtimeData(this.sessions.get(record.id) ?? this.runtime(record, 'idle'))),
-        external: true,
+        ...(record.runtime ?? this.runtimeData(rt)), external: true, reopenPending: undefined,
       };
       const workspaceId = this.opts.workspaces.attachSession(record.id, folder, now, id =>
         repo.reopen(id, record.id, now, { cwd: folder.path, runtime }));
       if (!workspaceId) return { ok: false, error: 'unknown-session' };
-      return this.activateReopened({
+      return this.completeReopen(rt, {
         ...record, workspaceId, cwd: folder.path, runtime, updatedAt: now, endedAt: null,
       }, true);
     }
@@ -927,7 +928,8 @@ export class SessionManager {
     const needle = query.trim().toLowerCase();
     for (const snapshot of externalList(folder.key)) {
       const { targetId, provider, nativeId, cwd, title, firstUserText, mtime, liveness } = snapshot;
-      if (!cwd || normalizeWorkspacePath(cwd)?.key !== folder.key ||
+      const localCwd = localTranscriptCwd(cwd);
+      if (!localCwd || normalizeWorkspacePath(localCwd)?.key !== folder.key ||
           (!title.toLowerCase().includes(needle) && !firstUserText?.toLowerCase().includes(needle)) ||
           repo.findByNativeId(provider, nativeId)) continue;
       history.push({
@@ -948,25 +950,35 @@ export class SessionManager {
     if (rec.nativeId === '' || !Object.hasOwn(PROVIDER_CAPABILITIES, rec.provider)) return { ok: false, error: 'unsupported' };
 
     const ended = rec.endedAt !== null;
+    const rt = this.reopenedRuntime(rec);
     if (ended) {
       const now = this.now();
-      if (!this.opts.repo.reopen(workspaceId, sessionId, now)) return { ok: false, error: 'unknown-session' };
+      const runtime = { ...(rec.runtime ?? this.runtimeData(rt)), reopenPending: true } as const;
+      if (!this.opts.repo.reopen(workspaceId, sessionId, now, { cwd: rec.cwd, runtime })) return { ok: false, error: 'unknown-session' };
+      rec.runtime = runtime;
       rec.endedAt = null;
       rec.updatedAt = now;
     }
-    return this.activateReopened(rec, ended);
+    return this.completeReopen(rt, rec, ended);
   }
 
-  private activateReopened(rec: SessionRecord, ended: boolean): CreateResult {
-    const sessionId = rec.id;
-    const result = { ok: true, sessionId } as const;
-    let rt = this.sessions.get(sessionId);
-    if (!ended && rt && rt.status !== 'ended') return result;
+  private reopenedRuntime(rec: SessionRecord): Runtime {
     // Reuse the existing runtime so the lazy start still waits for its previous child to close.
-    if (!rt) {
-      rt = this.runtime(rec, 'idle');
-      rt.lastSeq = this.opts.repo.lastSeq(sessionId);
-    }
+    const existing = this.sessions.get(rec.id);
+    if (existing) return existing;
+    const rt = this.runtime(rec, 'idle');
+    rt.lastSeq = this.opts.repo.lastSeq(rec.id);
+    return rt;
+  }
+
+  private completeReopen(rt: Runtime, rec: SessionRecord, ended: boolean): CreateResult {
+    this.safe('activate reopened session', () => this.activateReopened(rt, rec, ended));
+    return { ok: true, sessionId: rec.id };
+  }
+
+  private activateReopened(rt: Runtime, rec: SessionRecord, ended: boolean) {
+    const sessionId = rec.id;
+    if (!ended && this.sessions.has(sessionId) && rt.status !== 'ended') return;
     rt.rec = rec;
     rt.status = 'idle';
     delete rt.selfHandoffTargetSessionId;
@@ -977,13 +989,64 @@ export class SessionManager {
       this.safe('publish workspaces', this.opts.workspaceChanged);
     }
     this.publish(rt);
-    return result;
   }
 
-  send(sessionId: string, text: string): CtlError | null {
+  private async checkForeignProcess(nativeId: string, signal: AbortSignal): Promise<boolean | null> {
+    try {
+      return await (this.opts.checkForeignProcess?.(nativeId, signal) ?? hasForeignSessionProcess(nativeId, { signal }));
+    } catch { return null; }
+  }
+
+  private beforeReopenedStart(rt: Runtime, confirmed: boolean, run: () => CtlError | null): SessionCommandResult {
+    if (rt.status === 'ended' || this.closed || rt.live || !rt.rec.runtime?.reopenPending) return run();
+    if (this.reopenChecks.has(rt) || rt.handoff) return 'busy';
+    if (!this.workingDirectory(rt.rec)) return 'invalid-cwd';
+    const { rec } = rt;
+    const { provider, nativeId } = rec;
+    const abort = new AbortController();
+    const cancelled = () => this.closed ? 'spawn-failed' : abort.signal.aborted || rt.rec !== rec ? 'ended' : null;
+    const lookup = () => {
+      const snapshot = this.opts.externalLookup?.(`${provider}:${nativeId}`);
+      return snapshot?.provider === provider && snapshot.nativeId === nativeId
+        ? { liveness: snapshot.liveness, mtime: snapshot.mtime } : null;
+    };
+    const pending = Promise.resolve().then(async (): Promise<CtlFailure | null> => {
+      await rt.closing;
+      const before = cancelled();
+      if (before) return { error: before };
+      const initial = lookup();
+      if (initial?.liveness === 'live') return RUNNING_ELSEWHERE;
+      const foreign = await this.checkForeignProcess(nativeId, abort.signal);
+      const after = cancelled();
+      if (after) return { error: after };
+      const current = lookup();
+      const afterRefresh = cancelled();
+      if (afterRefresh) return { error: afterRefresh };
+      const error = resumeLivenessError(initial, current, foreign, confirmed);
+      if (error) return error === 'busy' ? RUNNING_ELSEWHERE : { error };
+      const result = run();
+      if (rt.live && !cancelled() && rec.runtime?.reopenPending) {
+        delete rec.runtime.reopenPending;
+        this.saveRuntime(rt);
+      }
+      return result ? { error: result } : null;
+    }).finally(() => {
+      if (this.reopenChecks.get(rt)?.abort === abort) this.reopenChecks.delete(rt);
+    });
+    this.reopenChecks.set(rt, { abort, pending });
+    return pending;
+  }
+
+  private workingDirectory(rec: SessionRecord): string | null {
+    // External hand-off targets keep the provider-qualified reader ID as their source.
+    const fromTranscript = rec.runtime?.external || rec.handoffSourceSessionId?.includes(':');
+    return fromTranscript ? localTranscriptCwd(rec.cwd) : rec.cwd;
+  }
+
+  send(sessionId: string, text: string, confirm = false): SessionCommandResult {
     const rt = this.sessions.get(sessionId);
     if (!rt) return 'unknown-session';
-    return this.sendPrompt(rt, text);
+    return this.beforeReopenedStart(rt, confirm, () => this.sendPrompt(rt, text));
   }
 
   private sendPrompt(rt: Runtime, text: string, queued = false): CtlError | null {
@@ -1508,12 +1571,21 @@ export class SessionManager {
     rt.status = 'ended';
     rt.rec.endedAt = endedAt;
     rt.rec.updatedAt = endedAt;
+    const check = this.reopenChecks.get(rt);
+    if (check) {
+      this.reopenChecks.delete(rt);
+      check.abort.abort();
+    }
   }
 
   /** Closes the process if any and resumes with `--resume` (the recovery path after an error). */
-  restart(sessionId: string): CtlError | null {
+  restart(sessionId: string, confirm = false): SessionCommandResult {
     const rt = this.sessions.get(sessionId);
     if (!rt) return 'unknown-session';
+    return this.beforeReopenedStart(rt, confirm, () => this.restartRuntime(rt));
+  }
+
+  private restartRuntime(rt: Runtime): CtlError | null {
     if (rt.status === 'ended') return 'ended';
     if (this.closed) return 'spawn-failed';
     if (rt.handoff) return 'busy';
@@ -1540,7 +1612,8 @@ export class SessionManager {
   async closeAll(): Promise<void> {
     this.closed = true;
     const resumes = [...this.externalResumes.values()];
-    for (const { abort } of resumes) abort.abort();
+    const resumeChecks = [...resumes, ...this.reopenChecks.values()];
+    for (const { abort } of resumeChecks) abort.abort();
     for (const claim of this.externalHandoffs.values()) {
       this.clearHandoff(claim);
       claim.abort.abort();
@@ -1563,7 +1636,7 @@ export class SessionManager {
     }
     // Startup and send callbacks can reenter shutdown before their caller closes its staged process.
     await Promise.resolve();
-    await Promise.allSettled([...this.handoffStarts, ...this.handoffDiffs, ...resumes.map(({ pending }) => pending)]);
+    await Promise.allSettled([...this.handoffStarts, ...this.handoffDiffs, ...resumeChecks.map(({ pending }) => pending)]);
     await Promise.allSettled([...this.closings]);
   }
 
@@ -1626,6 +1699,7 @@ export class SessionManager {
       ...(rt.effortsDiscovered && { efforts: rt.efforts }),
       tokens: rt.tokens, contextWindow: rt.contextWindow, costUsd: rt.costUsd,
       ...(rt.rec.runtime?.external && { external: true }),
+      ...(rt.rec.runtime?.reopenPending && { reopenPending: true }),
       ...(rt.rec.runtime?.selfHandoff && { selfHandoff: true }),
     };
   }
@@ -1804,7 +1878,8 @@ export class SessionManager {
     if (rt.status === 'ended') return 'ended';
     if (rt.selfHandoffInFlight) return 'busy';
     if (this.closed) return 'spawn-failed';
-    if (!isDirectory(rt.rec.cwd)) return 'invalid-cwd';
+    const cwd = this.workingDirectory(rt.rec);
+    if (!cwd || !isDirectory(cwd)) return 'invalid-cwd';
     const adapter = this.adapter(rt.rec.provider);
     if (!adapter) return 'cli-not-found';
     if (!rt.effortsDiscovered) rt.efforts = [...adapter.efforts];
@@ -1910,7 +1985,8 @@ export class SessionManager {
 
   private validateSelfHandoff(claim: Handoff): Extract<CreateResult, { ok: false }> | null {
     if (!this.opts.repo.handoffItems) return { ok: false, error: 'unsupported' };
-    if (!existingWorkspacePath(claim.cwd)) return { ok: false, error: 'invalid-cwd' };
+    const cwd = claim.source && this.workingDirectory(claim.source.rec);
+    if (!cwd || !existingWorkspacePath(cwd)) return { ok: false, error: 'invalid-cwd' };
     if (!this.adapter(claim.provider)) return { ok: false, error: 'cli-not-found', detail: claim.provider };
     return null;
   }

@@ -17,6 +17,18 @@ export interface ExternalSessionSnapshot extends ExternalSessionMetadata {
   lines: readonly ConvLine[]; diffs: readonly FileDiff[];
 }
 
+type LivenessEvidence = Pick<ExternalSessionMetadata, 'liveness' | 'mtime'>;
+
+export function resumeLivenessError(initial: LivenessEvidence | null, current: LivenessEvidence | null,
+  foreign: boolean | null, confirmed: boolean): 'busy' | 'confirm-required' | null {
+  if (foreign === true || initial?.liveness === 'live' || current?.liveness === 'live' ||
+      (initial && current && current.mtime > initial.mtime) ||
+      (initial?.liveness === 'stopped' && current?.liveness === 'uncertain')) return 'busy';
+  if (!confirmed && (foreign !== false || initial?.liveness === 'uncertain' || current?.liveness === 'uncertain' ||
+      (initial && !current))) return 'confirm-required';
+  return null;
+}
+
 export function classifyExternalLiveness(input: {
   provider: Provider; now: number; mtime?: number; livePid?: boolean;
   finished?: 'done' | 'err' | null; openToolCall?: boolean; foreignProcess?: boolean;

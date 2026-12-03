@@ -727,6 +727,31 @@ test('ending the source clears its accepted hand-off without a completion', asyn
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false);
 });
 
+test('a lazy history resume confirms before resending, and a live refusal keeps the prompt', async () => {
+  const flow = handoffFixture();
+  render(<App />);
+  const message = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+  fireEvent.change(message(), { target: { value: 'continue work' } });
+  fireEvent.keyDown(message(), { key: 'Enter' });
+  await flow.reply({ ...flow.ok, ok: false, error: 'confirm-required' });
+  expect(request).toHaveBeenCalledOnce();
+  const confirm = () => within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Resume anyway' });
+  expect(confirm()).toBeTruthy();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(message().value).toBe('continue work');
+  expect(request).toHaveBeenCalledOnce();
+
+  vi.mocked(request).mockResolvedValueOnce({ ...flow.ok, ok: false, error: 'confirm-required' });
+  fireEvent.keyDown(message(), { key: 'Enter' });
+  await screen.findByRole('alertdialog');
+  vi.mocked(request).mockResolvedValueOnce({ ...flow.ok, ok: false, error: 'busy', detail: 'running-elsewhere' });
+  await act(async () => { fireEvent.click(confirm()); });
+  expect(request).toHaveBeenLastCalledWith({ type: 'ctlSend', sessionId: flow.source.id, text: 'continue work', confirm: true });
+  expect(message().value).toBe('continue work');
+  expect(screen.getByRole('alert').textContent).toContain('This session is still running elsewhere.');
+});
+
 test.each(['while away', 'after typing', 'after a new hand-off'] as const)('a send refused %s surfaces on the source and preserves newer draft changes', async arrival => {
   const flow = handoffFixture();
   render(<App />);

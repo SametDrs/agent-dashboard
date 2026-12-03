@@ -166,7 +166,7 @@ export const tr: Record<MessageKey, string> = {
   'external.askUnavailable': 'Sağlayıcı “Her seferinde sor” modunu desteklemiyor.',
   'external.folderUnavailable': 'Oturumun çalışma klasörü yok.',
   'external.invalidClaudeId': 'Bu Claude oturumunun geçerli bir oturum kimliği yok.',
-  'external.confirmTitle': 'Harici oturuma devam etmek istiyor musun?',
+  'external.confirmTitle': 'Oturuma devam etmek istiyor musun?',
   'external.confirmWarning': 'Bu oturum başka bir yerde hâlâ açık olabilir. Uygulamada devam etmeden önce oturumu orada kapat.',
   'external.cancel': 'İptal',
   'external.confirm': 'Yine de devam et',
