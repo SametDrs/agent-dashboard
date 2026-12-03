@@ -12,6 +12,8 @@ import { paths } from '../src/paths';
 import * as binaries from '../src/providers/resolveBinary';
 import { resolveAgyBinary } from '../src/providers/resolveBinary';
 import * as handoffSummary from '../src/sessions/handoffSummary';
+import * as external from '../src/sessions/external';
+import { ClaudeTranscript } from '../src/readers/claude';
 import { SessionManager } from '../src/sessions/manager';
 import { createSessionRepo } from '../src/sessions/repo';
 import { JsonlTail } from '../src/util/jsonlTail';
@@ -1175,4 +1177,60 @@ test('binary resolution caches misses and rechecks only for a path change or an 
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+test('ctlExternalHandoff accepts a reader target before broadcasting its completed hand-off', async () => {
+  const sourceId = 'claude:reader';
+  await put(join(paths(home).claudeProjects, 'fixture', 'reader.jsonl'), row('reader prompt'));
+  vi.spyOn(handoffSummary, 'readWorkspaceDiffSummary').mockResolvedValue('demo.ts | 1 +');
+  const helper = join(__dirname, 'helpers', 'fakeJsonRpc.mjs');
+  const codexFixture = join(__dirname, 'fixtures', 'codex-app-server', 'new-thread.ndjson');
+  hub = new CoreHub({ home, dataDir, codexCommand: [process.execPath, helper, '--fixture', codexFixture] });
+  await hub.start();
+  const client = await connect();
+  await client.next('snapshot');
+  client.push({ type: 'ctlExternalResume', targetId: sourceId, confirm: 'yes', requestId: 50 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 50, ok: false, error: 'invalid-input' });
+  client.send({ type: 'ctlExternalHandoff', targetId: sourceId, provider: 'codex', requestId: 51 });
+  await vi.waitFor(() => expect(client.inbox.some(message => message.type === 'handoffDone')).toBe(true), { timeout: 5000 });
+  const replies = client.inbox.filter(message => message.type === 'ctlReply' || message.type === 'handoffDone');
+  expect(replies).toEqual([
+    expect.objectContaining({ type: 'ctlReply', requestId: 51, ok: true }),
+    expect.objectContaining({ type: 'handoffDone', requestId: 51, sourceSessionId: sourceId, targetSessionId: expect.any(String), error: null }),
+  ]);
+});
+
+test('workspace history lists external metadata and a valid ctlExternalResume replaces it with a controlled row', async () => {
+  const nativeId = '00000000-0000-4000-8000-000000000002';
+  const targetId = 'claude:' + nativeId;
+  const transcript = join(paths(home).claudeProjects, 'fixture', nativeId + '.jsonl');
+  await put(transcript, row('reader phrase'));
+  const old = new Date(Date.now() - 180_000);
+  await utimes(transcript, old, old);
+  vi.spyOn(external, 'hasForeignSessionProcess').mockResolvedValue(false);
+  hub = new CoreHub({ home, dataDir, claudeCommand: [process.execPath] });
+  await hub.start();
+  const client = await connect();
+  await client.next('snapshot');
+
+  client.send({ type: 'ctlWorkspaceAdd', requestId: 60, path: home });
+  const added = await client.next('ctlReply');
+  expect(added).toMatchObject({ ok: true, requestId: 60, workspaceId: expect.any(String) });
+  if (!added.ok || !added.workspaceId) throw new Error('workspace missing');
+  const workspaceId = added.workspaceId;
+  const diffs = vi.spyOn(ClaudeTranscript.prototype, 'diffs');
+  const conv = vi.spyOn(ClaudeTranscript.prototype, 'conv');
+  client.send({ type: 'ctlWorkspaceHistory', requestId: 61, workspaceId, query: 'READER PHRASE' });
+  expect(await client.next('ctlReply')).toMatchObject({ ok: true, requestId: 61, history: [
+    { targetId, source: 'external', liveness: 'stopped', canResume: true },
+  ] });
+  expect(diffs).not.toHaveBeenCalled();
+  expect(conv).not.toHaveBeenCalled();
+
+  client.send({ type: 'ctlExternalResume', requestId: 62, targetId });
+  const reply = await client.next('ctlReply');
+  expect(reply).toMatchObject({ ok: true, requestId: 62, sessionId: expect.any(String) });
+  expect(await client.next('ctl')).toMatchObject({ session: { status: 'idle', live: false, workspaceId } });
+  client.send({ type: 'ctlWorkspaceHistory', requestId: 63, workspaceId, query: '' });
+  expect(await client.next('ctlReply')).toMatchObject({ ok: true, requestId: 63, history: [] });
 });

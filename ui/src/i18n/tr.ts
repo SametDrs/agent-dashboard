@@ -215,6 +215,7 @@ export const tr: Record<MessageKey, string> = {
   'ctl.error.unknown': 'İstek başarısız oldu.',
   'ctl.error.timeout': 'Çekirdekten yanıt gelmedi. Tekrar dene.',
   'ctl.error.disconnected': 'Çekirdek bağlı değil.',
+  'ctl.error.confirm-required': 'Devam etmeden önce harici oturumun artık çalışmadığını onaylayın.',
   'ctl.openSettings': 'Ayarları aç',
 
   'chat.status.starting': 'başlıyor',

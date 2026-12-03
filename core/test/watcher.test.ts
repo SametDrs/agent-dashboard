@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { EventEmitter } from 'node:events';
@@ -19,8 +19,8 @@ afterEach(async () => {
   }
 });
 
-function create() {
-  watcher = new DashboardWatcher(paths(home), home, new Store(() => []), new DailyTokens(join(home, 'daily.json')), () => {});
+function create(store = new Store(() => [])) {
+  watcher = new DashboardWatcher(paths(home), home, store, new DailyTokens(join(home, 'daily.json')), () => {});
   return watcher;
 }
 const chokidar = (w: DashboardWatcher) => (w as unknown as { watcher: EventEmitter }).watcher;
@@ -42,4 +42,82 @@ test('an abort before ready still rejects startup and drops the ready listener',
   abort.abort();
   await expect(starting).rejects.toMatchObject({ name: 'AbortError' });
   expect(chokidar(w).listenerCount('ready')).toBe(0);
+});
+
+test('external snapshots expose only top-level transcripts and refresh the Claude file signal', async () => {
+  const roots = paths(home);
+  const project = join(roots.claudeProjects, 'fixture');
+  const subagents = join(project, 'parent', 'subagents');
+  await mkdir(subagents, { recursive: true });
+  const transcript = join(project, 'parent.jsonl');
+  const row = JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), cwd: home, message: { content: 'reader prompt' } }) + '\n';
+  await writeFile(transcript, row);
+  await writeFile(join(subagents, 'agent-worker.jsonl'), row);
+  const old = new Date(Date.now() - 180_000);
+  await utimes(transcript, old, old);
+  const w = create();
+  await w.start(new AbortController().signal);
+  expect(w.externalSnapshots().map(s => s.targetId)).toEqual(['claude:parent']);
+  expect(w.externalSnapshot('claude:worker')).toBeNull();
+  expect(w.externalSnapshot('claude:parent')).toMatchObject({ liveness: 'stopped', firstUserText: 'reader prompt', cwd: home });
+  const fresh = new Date();
+  await utimes(transcript, fresh, fresh);
+  expect(w.externalSnapshot('claude:parent')).toMatchObject({ liveness: 'uncertain' });
+});
+
+test('a partial Claude PID write preserves cached live state after the watcher reads it', async () => {
+  const roots = paths(home);
+  await mkdir(join(roots.claudeProjects, 'fixture'), { recursive: true });
+  await mkdir(roots.claudeSessions, { recursive: true });
+  const transcript = join(roots.claudeProjects, 'fixture', 'reader.jsonl');
+  await writeFile(transcript, JSON.stringify({ type: 'user', cwd: home, message: { content: 'reader prompt' } }) + '\n');
+  const old = new Date(Date.now() - 180_000);
+  await utimes(transcript, old, old);
+  const pidFile = join(roots.claudeSessions, process.pid + '.json');
+  await writeFile(pidFile, JSON.stringify({ pid: process.pid, sessionId: 'reader', cwd: home }));
+  const store = new Store();
+  const w = create(store);
+  await w.start(new AbortController().signal);
+  expect(store.snapshot().sessions).toContainEqual(expect.objectContaining({ id: 'claude:reader', active: true }));
+  await writeFile(pidFile, '{');
+  const batch = w as unknown as { pending: Set<string>; flush(): Promise<void> };
+  batch.pending.add(pidFile);
+  await batch.flush();
+  expect(store.snapshot().sessions).toContainEqual(expect.objectContaining({ id: 'claude:reader', active: true }));
+  expect(w.externalSnapshot('claude:reader')?.liveness).toBe('live');
+});
+
+test('an unreadable new Claude PID file makes an old transcript uncertain', async () => {
+  const roots = paths(home);
+  await mkdir(join(roots.claudeProjects, 'fixture'), { recursive: true });
+  await mkdir(roots.claudeSessions, { recursive: true });
+  const transcript = join(roots.claudeProjects, 'fixture', 'reader.jsonl');
+  await writeFile(transcript, JSON.stringify({ type: 'user', cwd: home, message: { content: 'reader prompt' } }) + '\n');
+  const old = new Date(Date.now() - 180_000);
+  await utimes(transcript, old, old);
+  const w = create();
+  await w.start(new AbortController().signal);
+  const initial = w.externalSnapshot('claude:reader')!;
+  expect(initial.liveness).toBe('stopped');
+  await writeFile(join(roots.claudeSessions, process.pid + '.json'), '{');
+  expect(w.externalSnapshot('claude:reader')).toMatchObject({ liveness: 'uncertain', mtime: initial.mtime });
+});
+
+test('a Claude PID entry keeps its sidebar session even if its transcript is an agent', async () => {
+  const roots = paths(home);
+  const subagents = join(roots.claudeProjects, 'fixture', 'parent', 'subagents');
+  await mkdir(subagents, { recursive: true });
+  await mkdir(roots.claudeSessions, { recursive: true });
+  await writeFile(join(subagents, 'agent-worker.jsonl'), JSON.stringify({
+    type: 'user', cwd: home, message: { content: 'agent prompt' },
+  }) + '\n');
+  await writeFile(join(roots.claudeSessions, process.pid + '.json'), JSON.stringify({
+    pid: process.pid, sessionId: 'worker', cwd: home,
+  }));
+  const store = new Store();
+  const w = create(store);
+  await w.start(new AbortController().signal);
+  expect(store.snapshot().sessions).toContainEqual(expect.objectContaining({ id: 'claude:worker', active: true }));
+  expect(store.snapshot().agents).toContainEqual(expect.objectContaining({ id: 'claude:worker', sessionId: 'claude:parent' }));
+  expect(w.externalSnapshot('claude:worker')).toBeNull();
 });

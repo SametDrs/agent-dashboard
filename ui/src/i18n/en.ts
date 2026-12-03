@@ -213,6 +213,7 @@ export const en = {
   'ctl.error.unknown': 'The request failed.',
   'ctl.error.timeout': 'No answer from the core. Try again.',
   'ctl.error.disconnected': 'The core is not connected.',
+  'ctl.error.confirm-required': 'Confirm that the external session is no longer running before resuming it.',
   'ctl.openSettings': 'Open Settings',
 
   'chat.status.starting': 'starting',

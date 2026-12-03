@@ -13,6 +13,7 @@ export function isRequestId(value: unknown): value is number {
 
 const requestId = z.number().refine(isRequestId);
 const sessionId = z.string().min(1).max(128);
+const targetId = sessionId.refine(s => noNul(s) && /^(claude|codex|agy):.+$/u.test(s));
 const workspaceId = z.string().min(1).max(128).refine(s => noNul(s) && !/\s/.test(s));
 const folderPath = z.string().min(1).max(4096).refine(noNul);
 const provider = z.enum(['claude', 'codex', 'agy']);
@@ -49,6 +50,8 @@ const schemas = {
     model: model.nullable(), effort: effort.nullable(), permissionMode,
   }),
   ctlHandoff: z.object({ type: z.literal('ctlHandoff'), requestId, sessionId, provider }),
+  ctlExternalResume: z.object({ type: z.literal('ctlExternalResume'), requestId, targetId, confirm: z.boolean().optional() }),
+  ctlExternalHandoff: z.object({ type: z.literal('ctlExternalHandoff'), requestId, targetId, provider }),
   ctlSend: z.object({ type: z.literal('ctlSend'), sessionId, text: z.string().min(1).max(MAX_SEND), requestId: requestId.optional() }),
   ctlApprove: z.object({
     type: z.literal('ctlApprove'), sessionId, approvalId: z.string().min(1).max(256), answer, requestId: requestId.optional(),

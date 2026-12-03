@@ -3,6 +3,7 @@ import type {
   ProviderInfo, Workspace,
   Agent, AgentStatus, ControlledSession, DailyTokens, EventText, LimitKey, Limits, LimitWindow, ServerMsg, ServerSettings, Session,
 } from '../../shared/types';
+import { classifyExternalLiveness, isLivePid, SESSION_IDLE_MS } from './sessions/external';
 import { DEFAULT_SETTINGS, parseSettings } from './settings';
 
 type AgentInput = Omit<Agent, 'status' | 'longToolCall'> & {
@@ -10,18 +11,28 @@ type AgentInput = Omit<Agent, 'status' | 'longToolCall'> & {
   openToolCall: boolean;
 };
 type AgentRecord = { agent: Agent; openToolCall: boolean };
-type SessionRecord = { session: Session; mtime?: number };
+type SessionLiveness = { livePids?: readonly number[]; lastLiveAt?: number; openToolCall?: boolean };
+type SessionRecord = { session: Session; mtime?: number; evidence?: SessionLiveness };
 type EventMessage = Extract<ServerMsg, { type: 'event' }>;
 
 const minuteMs = 60_000;
-const sessionIdleMs = 10 * minuteMs;
 const encode = (text: EventText) => JSON.stringify(text);
 
-function sessionAt(session: Session, mtime: number, now: number): Session {
-  const active = now - mtime < sessionIdleMs;
-  const endedAt = active ? null : mtime;
-  if (session.active === active && session.endedAt === endedAt) return session;
-  return { ...session, active, endedAt };
+function sessionAt({ session, mtime, evidence }: SessionRecord, now: number): Session {
+  const livePid = evidence?.livePids?.some(isLivePid);
+  let { active, endedAt } = session;
+  if (session.provider === 'claude' && livePid !== undefined) {
+    active = livePid;
+    endedAt = active ? null : mtime ?? evidence?.lastLiveAt ?? endedAt;
+  } else if (session.provider !== 'claude' && mtime !== undefined) {
+    active = now - mtime < SESSION_IDLE_MS;
+    endedAt = active ? null : mtime;
+  }
+  const liveness = evidence || session.liveness !== undefined
+    ? classifyExternalLiveness({ provider: session.provider, mtime, now, livePid, openToolCall: evidence?.openToolCall })
+    : undefined;
+  if (session.active === active && session.endedAt === endedAt && session.liveness === liveness) return session;
+  return { ...session, active, endedAt, ...(liveness !== undefined && { liveness }) };
 }
 
 function limitWindows(limits: Limits): [LimitKey, LimitWindow | null][] {
@@ -55,18 +66,13 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
   private settings = { ...DEFAULT_SETTINGS };
   private lastTickAt: number | undefined;
 
-  /** Codex and agy readers can supply transcript mtime for automatic expiry. */
-  upsertSession(session: Session, mtime?: number, now?: number): void {
-    if (session.provider === 'claude') {
-      mtime = undefined;
-    } else {
-      mtime ??= this.sessions.get(session.id)?.mtime;
-    }
-    if (mtime !== undefined) {
-      session = sessionAt(session, mtime, now ?? this.lastTickAt ?? mtime);
-    }
-    this.sessions.set(session.id, { session, mtime });
-    this.emit('msg', { type: 'session', session });
+  /** Reader evidence is retained so timing changes are published even without a filesystem event. */
+  upsertSession(session: Session, mtime?: number, now?: number, evidence?: SessionLiveness): void {
+    if (session.provider !== 'claude') mtime ??= this.sessions.get(session.id)?.mtime;
+    const record = { session, mtime, evidence };
+    record.session = sessionAt(record, now ?? this.lastTickAt ?? mtime ?? Date.now());
+    this.sessions.set(session.id, record);
+    this.emit('msg', { type: 'session', session: record.session });
   }
 
   removeSession(id: string): void {
@@ -106,8 +112,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
     }
 
     for (const record of this.sessions.values()) {
-      if (record.mtime === undefined) continue;
-      const session = sessionAt(record.session, record.mtime, now);
+      const session = sessionAt(record, now);
       if (session !== record.session) {
         record.session = session;
         this.emit('msg', { type: 'session', session });

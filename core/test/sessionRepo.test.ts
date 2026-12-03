@@ -217,3 +217,17 @@ test('handoff streams newest sequence first and skips corrupt and unsupported ro
   ]);
   expect([...repo.handoffItems('missing')]).toEqual([]);
 });
+
+test('native lookup is provider-specific and prefers an open row over ended history', () => {
+  db = openAppDb(dir);
+  const repo = createSessionRepo(db);
+  const nativeId = 'reader-session-id';
+  const ended = rec('ended', { nativeId, endedAt: 300 });
+  const open = rec('open', { nativeId, runtime: { models: [], resolvedModel: null, resolvedForModel: null, tokens: null, contextWindow: null, costUsd: null, external: true } });
+  repo.insert(ended);
+  repo.insert(rec('other-provider', { provider: 'codex', nativeId }));
+  expect(repo.findByNativeId('claude', nativeId)).toEqual(ended);
+  repo.insert(open);
+  expect(repo.findByNativeId('claude', nativeId)).toEqual(open);
+  expect(repo.findByNativeId('agy', nativeId)).toBeNull();
+});

@@ -12,12 +12,14 @@ export interface Agent {
   link: 'exact' | 'heuristic' | 'none';
   cwd: string | null; diff: DiffStat;
 }
+export type ExternalLiveness = 'live' | 'uncertain' | 'stopped';
 export interface Session {
   id: string;                 // `${provider}:${nativeId}`
   provider: Provider; model: string | null;
   project: string; workspace: string; cwd: string;
   startedAt: number; active: boolean; endedAt: number | null;
   contextPct: number | null; tokens: Tokens | null; agentIds: string[];
+  liveness?: ExternalLiveness;
 }
 export interface LimitWindow { usedPct: number; resetsAt: number | null }
 export interface Limits {
@@ -85,6 +87,8 @@ export type ClientMsg =
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.
   | { type: 'ctlCreate'; requestId: number; provider: Provider; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
   | { type: 'ctlHandoff'; requestId: number; sessionId: string; provider: Provider }
+  | { type: 'ctlExternalResume'; requestId: number; targetId: string; confirm?: boolean }
+  | { type: 'ctlExternalHandoff'; requestId: number; targetId: string; provider: Provider }
   | { type: 'ctlSend'; sessionId: string; text: string; requestId?: number }
   | { type: 'ctlApprove'; sessionId: string; approvalId: string; answer: ApprovalAnswer; requestId?: number }
   | { type: 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart'; sessionId: string; requestId?: number }
@@ -134,6 +138,7 @@ export interface Workspace {
 export interface WorkspaceHistoryEntry {
   sessionId: string; provider: Provider; title: string; firstUserText: string | null;
   endedAt: number; canResume: boolean;
+  source?: 'controlled' | 'external'; targetId?: string; liveness?: ExternalLiveness;
 }
 export interface ControlledSession {
   id: string; provider: Provider; nativeId: string; cwd: string; title: string;
@@ -153,7 +158,7 @@ export interface ControlledSession {
   costUsd: number | null; createdAt: number; endedAt: number | null;
 }
 /** `cli-not-found`: the provider's binary cannot be resolved (`detail` = provider). `unsupported`: outside the provider's capabilities. */
-export type CtlError = 'cli-not-found' | 'invalid-cwd' | 'invalid-input' | 'unknown-session' | 'unknown-workspace' | 'ended' | 'spawn-failed' | 'busy' | 'unsupported';
+export type CtlError = 'cli-not-found' | 'invalid-cwd' | 'invalid-input' | 'unknown-session' | 'unknown-workspace' | 'ended' | 'spawn-failed' | 'busy' | 'unsupported' | 'confirm-required';
 export const DEFAULT_SETTINGS: ServerSettings = {
   stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,
   projectsRoot: '', language: 'en', statuslineBridge: false, claudePath: '', codexPath: '', agyPath: '',

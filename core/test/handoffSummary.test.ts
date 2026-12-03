@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, test, vi } from 'vitest';
-import type { ChatItem } from '../../shared/types';
+import type { ChatItem, ConvLine } from '../../shared/types';
 import {
-  appendHandoffDiff, buildHandoffFallback, capHandoffText, GIT_DIFF_CAP, HANDOFF_TEXT_CAP,
+  appendHandoffDiff, buildExternalHandoffFallback, buildHandoffFallback, capHandoffText, GIT_DIFF_CAP, HANDOFF_TEXT_CAP,
   readWorkspaceDiffSummary,
 } from '../src/sessions/handoffSummary';
 
@@ -312,4 +312,16 @@ test('real git retains stat and early untracked paths when listing exceeds the s
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+});
+
+test('reader fallback takes recent dialogue and unique edited paths without tool output', () => {
+  const lines: ConvLine[] = Array.from({ length: 14 }, (_, seq) => ({
+    seq, ts: seq, kind: seq === 13 ? 'out' : seq % 2 ? 'ai' : 'user', text: 'reader-line-' + seq + '!',
+  }));
+  const diffs = Array.from({ length: 41 }, (_, i) => ({ path: 'edit-' + i + '.ts', added: 1, removed: 0, unified: 'secret output' }));
+  const summary = buildExternalHandoffFallback(lines, [diffs[0], ...diffs]);
+  expect(summary.match(/reader-line-/g)).toHaveLength(12);
+  expect(summary).toContain('Assistant: reader-line-11!');
+  expect(summary).not.toMatch(/reader-line-(0|13)!|secret output/);
+  expect(summary.match(/edit-\d+\.ts/g)).toHaveLength(40);
 });

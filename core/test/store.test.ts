@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '../src/settings';
 import type { ServerMsg, Session } from '../../shared/types';
 import { Store } from '../src/store';
@@ -256,4 +256,33 @@ test.each(['codex', 'agy'] as const)('%s main sessions expire ten minutes after 
   const mtime = start + 10 * minute + 1;
   store.upsertSession(main, mtime, mtime);
   expect(store.snapshot().sessions[1]).toEqual(main);
+});
+
+test('tick expires reader liveness independently of the activity display', () => {
+  const { store } = setup();
+  store.upsertSession({ ...session, active: false, liveness: 'uncertain' }, start, start);
+  store.tick(start + 2 * minute);
+  expect(store.snapshot().sessions[0]).toMatchObject({ active: false, liveness: 'stopped' });
+
+  store.upsertSession({ ...session, provider: 'codex', liveness: 'live' }, start, start, { openToolCall: true });
+  store.tick(start + 2 * minute);
+  expect(store.snapshot().sessions[0]).toMatchObject({ active: true, liveness: 'live' });
+  store.tick(start + 10 * minute);
+  expect(store.snapshot().sessions[0]).toMatchObject({ active: false, liveness: 'uncertain' });
+});
+
+test('a Claude PID disappearing updates both liveness and sidebar activity on tick', () => {
+  const { store, messages } = setup();
+  const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+  try {
+    store.upsertSession(session, start, start, { livePids: [1234] });
+    expect(store.snapshot().sessions[0]).toMatchObject({ active: true, liveness: 'live', endedAt: null });
+    kill.mockImplementation(() => { throw Object.assign(new Error('fixture exited'), { code: 'ESRCH' }); });
+    store.tick(start + minute);
+    expect(messages.at(-1)).toMatchObject({ type: 'session', session: { active: false, liveness: 'uncertain', endedAt: start } });
+    store.tick(start + 2 * minute);
+    expect(messages.at(-1)).toMatchObject({ type: 'session', session: { active: false, liveness: 'stopped', endedAt: start } });
+  } finally {
+    kill.mockRestore();
+  }
 });

@@ -403,3 +403,23 @@ test('providers message updates state', () => {
   t.receive({ type: 'providers', providers: updated });
   expect(store.getSnapshot().providers).toEqual(updated);
 });
+
+test('external hand-off tracks the accepted reader target and matches completion once', async () => {
+  const { t, store } = connected();
+  const done = vi.fn();
+  store.onHandoffDone(done);
+  const targetId = 'claude:reader';
+  const pending = store.request({ type: 'ctlExternalHandoff', targetId, provider: 'codex' });
+  const sent = t.sent.at(-1) as Extract<ClientMsg, { type: 'ctlExternalHandoff' }>;
+  expect(sent).toEqual({ type: 'ctlExternalHandoff', targetId, provider: 'codex', requestId: expect.any(Number) });
+  t.receive({ type: 'ctlReply', ok: true, requestId: sent.requestId, sessionId: targetId });
+  await expect(pending).resolves.toMatchObject({ ok: true });
+  const completion: HandoffDoneMsg = {
+    type: 'handoffDone', requestId: sent.requestId, sourceSessionId: targetId, targetSessionId: 'imported', error: null,
+  };
+  t.receive({ ...completion, sourceSessionId: 'claude:other' });
+  expect(done).not.toHaveBeenCalled();
+  t.receive(completion);
+  t.receive(completion);
+  expect(done).toHaveBeenCalledExactlyOnceWith(completion);
+});

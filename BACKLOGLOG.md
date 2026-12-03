@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 9: external session liveness, resume and hand-off in core
+
+- Commit: see git log: feat(core): resume and hand off external read-only sessions.
+- Writer: Codex Sol high in worktree `p4-t9` (in parallel with Task 8 in the main checkout), 3 rounds; squashed into `v2` (i18n auto-merged with Task 8). Reviewers: Neon high + Claude reviewer-critical, 2 rounds each plus a final fix check. Round 1: 11 + 7 findings (silent resume of a session still running elsewhere via transient PID-file reads, process-check timeouts and mid-check writes; legacy rows deleted after `runtime.external`; own child process matched; shutdown not aborting checks; `ps` truncation; stale cwd on reopen; concurrent resumes; store tick; history cost; bare `powershell.exe`; test gaps); all fixed. Round 2: 3 + 1 new (WMIC missing on Windows 11 hanging the check, mixed confirm flags in the shared promise, unreadable system processes forcing confirmation); fixed in a final round. Final check: no high regressions; 1 medium + 1 low logged in BACKLOG.
+- Tests: vitest 1022 passed, 4 skipped (merged with Task 8); `tsc -b` clean; `npm run e2e` 24 passed.
+
 ## 2026-12-03 — Phase 4 Task 8: composer hand-off action, /handoff and /new
 
 - Commit: see git log: feat(ui): add composer hand-off and app commands.

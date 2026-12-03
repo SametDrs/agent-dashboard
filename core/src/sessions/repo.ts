@@ -12,6 +12,7 @@ const runtimeData = z.object({
   tokens: z.number().nullable(),
   contextWindow: z.number().nullable(),
   costUsd: z.number().nullable(),
+  external: z.literal(true).optional(),
 });
 
 export type SessionRuntimeData = z.infer<typeof runtimeData>;
@@ -40,7 +41,7 @@ const storedChatItem = z.union([
   chatBase.extend({
     kind: z.literal('notice'), code: z.literal('sendFailed'), detail: z.string().optional(),
     error: z.enum(['cli-not-found', 'invalid-cwd', 'invalid-input', 'unknown-session',
-      'unknown-workspace', 'ended', 'spawn-failed', 'busy', 'unsupported']).optional(),
+      'unknown-workspace', 'ended', 'spawn-failed', 'busy', 'unsupported', 'confirm-required']).optional(),
   }),
 ]);
 
@@ -65,15 +66,16 @@ export interface SessionRecord {
 export type SessionPatch = Partial<Omit<SessionRecord, 'id' | 'provider' | 'createdAt'>>;
 
 export interface SessionRepo {
-  insert(rec: SessionRecord): void;
+  insert(rec: SessionRecord, seed?: readonly ChatItem[]): void;
   /** Deletes the session and its chat items (a create whose process never started). */
   remove(id: string): void;
   update(id: string, patch: SessionPatch): void;
   get(id: string): SessionRecord | null;
+  findByNativeId(provider: Provider, nativeId: string): SessionRecord | null;
   /** Sessions with ended_at IS NULL, oldest first. */
   open(): SessionRecord[];
   history(workspaceId: string, query: string): WorkspaceHistoryEntry[];
-  reopen(workspaceId: string, sessionId: string, now: number): boolean;
+  reopen(workspaceId: string, sessionId: string, now: number, external?: { cwd: string; runtime: SessionRuntimeData }): boolean;
   /** `item.seq` is assigned by the caller (lastSeq + 1). */
   appendItem(sessionId: string, item: ChatItem): void;
   /** -1 when the session has no items. */
@@ -125,10 +127,14 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
   const delSession = db.prepare('DELETE FROM controlled_sessions WHERE id = ?');
   const delItems = db.prepare('DELETE FROM chat_items WHERE session_id = ?');
   const get = db.prepare('SELECT * FROM controlled_sessions WHERE id = ?');
+  const byNativeId = db.prepare(`SELECT * FROM controlled_sessions WHERE provider = ? AND native_id = ?
+    ORDER BY ended_at IS NOT NULL, ended_at DESC, updated_at DESC, id ASC LIMIT 1`);
   const open = db.prepare('SELECT * FROM controlled_sessions WHERE ended_at IS NULL ORDER BY created_at ASC, rowid ASC');
   const ended = db.prepare(`SELECT id, provider, native_id, title, ended_at FROM controlled_sessions
     WHERE workspace_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, id ASC`);
   const reopen = db.prepare(`UPDATE controlled_sessions SET ended_at = NULL, updated_at = ?
+    WHERE workspace_id = ? AND id = ? AND ended_at IS NOT NULL`);
+  const reopenExternal = db.prepare(`UPDATE controlled_sessions SET ended_at = NULL, updated_at = ?, cwd = ?, runtime_json = ?
     WHERE workspace_id = ? AND id = ? AND ended_at IS NOT NULL`);
   const append = db.prepare('INSERT INTO chat_items (session_id, seq, ts, json) VALUES (?, ?, ?, ?)');
   const last = db.prepare('SELECT MAX(seq) AS m FROM chat_items WHERE session_id = ?');
@@ -147,12 +153,25 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
     return null;
   }
 
+  function insert(r: SessionRecord) {
+    ins.run(
+      r.id, r.provider, r.nativeId, r.cwd, r.model, r.effort, r.permissionMode, r.parentId, r.title,
+      r.createdAt, r.updatedAt, r.endedAt, r.runtime ? JSON.stringify(r.runtime) : null, r.workspaceId, r.handoffSourceSessionId,
+    );
+  }
+
   return {
-    insert: r => {
-      ins.run(
-        r.id, r.provider, r.nativeId, r.cwd, r.model, r.effort, r.permissionMode, r.parentId, r.title,
-        r.createdAt, r.updatedAt, r.endedAt, r.runtime ? JSON.stringify(r.runtime) : null, r.workspaceId, r.handoffSourceSessionId,
-      );
+    insert: (r, seed) => {
+      if (!seed?.length) { insert(r); return; }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        insert(r);
+        for (const item of seed) append.run(r.id, item.seq, item.ts, JSON.stringify(item));
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
     remove: id => {
       db.exec('BEGIN IMMEDIATE');
@@ -176,6 +195,10 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
       const row = get.get(id) as Row | undefined;
       return row ? toRecord(row) : null;
     },
+    findByNativeId: (provider, nativeId) => {
+      const row = byNativeId.get(provider, nativeId) as Row | undefined;
+      return row ? toRecord(row) : null;
+    },
     open: () => (open.all() as unknown as Row[]).map(toRecord),
     history: (workspaceId, query) => {
       const needle = query.trim().toLowerCase();
@@ -193,7 +216,12 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
       }
       return entries;
     },
-    reopen: (workspaceId, sessionId, now) => Number(reopen.run(now, workspaceId, sessionId).changes) > 0,
+    reopen: (workspaceId, sessionId, now, external) => {
+      const result = external
+        ? reopenExternal.run(now, external.cwd, JSON.stringify(external.runtime), workspaceId, sessionId)
+        : reopen.run(now, workspaceId, sessionId);
+      return Number(result.changes) > 0;
+    },
     appendItem: (sessionId, item) => { append.run(sessionId, item.seq, item.ts, JSON.stringify(item)); },
     lastSeq: sessionId => ((last.get(sessionId) as { m: number | null }).m ?? -1),
     *handoffItems(sessionId) {

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { ChatItem, ControlledSession, HandoffDoneMsg, Provider, ProviderCapabilities } from '../../shared/types';
 import { openAppDb, type AppDb } from '../src/db';
 import { NeedsRestartError, type AdapterEvent, type ApprovalAnswer, type PermissionMode, type ProviderAdapter, type ProviderSession, type StartOptions } from '../src/providers/types';
+import type { ExternalSessionSnapshot } from '../src/sessions/external';
 import { appendHandoffDiff, buildHandoffFallback, HANDOFF_TEXT_CAP } from '../src/sessions/handoffSummary';
 import { approvalSummary, HANDOFF_CAPTURE_MS, SessionManager, TEXT_CAP, type CreateRequest, type SessionManagerOptions } from '../src/sessions/manager';
 import { createSessionRepo, type SessionRepo } from '../src/sessions/repo';
@@ -119,7 +120,7 @@ function makeManager(adapter: Source) {
   return makeManagerWith({ claude: adapter });
 }
 function makeManagerWith(adapters: Partial<Record<Provider, Source>>, log = (_msg: string) => {}, workspaceChanged = () => {},
-  handoffOptions: Partial<Pick<SessionManagerOptions, 'readDiff' | 'handoffDone' | 'publish'>> = {}) {
+  handoffOptions: Partial<SessionManagerOptions> = {}) {
   const m = new SessionManager({
     repo, adapters: { claude: null, codex: null, agy: null, ...adapters }, now: () => ++clock,
     workspaces, workspaceChanged,
@@ -2883,4 +2884,365 @@ test('persists bounded edit path metadata from provider tool events', async () =
     expect.objectContaining({ kind: 'toolResult', editedFiles: ['completed.ts'] }),
     expect.not.objectContaining({ editedFiles: expect.anything() }),
   ]);
+});
+
+test('resumeExternal refuses live, requires confirmation, and resumes lazily after load', async () => {
+  const fake = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const nativeId = 'reader-session-id';
+  const targetId = 'codex:' + nativeId;
+  const snapshot: ExternalSessionSnapshot = {
+    targetId, provider: 'codex', nativeId, cwd, title: 'Reader title', firstUserText: 'reader prompt',
+    mtime: 7, liveness: 'live', lines: [], diffs: [],
+  };
+  const options = { externalLookup: (id: string) => id === targetId ? snapshot : null, externalList: () => [snapshot],
+    checkForeignProcess: async () => null };
+  const manager = makeManagerWith({ codex: fake.adapter }, undefined, undefined, options);
+  expect(await manager.resumeExternal(targetId)).toEqual({ ok: false, error: 'busy' });
+  snapshot.liveness = 'uncertain';
+  expect(await manager.resumeExternal(targetId)).toEqual({ ok: false, error: 'confirm-required' });
+  const confirmed = await manager.resumeExternal(targetId, true);
+  expect(confirmed.ok).toBe(true);
+  if (!confirmed.ok) throw new Error('resume failed');
+  const { sessionId } = confirmed;
+  expect(fake.starts).toHaveLength(0);
+  expect(lastState(sessionId)).toMatchObject({ status: 'idle', live: false });
+  expect(await manager.resumeExternal(targetId, true)).toEqual(confirmed);
+  const workspaceId = lastState(sessionId).workspaceId!;
+  expect(manager.history(workspaceId, '').filter(h => h.targetId === targetId)).toHaveLength(0);
+  expect(manager.end(sessionId)).toBeNull();
+  expect(workspaces.archive(workspaceId)).toBe('archived');
+  expect(await manager.resumeExternal(targetId, true)).toEqual(confirmed);
+  await manager.closeAll();
+  const restored = makeManagerWith({ codex: fake.adapter }, undefined, undefined, options);
+  restored.load();
+  expect(restored.send(sessionId, 'continue')).toBeNull();
+  expect(fake.starts[0].opts).toMatchObject({ resume: true, sessionId: nativeId });
+});
+
+test('external resume rechecks the watcher and foreign processes and cannot commit after shutdown', async () => {
+  const fake = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const snapshot: ExternalSessionSnapshot = {
+    targetId: 'codex:reader-session-id', provider: 'codex', nativeId: 'reader-session-id', cwd, title: 'Reader',
+    firstUserText: null, mtime: 7, liveness: 'uncertain', lines: [], diffs: [],
+  };
+  const checks: ((result: boolean | null) => void)[] = [];
+  const manager = makeManagerWith({ codex: fake.adapter }, undefined, undefined, {
+    externalLookup: () => snapshot, checkForeignProcess: () => new Promise(resolve => checks.push(resolve)),
+  });
+  const first = manager.resumeExternal(snapshot.targetId, true);
+  await Promise.resolve();
+  snapshot.liveness = 'live';
+  checks.shift()!(null);
+  expect(await first).toEqual({ ok: false, error: 'busy' });
+  snapshot.liveness = 'uncertain';
+  const foreign = manager.resumeExternal(snapshot.targetId, true);
+  await Promise.resolve();
+  checks.shift()!(true);
+  expect(await foreign).toEqual({ ok: false, error: 'busy' });
+  const waiting = manager.resumeExternal(snapshot.targetId, true);
+  await Promise.resolve();
+  const closing = manager.closeAll();
+  checks.shift()!(false);
+  await closing;
+  expect((await waiting).ok).toBe(false);
+  expect(repo.open()).toEqual([]);
+});
+
+test('concurrent external resumes seed only the last 200 dialogue lines into one controlled row', async () => {
+  const fake = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const snapshot: ExternalSessionSnapshot = {
+    targetId: 'codex:reader-session-id', provider: 'codex', nativeId: 'reader-session-id', cwd, title: 'Reader',
+    firstUserText: 'reader prompt', mtime: 7, liveness: 'uncertain', diffs: [],
+    lines: Array.from({ length: 202 }, (_, seq) => ({
+      seq, ts: seq, kind: seq === 200 ? 'tool' : seq === 201 ? 'ai' : 'user',
+      text: seq === 201 ? 'x'.repeat(TEXT_CAP + 1) : 'line ' + seq,
+    })),
+  };
+  const manager = makeManagerWith({ codex: fake.adapter }, undefined, undefined, {
+    externalLookup: () => snapshot, externalList: () => [snapshot], checkForeignProcess: async () => false,
+  });
+  const workspace = workspaces.upsert(existingWorkspacePath(cwd)!, 1);
+  expect(manager.history(workspace.id, 'READER PROMPT')).toEqual([
+    expect.objectContaining({ source: 'external', targetId: snapshot.targetId, liveness: 'uncertain' }),
+  ]);
+  const first = await Promise.all([manager.resumeExternal(snapshot.targetId, true), manager.resumeExternal(snapshot.targetId, true)]);
+  expect(first[1]).toEqual(first[0]);
+  expect(repo.open()).toHaveLength(1);
+  const [record] = repo.open();
+  expect(record.runtime?.external).toBe(true);
+  const seeded = items(record.id);
+  expect(seeded).toHaveLength(200);
+  expect(seeded[0]).toMatchObject({ seq: 0, kind: 'user', text: 'line 1' });
+  expect(seeded.at(-1)).toMatchObject({ seq: 199, kind: 'assistant', text: 'x'.repeat(TEXT_CAP), truncated: true });
+});
+
+test('external hand-off uses a capped reader summary and diff and keeps the pending target private', async () => {
+  const target = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const snapshot: ExternalSessionSnapshot = {
+    targetId: 'claude:reader', provider: 'claude', nativeId: 'reader', cwd, title: 'Reader',
+    firstUserText: 'reader prompt', mtime: 7, liveness: 'live', diffs: [],
+    lines: [{ seq: 0, ts: 1, kind: 'user', text: 'reader prompt ' + 'x'.repeat(HANDOFF_TEXT_CAP) }],
+  };
+  const done = vi.fn<(msg: HandoffDoneMsg) => void>();
+  const manager = makeManagerWith({ codex: target.adapter }, undefined, undefined, {
+    externalLookup: () => snapshot, readDiff: async () => 'demo.ts | 1 +', handoffDone: done,
+  });
+  expect(manager.handoffExternal(snapshot.targetId, 'codex', 71)).toBeNull();
+  expect(manager.handoffExternal(snapshot.targetId, 'codex', 72)).toBe('busy');
+  await vi.waitFor(() => expect(target.starts).toHaveLength(1));
+  expect(manager.list()).toEqual([]);
+  expect(done).not.toHaveBeenCalled();
+  const child = target.last();
+  child.init('target-thread');
+  await vi.waitFor(() => expect(done).toHaveBeenCalledWith({
+    type: 'handoffDone', requestId: 71, sourceSessionId: snapshot.targetId, targetSessionId: expect.any(String), error: null,
+  }));
+  expect(child.sent).toHaveLength(1);
+  expect(child.sent[0]).toContain('reader prompt');
+  expect(child.sent[0]).toContain('Workspace diff:');
+  expect(child.sent[0].length).toBeLessThanOrEqual(HANDOFF_TEXT_CAP);
+  expect(manager.list()).toEqual([expect.objectContaining({ handoffSourceSessionId: snapshot.targetId })]);
+});
+
+test('reopening a previously controlled reader session keeps its native id even without stored prompts', async () => {
+  const fake = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const snapshot: ExternalSessionSnapshot = {
+    targetId: 'codex:reader-session-id', provider: 'codex', nativeId: 'reader-session-id', cwd, title: 'Reader',
+    firstUserText: null, mtime: 7, liveness: 'uncertain', lines: [], diffs: [],
+  };
+  const manager = makeManagerWith({ codex: fake.adapter }, undefined, undefined, {
+    externalLookup: () => snapshot, checkForeignProcess: async () => false,
+  });
+  const id = await created(manager, { provider: 'codex' });
+  fake.last().init(snapshot.nativeId);
+  expect(manager.end(id)).toBeNull();
+  expect(await manager.resumeExternal(snapshot.targetId, true)).toEqual({ ok: true, sessionId: id });
+  expect(manager.send(id, 'continue')).toBeNull();
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(2));
+  expect(fake.starts[1].opts).toMatchObject({ resume: true, sessionId: snapshot.nativeId });
+});
+
+test('shutdown aborts an external hand-off diff and reports cancellation once without a target', async () => {
+  const target = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const snapshot: ExternalSessionSnapshot = {
+    targetId: 'claude:reader', provider: 'claude', nativeId: 'reader', cwd, title: 'Reader',
+    firstUserText: null, mtime: 7, liveness: 'live', lines: [], diffs: [],
+  };
+  const done = vi.fn<(msg: HandoffDoneMsg) => void>();
+  let signal: AbortSignal | undefined;
+  const manager = makeManagerWith({ codex: target.adapter }, undefined, undefined, {
+    externalLookup: () => snapshot, handoffDone: done,
+    readDiff: (_cwd, diffSignal) => {
+      signal = diffSignal;
+      return new Promise(() => {});
+    },
+  });
+  expect(manager.handoffExternal(snapshot.targetId, 'codex', 73)).toBeNull();
+  await vi.waitFor(() => expect(signal).toBeDefined());
+  await manager.closeAll();
+  expect(signal?.aborted).toBe(true);
+  expect(done).toHaveBeenCalledExactlyOnceWith({
+    type: 'handoffDone', requestId: 73, sourceSessionId: snapshot.targetId, targetSessionId: null, error: 'ended',
+  });
+  expect(target.starts).toEqual([]);
+  expect(repo.open()).toEqual([]);
+});
+
+function claudeExternal(overrides: Partial<ExternalSessionSnapshot> = {}): ExternalSessionSnapshot {
+  const nativeId = overrides.nativeId ?? '00000000-0000-4000-8000-000000000001';
+  return {
+    targetId: 'claude:' + nativeId, provider: 'claude', nativeId, cwd, title: 'Reader',
+    firstUserText: 'reader prompt', mtime: 7, liveness: 'stopped', lines: [], diffs: [], ...overrides,
+  };
+}
+
+test('an otherwise stopped Claude session requires confirmation when the process check is unknown', async () => {
+  const snapshot = claudeExternal();
+  const manager = makeManagerWith({ claude: fakeAdapter().adapter }, undefined, undefined, {
+    externalLookup: () => snapshot, checkForeignProcess: async () => null,
+  });
+  expect(await manager.resumeExternal(snapshot.targetId)).toEqual({ ok: false, error: 'confirm-required' });
+  expect(repo.open()).toEqual([]);
+});
+
+test.each([
+  { mtime: 8, liveness: 'stopped' },
+  { mtime: 7, liveness: 'uncertain' },
+] as const)('confirmation cannot override new activity or uncertainty seen during the process check (%j)', async changes => {
+  const snapshot = claudeExternal();
+  const manager = makeManagerWith({ claude: fakeAdapter().adapter }, undefined, undefined, {
+    externalLookup: () => snapshot,
+    checkForeignProcess: async () => {
+      Object.assign(snapshot, changes);
+      return false;
+    },
+  });
+  expect(await manager.resumeExternal(snapshot.targetId, true)).toEqual({ ok: false, error: 'busy' });
+  expect(repo.open()).toEqual([]);
+});
+
+test('one process check owns concurrent resumes of a reader target', async () => {
+  const snapshot = claudeExternal();
+  const releases: (() => void)[] = [];
+  const checkForeignProcess = vi.fn(() => new Promise<false>(resolve => releases.push(() => resolve(false))));
+  const manager = makeManagerWith({ claude: fakeAdapter().adapter }, undefined, undefined, {
+    externalLookup: () => snapshot, checkForeignProcess,
+  });
+  const first = manager.resumeExternal(snapshot.targetId);
+  const second = manager.resumeExternal(snapshot.targetId);
+  await vi.waitFor(() => expect(checkForeignProcess).toHaveBeenCalled());
+  releases.shift()!();
+  const result = await first;
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error('expected resume');
+  expect(manager.end(result.sessionId)).toBeNull();
+  for (const release of releases) release();
+  expect(await second).toEqual(result);
+  expect(checkForeignProcess).toHaveBeenCalledTimes(1);
+  expect(repo.open()).toEqual([]);
+});
+
+test.each([false, true])('concurrent reader resumes keep confirmation separate (first confirmed: %s)', async firstConfirmed => {
+  const snapshot = claudeExternal({ liveness: 'uncertain' });
+  let release!: (foreign: false) => void;
+  const processCheck = new Promise<false>(resolve => { release = resolve; });
+  const checkForeignProcess = vi.fn(() => processCheck);
+  const manager = makeManagerWith({ claude: fakeAdapter().adapter }, undefined, undefined, {
+    externalLookup: () => snapshot, checkForeignProcess,
+  });
+  const first = manager.resumeExternal(snapshot.targetId, firstConfirmed);
+  await vi.waitFor(() => expect(checkForeignProcess).toHaveBeenCalled());
+  const second = manager.resumeExternal(snapshot.targetId, !firstConfirmed);
+  release(false);
+
+  const confirmed = await (firstConfirmed ? first : second);
+  const unconfirmed = await (firstConfirmed ? second : first);
+  expect(confirmed).toEqual({ ok: true, sessionId: expect.any(String) });
+  expect(unconfirmed).toEqual({ ok: false, error: expect.stringMatching(/^(confirm-required|busy)$/) });
+  expect(repo.open()).toHaveLength(1);
+});
+
+test('closeAll aborts the in-flight process check and waits for its cleanup', async () => {
+  const snapshot = claudeExternal();
+  let signal: AbortSignal | undefined;
+  let finish!: () => void;
+  const manager = makeManagerWith({ claude: fakeAdapter().adapter }, undefined, undefined, {
+    externalLookup: () => snapshot,
+    checkForeignProcess: (...args: [string, AbortSignal?]) => {
+      signal = args[1];
+      return new Promise<null>(resolve => { finish = () => resolve(null); });
+    },
+  });
+  const pending = manager.resumeExternal(snapshot.targetId);
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  const finished = vi.fn();
+  const closing = manager.closeAll().then(finished);
+  try {
+    await Promise.resolve();
+    expect(signal?.aborted).toBe(true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(finished).not.toHaveBeenCalled();
+  } finally {
+    finish();
+    await closing;
+  }
+  expect(await pending).toEqual({ ok: false, error: 'spawn-failed' });
+  expect(repo.open()).toEqual([]);
+});
+
+test('external lookup leaves an open legacy row and its chat intact across load', async () => {
+  const snapshot = claudeExternal();
+  const fake = fakeAdapter();
+  const options = { externalLookup: () => snapshot, checkForeignProcess: async () => false };
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined, undefined, options);
+  const id = await created(manager);
+  repo.update(id, { nativeId: snapshot.nativeId, workspaceId: null, cwd: 'invalid legacy cwd' });
+  repo.appendItem(id, { seq: 0, ts: 1, kind: 'user', text: 'legacy chat' });
+  expect(await manager.resumeExternal(snapshot.targetId)).toEqual({ ok: true, sessionId: id });
+  await manager.closeAll();
+  const restored = makeManagerWith({ claude: fake.adapter }, undefined, undefined, options);
+  restored.load();
+  expect(repo.get(id)).toMatchObject({ workspaceId: null, cwd: 'invalid legacy cwd' });
+  expect(repo.get(id)?.runtime?.external).toBeUndefined();
+  expect(items(id)).toEqual([expect.objectContaining({ text: 'legacy chat' })]);
+});
+
+test('reusing a fresh app-created row does not turn its first send into a resume', async () => {
+  const fake = fakeAdapter();
+  const snapshot = claudeExternal();
+  const options = { externalLookup: () => snapshot, checkForeignProcess: async () => false };
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined, undefined, options);
+  const id = await created(manager);
+  snapshot.nativeId = id;
+  expect(await manager.resumeExternal(snapshot.targetId)).toEqual({ ok: true, sessionId: id });
+  await manager.closeAll();
+  const restored = makeManagerWith({ claude: fake.adapter }, undefined, undefined, options);
+  restored.load();
+  expect(restored.send(id, 'first prompt')).toBeNull();
+  expect(fake.starts.at(-1)?.opts.resume).toBe(false);
+  expect(repo.get(id)?.runtime?.external).toBeUndefined();
+});
+
+test('external reopen uses the reader cwd and leaves the old workspace archived', async () => {
+  const fake = fakeAdapter();
+  const newCwd = join(dir, 'reader cwd');
+  mkdirSync(newCwd);
+  const snapshot = claudeExternal({ cwd: newCwd });
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined, undefined, {
+    externalLookup: () => snapshot, checkForeignProcess: async () => false,
+  });
+  const id = await created(manager);
+  fake.last().init(snapshot.nativeId);
+  const oldWorkspaceId = repo.get(id)!.workspaceId!;
+  expect(manager.end(id)).toBeNull();
+  expect(workspaces.archive(oldWorkspaceId)).toBe('archived');
+  expect(await manager.resumeExternal(snapshot.targetId)).toEqual({ ok: true, sessionId: id });
+  const reopened = repo.get(id)!;
+  expect(reopened.cwd).toBe(newCwd);
+  expect(reopened.runtime?.external).toBe(true);
+  expect(workspaces.get(reopened.workspaceId!)?.path).toBe(newCwd);
+  expect(workspaces.get(oldWorkspaceId)?.archived).toBe(true);
+  expect(manager.send(id, 'continue')).toBeNull();
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(2));
+  expect(fake.starts[1].opts).toMatchObject({ cwd: newCwd, resume: true, sessionId: snapshot.nativeId });
+});
+
+test('a rejected external reopen leaves the ended row and workspaces unchanged', async () => {
+  const fake = fakeAdapter();
+  const newCwd = join(dir, 'reader cwd');
+  mkdirSync(newCwd);
+  const snapshot = claudeExternal({ cwd: newCwd });
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined, undefined, {
+    externalLookup: () => snapshot, checkForeignProcess: async () => false,
+    repo: { ...repo, reopen: () => false },
+  });
+  const id = await created(manager);
+  fake.last().init(snapshot.nativeId);
+  expect(manager.end(id)).toBeNull();
+  const before = repo.get(id)!;
+  expect(workspaces.archive(before.workspaceId!)).toBe('archived');
+  const priorWorkspaces = workspaces.list();
+  expect(await manager.resumeExternal(snapshot.targetId)).toEqual({ ok: false, error: 'unknown-session' });
+  expect(repo.get(id)).toEqual(before);
+  expect(workspaces.list()).toEqual(priorWorkspaces);
+});
+
+test('a stopped Claude session passes validation and resumes without confirmation after a clear process check', async () => {
+  const snapshot = claudeExternal();
+  const manager = makeManagerWith({ claude: fakeAdapter().adapter }, undefined, undefined, {
+    externalLookup: () => snapshot, externalList: () => [snapshot], checkForeignProcess: async () => false,
+  });
+  const workspace = workspaces.upsert(existingWorkspacePath(cwd)!, 1);
+  snapshot.nativeId = 'short';
+  expect(manager.history(workspace.id, '')).toEqual([expect.objectContaining({ canResume: false })]);
+  expect(await manager.resumeExternal(snapshot.targetId)).toEqual({ ok: false, error: 'unsupported' });
+  snapshot.nativeId = claudeExternal().nativeId;
+  snapshot.cwd = join(cwd, 'missing');
+  expect(await manager.resumeExternal(snapshot.targetId)).toEqual({ ok: false, error: 'invalid-cwd' });
+  snapshot.cwd = cwd;
+  const missing = makeManagerWith({}, undefined, undefined, {
+    externalLookup: () => snapshot, checkForeignProcess: async () => false,
+  });
+  expect(await missing.resumeExternal(snapshot.targetId)).toEqual({ ok: false, error: 'cli-not-found', detail: 'claude' });
+  expect(await manager.resumeExternal(snapshot.targetId)).toEqual({ ok: true, sessionId: expect.any(String) });
 });

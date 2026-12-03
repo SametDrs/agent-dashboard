@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { ChatItem } from '../../../shared/types';
+import type { ChatItem, ConvLine, FileDiff } from '../../../shared/types';
 import { boundedEditedFiles, EDITED_FILE_LIMIT } from '../providers/types';
 
 export const HANDOFF_TEXT_CAP = 12_000;
 export const GIT_DIFF_TIMEOUT_MS = 3_000;
 export const GIT_DIFF_CAP = 2_000;
 
+type Dialogue = { label: string; text: string };
 const DIALOGUE_LIMIT = 12;
 const FILE_LIST_CAP = HANDOFF_TEXT_CAP / 2;
 const EMPTY_CONTEXT = 'No recent conversation was recorded.';
@@ -31,7 +32,7 @@ function callPaths(item: Extract<ChatItem, { kind: 'tool' }>): string[] {
 
 /** Consumes stored items newest first. */
 export function buildHandoffFallback(items: Iterable<ChatItem>): string {
-  const dialogue: { label: string; text: string }[] = [];
+  const dialogue: Dialogue[] = [];
   const results = new Map<string, string[] | null>();
   const paths = new Set<string>();
   function addPaths(files: string[]) {
@@ -65,12 +66,27 @@ export function buildHandoffFallback(items: Iterable<ChatItem>): string {
     }
   }
 
+  return formatFallback(dialogue, [...paths]);
+}
+
+export function buildExternalHandoffFallback(lines: readonly ConvLine[], diffs: readonly FileDiff[]): string {
+  const dialogue: Dialogue[] = [];
+  for (let i = lines.length - 1; i >= 0 && dialogue.length < DIALOGUE_LIMIT; i--) {
+    const { kind, text } = lines[i];
+    if ((kind === 'user' || kind === 'ai') && text.trim()) {
+      dialogue.push({ label: kind === 'user' ? 'User: ' : 'Assistant: ', text });
+    }
+  }
+  return formatFallback(dialogue, boundedEditedFiles(diffs.map(file => file.path)));
+}
+
+function formatFallback(dialogue: Dialogue[], paths: string[]): string {
   let fileList = '\n\nEdited files:';
   for (const path of paths) {
     const line = '\n- ' + path;
     if (fileList.length + line.length <= FILE_LIST_CAP) fileList += line;
   }
-  if (paths.size === 0) fileList = '';
+  if (paths.length === 0) fileList = '';
 
   let remaining = HANDOFF_TEXT_CAP - fileList.length;
   const messages: string[] = [];

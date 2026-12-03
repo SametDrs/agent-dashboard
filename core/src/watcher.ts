@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -13,13 +13,15 @@ import { ClaudeTranscript, readClaudeSessionFile, readSubagentMeta, type ClaudeL
 import { CodexRollout } from './readers/codex';
 import type { TranscriptModel } from './readers/model';
 import { readStatusline } from './readers/statusline';
+import { classifyExternalLiveness, isLivePid, type ExternalSessionMetadata, type ExternalSessionSnapshot } from './sessions/external';
 import { Store } from './store';
 import { JsonlTail } from './util/jsonlTail';
 import { toWorkspace } from './util/workspace';
+import { normalizeWorkspacePath } from './workspaces/path';
 
 const week = 7 * 24 * 60 * 60_000;
 type AgentInput = Parameters<Store['upsertAgent']>[0];
-type SessionInput = { session: Session; mtime?: number };
+type SessionInput = { session: Session; mtime?: number; evidence?: Parameters<Store['upsertSession']>[3] };
 type Statusline = NonNullable<ReturnType<typeof readStatusline>>;
 
 export function localDay(time: number): string {
@@ -39,12 +41,14 @@ function summarize(model: TranscriptModel) {
 }
 
 interface Transcript {
+  file: string;
   id: string;
   provider: Provider;
   parent: string | null;
   cwd: string | null;
   model: ClaudeTranscript | CodexRollout | AgyModel;
   fields: ReturnType<typeof summarize>;
+  firstUserText: string | null;
   tail?: JsonlTail;
   identity: string;
   mtime: number;
@@ -88,12 +92,6 @@ function within(root: string, file: string) {
   return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
 
-function livePid(pid: number) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM'; }
-}
-
 // The nearest existing ancestor also observes providers first installed after startup.
 function watchAnchor(dir: string) {
   while (!existsSync(dir) && dir !== path.dirname(dir)) dir = path.dirname(dir);
@@ -119,6 +117,7 @@ export class DashboardWatcher {
   private readonly meta = new Map<string, SubagentMeta>();
   private readonly status = new Map<string, Statusline>();
   readonly targets = new Map<string, Transcript>();
+  private externalTargets = new Set<string>();
   private sessions = new Map<string, SessionInput>();
   private agents = new Map<string, AgentInput>();
   private limits: Partial<Limits> = {};
@@ -240,6 +239,7 @@ export class DashboardWatcher {
     if (kind === 'live') {
       const live = readClaudeSessionFile(file);
       if (live) this.lives.set(file, live);
+      // Claude can leave a partial write while the last known PID is still live.
       return;
     }
     if (kind === 'meta') {
@@ -263,10 +263,10 @@ export class DashboardWatcher {
       const subagent = kind === 'claude' && path.basename(path.dirname(file)) === 'subagents';
       const model = kind === 'agy' ? new AgyModel() : kind === 'claude' ? new ClaudeTranscript() : new CodexRollout();
       entry = {
-        id: kind === 'codex' ? '' : kind + ':' + (subagent ? stem.slice('agent-'.length) : stem),
+        file, id: kind === 'codex' ? '' : kind + ':' + (subagent ? stem.slice('agent-'.length) : stem),
         parent: subagent ? 'claude:' + path.basename(path.dirname(path.dirname(file))) : null,
         provider: kind, model, fields: summarize(model), tail: kind === 'agy' ? undefined : new JsonlTail(file),
-        cwd: null, identity, mtime, days: {},
+        cwd: null, identity, mtime, days: {}, firstUserText: null,
       };
     }
     // Subscribers need the full page again when lines they already hold changed.
@@ -302,6 +302,9 @@ export class DashboardWatcher {
     }
     entry.mtime = mtime;
     entry.fields = summarize(entry.model);
+    if (resend || entry.firstUserText === null) {
+      entry.firstUserText = entry.model.conv().find(line => line.kind === 'user')?.text ?? null;
+    }
     this.transcripts.set(file, entry);
     if (!cached) this.daily.update(file, mtime, entry.days, kind);
     if (entry.id) changes.set(entry.id, resend || !!changes.get(entry.id));
@@ -309,6 +312,13 @@ export class DashboardWatcher {
 
   private reconcile() {
     const lives = new Map(Array.from(this.lives.values(), l => ['claude:' + l.sessionId, l]));
+    const pids = new Map<string, number[]>();
+    for (const live of this.lives.values()) {
+      const id = 'claude:' + live.sessionId;
+      const previous = pids.get(id);
+      if (previous) previous.push(live.pid);
+      else pids.set(id, [live.pid]);
+    }
     const contexts = new Map<string, Statusline>();
     let newest: Statusline | undefined;
     for (const s of this.status.values()) {
@@ -332,11 +342,13 @@ export class DashboardWatcher {
     }
     const links = linkAgents(input);
     const sessions = new Map<string, SessionInput>();
+    const externalTargets = new Set<string>();
     const agents = new Map<string, AgentInput>();
     const session = (id: string, provider: Provider, live?: ClaudeLive, t?: Transcript) => {
       const cwd = live?.cwd ?? t?.cwd ?? '';
-      const active = !!live && livePid(live.pid);
-      sessions.set(id, { mtime: provider === 'claude' ? undefined : t?.mtime, session: {
+      const livePids = pids.get(id);
+      const active = livePids?.some(isLivePid) ?? false;
+      sessions.set(id, { mtime: t?.mtime, evidence: { livePids, lastLiveAt: live?.updatedAt, openToolCall: t?.fields.openToolCall }, session: {
         id, provider, cwd, project: '', workspace: '', ...(cwd ? toWorkspace(cwd, this.home) : {}),
         active, endedAt: active ? null : t?.mtime ?? live?.updatedAt ?? null,
         model: t?.fields.model ?? null, startedAt: live?.startedAt ?? (t?.fields.startedAt || t?.mtime || 0),
@@ -344,12 +356,13 @@ export class DashboardWatcher {
         tokens: t?.fields.tokens ?? null, agentIds: [],
       } });
     };
-    for (const [id, live] of lives) session(id, 'claude', live, this.targets.get(id));
+    for (const [id, live] of lives) session(id, 'claude', live);
     for (const [file, t] of this.transcripts) {
       if (!t.id) continue;
       const link = links.get(t.id);
       if (!t.parent && !link?.isSubagent) {
-        if (!sessions.has(t.id)) session(t.id, t.provider, undefined, t);
+        externalTargets.add(t.id);
+        session(t.id, t.provider, lives.get(t.id), t);
         continue;
       }
       const parent = t.parent ?? link?.sessionId ?? null;
@@ -363,6 +376,7 @@ export class DashboardWatcher {
         startedAt: t.fields.startedAt || t.mtime, lastEventAt, finished, endedAt: finished ? lastEventAt : null,
       });
     }
+    this.externalTargets = externalTargets;
     for (const a of agents.values()) if (a.sessionId) sessions.get(a.sessionId)?.session.agentIds.push(a.id);
     const removedParents = new Set<string>();
     for (const id of this.sessions.keys()) {
@@ -375,7 +389,7 @@ export class DashboardWatcher {
     const now = Date.now();
     for (const [id, s] of sessions) {
       s.session.agentIds.sort();
-      if (!isDeepStrictEqual(this.sessions.get(id), s)) this.store.upsertSession(s.session, s.mtime, now);
+      if (!isDeepStrictEqual(this.sessions.get(id), s)) this.store.upsertSession(s.session, s.mtime, now, s.evidence);
     }
     for (const [id, a] of agents) {
       const previous = this.agents.get(id);
@@ -393,6 +407,112 @@ export class DashboardWatcher {
     this.publishDaily();
     // The wire protocol has no agentRemoved message.
     if (removedAgent) this.store.emit('msg', this.store.snapshot());
+  }
+
+  externalSnapshot(targetId: string): ExternalSessionSnapshot | null {
+    const target = this.targets.get(targetId);
+    if (this.stopped || !target || !this.externalTargets.has(targetId)) return null;
+    let mtime: number | undefined;
+    try {
+      const stat = lstatSync(target.file);
+      if (!stat.isFile() || target.identity !== stat.ino + ':' + stat.birthtimeMs) return null;
+      mtime = stat.mtimeMs;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    }
+    if (target.provider === 'agy' && mtime !== undefined) {
+      try {
+        const wal = lstatSync(target.file + '-wal');
+        if (wal.isFile()) mtime = Math.max(mtime, wal.mtimeMs);
+      } catch { /* A closed DB typically has no WAL. */ }
+    }
+    let livenessMtime = mtime;
+    let lives: ClaudeLive[] = [];
+    if (target.provider === 'claude') {
+      const current = this.currentClaudeLives();
+      lives = current.lives;
+      if (current.unreadable) livenessMtime = undefined;
+    }
+    const live = this.readerLive(target, lives);
+    const metadata = this.readerMetadata(target, mtime, live, Date.now(), livenessMtime);
+    return { ...metadata, lines: target.model.conv().slice(), diffs: target.model.diffs() };
+  }
+
+  externalSnapshots(): ExternalSessionSnapshot[] {
+    if (this.stopped) return [];
+    const now = Date.now();
+    const lives = [...this.lives.values()];
+    return [...this.externalTargets].flatMap(id => {
+      const target = this.targets.get(id);
+      if (!target) return [];
+      const live = this.readerLive(target, lives);
+      return [{
+        ...this.readerMetadata(target, target.mtime, live, now, target.mtime),
+        lines: target.model.conv().slice(), diffs: target.model.diffs(),
+      }];
+    });
+  }
+
+  externalHistory(workspaceKey: string): ExternalSessionMetadata[] {
+    if (this.stopped) return [];
+    const now = Date.now();
+    const active = new Map<string, ClaudeLive>();
+    for (const live of this.lives.values()) {
+      if (!active.has(live.sessionId) && isLivePid(live.pid)) active.set(live.sessionId, live);
+    }
+    const history: ExternalSessionMetadata[] = [];
+    for (const id of this.externalTargets) {
+      const target = this.targets.get(id);
+      if (!target) continue;
+      const live = target.provider === 'claude' ? active.get(id.slice(7)) : undefined;
+      const cwd = live?.cwd || target.cwd;
+      if (cwd && normalizeWorkspacePath(cwd)?.key === workspaceKey) {
+        history.push(this.readerMetadata(target, target.mtime, live, now, target.mtime));
+      }
+    }
+    return history;
+  }
+
+  private currentClaudeLives(): { lives: ClaudeLive[]; unreadable: boolean } {
+    try {
+      const lives: ClaudeLive[] = [];
+      let unreadable = false;
+      for (const file of readdirSync(this.roots.claudeSessions, { withFileTypes: true })) {
+        if (!file.isFile() || !/^\d+\.json$/u.test(file.name)) continue;
+        const filename = path.join(this.roots.claudeSessions, file.name);
+        const live = readClaudeSessionFile(filename);
+        if (live) lives.push(live);
+        else {
+          unreadable = true;
+          const cached = this.lives.get(filename);
+          if (cached) lives.push(cached);
+        }
+      }
+      return { lives, unreadable };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { lives: [], unreadable: false };
+      return { lives: [...this.lives.values()], unreadable: true };
+    }
+  }
+
+  private readerLive(target: Transcript, lives: ClaudeLive[]): ClaudeLive | undefined {
+    if (target.provider !== 'claude') return undefined;
+    const nativeId = target.id.slice(7);
+    return lives.find(entry => entry.sessionId === nativeId && isLivePid(entry.pid));
+  }
+
+  private readerMetadata(target: Transcript, mtime: number | undefined, live: ClaudeLive | undefined, now: number,
+    livenessMtime: number | undefined): ExternalSessionMetadata {
+    const { id: targetId, provider, fields, firstUserText } = target;
+    const nativeId = targetId.slice(provider.length + 1);
+    const cwd = live?.cwd || target.cwd;
+    return {
+      targetId, provider, nativeId, cwd,
+      title: fields.task || (cwd && path.basename(cwd)) || nativeId,
+      firstUserText, mtime: mtime ?? target.mtime,
+      liveness: classifyExternalLiveness({ provider, now, mtime: livenessMtime, livePid: !!live,
+        finished: fields.finished, openToolCall: fields.openToolCall }),
+    };
   }
 
   publishDaily() {

@@ -9,7 +9,7 @@ type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
 /** Timeline of one subscribed controlled session. */
 export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string }
 export type CtlReply = Extract<ServerMsg, { type: 'ctlReply' }>;
-type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
+type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlExternalResume' | 'ctlExternalHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
   | 'ctlWorkspaceList' | 'ctlWorkspaceRecent' | 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive'
   | 'ctlWorkspaceHistory' | 'ctlHistoryResume';
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -268,7 +268,9 @@ export function createCoreStore(transport: Transport) {
           pendingRequests.delete(requestId);
           reject(new Error('timeout'));
         }, requestTimeoutMs);
-        pendingRequests.set(requestId, { resolve, reject, timer, ...(message.type === 'ctlHandoff' && { handoffSource: message.sessionId }) });
+        const handoffSource = message.type === 'ctlHandoff' ? message.sessionId
+          : message.type === 'ctlExternalHandoff' ? message.targetId : undefined;
+        pendingRequests.set(requestId, { resolve, reject, timer, handoffSource });
         transport.send({ ...message, requestId } as ClientMsg);
       });
     },

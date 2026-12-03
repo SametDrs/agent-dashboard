@@ -9,6 +9,7 @@ export interface WorkspaceRepo {
   get(id: string): Workspace | null;
   upsert(folder: NormalizedWorkspacePath, now: number): Workspace;
   attachSession(sessionId: string, folder: NormalizedWorkspacePath, now: number): string;
+  attachSession(sessionId: string, folder: NormalizedWorkspacePath, now: number, commit: (workspaceId: string) => boolean): string | null;
   rename(id: string, name: string): Workspace | null;
   archive(id: string): 'archived' | 'missing' | 'busy';
   touch(id: string, now: number): void;
@@ -51,6 +52,25 @@ export function createWorkspaceRepo(appDb: AppDb): WorkspaceRepo {
     return toWorkspace(row);
   }
 
+  function attachSession(sessionId: string, folder: NormalizedWorkspacePath, now: number): string;
+  function attachSession(sessionId: string, folder: NormalizedWorkspacePath, now: number, commit: (workspaceId: string) => boolean): string | null;
+  function attachSession(sessionId: string, folder: NormalizedWorkspacePath, now: number, commit?: (workspaceId: string) => boolean): string | null {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const { id } = upsert(folder, now);
+      if (!attach.run(id, sessionId).changes) throw new Error('Session is missing');
+      if (commit && !commit(id)) {
+        db.exec('ROLLBACK');
+        return null;
+      }
+      db.exec('COMMIT');
+      return id;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* keep the original error */ }
+      throw error;
+    }
+  }
+
   return {
     list: () => (list.all() as unknown as WorkspaceRow[]).map(toWorkspace),
     get: id => {
@@ -58,18 +78,7 @@ export function createWorkspaceRepo(appDb: AppDb): WorkspaceRepo {
       return row ? toWorkspace(row) : null;
     },
     upsert,
-    attachSession: (sessionId, folder, now) => {
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        const { id } = upsert(folder, now);
-        if (!attach.run(id, sessionId).changes) throw new Error('Session is missing');
-        db.exec('COMMIT');
-        return id;
-      } catch (error) {
-        try { db.exec('ROLLBACK'); } catch { /* keep the original error */ }
-        throw error;
-      }
-    },
+    attachSession,
     rename: (id, name) => {
       const row = rename.get(name, id) as WorkspaceRow | undefined;
       return row ? toWorkspace(row) : null;

@@ -430,21 +430,27 @@ export class CoreHub {
         case 'ctlHistoryResume':
           answer(this.workspaceReply(msg));
           return;
-        case 'ctlCreate': {
+        case 'ctlCreate':
+        case 'ctlExternalResume': {
           const { requestId } = msg;
-          manager.create(msg).then(
+          const result = msg.type === 'ctlCreate' ? manager.create(msg) : manager.resumeExternal(msg.targetId, msg.confirm);
+          result.then(
             r => answer(r.ok
               ? { type: 'ctlReply', requestId, ok: true, sessionId: r.sessionId }
               : { type: 'ctlReply', requestId, ok: false, error: r.error, ...(r.detail !== undefined ? { detail: r.detail } : {}) }),
             error => {
-              console.error('CoreHub: create failed:', error);
+              console.error(`CoreHub: ${msg.type} failed:`, error);
               answer({ type: 'ctlReply', requestId, ok: false, error: 'spawn-failed' });
             });
           return;
         }
-        case 'ctlHandoff': {
-          const { requestId, sessionId, provider } = msg;
-          const error = manager.handoff(sessionId, provider, requestId);
+        case 'ctlHandoff':
+        case 'ctlExternalHandoff': {
+          const { requestId, provider } = msg;
+          const sessionId = msg.type === 'ctlHandoff' ? msg.sessionId : msg.targetId;
+          const error = msg.type === 'ctlHandoff'
+            ? manager.handoff(sessionId, provider, requestId)
+            : manager.handoffExternal(sessionId, provider, requestId);
           answer(error === null
             ? { type: 'ctlReply', requestId, ok: true, sessionId }
             : { type: 'ctlReply', requestId, ok: false, error, ...(error === 'cli-not-found' && { detail: provider }) });
@@ -484,7 +490,7 @@ export class CoreHub {
     } catch (error) {
       // A throwing manager call (e.g. a database error) must still answer the request.
       console.error(`CoreHub: ${msg.type} failed:`, error);
-      if (msg.type === 'ctlHandoff') answer({ type: 'ctlReply', requestId: msg.requestId, ok: false, error: 'spawn-failed' });
+      if (msg.type === 'ctlHandoff' || msg.type === 'ctlExternalHandoff') answer({ type: 'ctlReply', requestId: msg.requestId, ok: false, error: 'spawn-failed' });
       else if (requestId !== undefined) this.send(client, { type: 'ctlReply', requestId, ok: false, detail: error instanceof Error ? error.message : String(error) });
     }
   }
@@ -547,6 +553,8 @@ export class CoreHub {
       chat: this.pushChat,
       delta: this.pushDelta,
       handoffDone: this.broadcast,
+      externalLookup: targetId => this.watcher?.externalSnapshot(targetId) ?? null,
+      externalList: workspaceKey => this.watcher?.externalHistory(workspaceKey) ?? [],
     });
     this.manager.load();
     this.store.applySettings(this.settings);
