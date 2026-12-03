@@ -5,6 +5,8 @@ import { AgyUsagePoller, runAgyUsage } from './agyUsage';
 import { installBridge, uninstallBridge } from './bridge/statusline';
 import { DailyTokens } from './daily';
 import { openAppDb, type AppDb } from './db';
+import { startSessionMcpServer, type SessionMcpServer } from './mcp/server';
+import { registerAgentTools } from './mcp/tools';
 import { paths, type Paths } from './paths';
 import { bridgeBackupPath } from './process/recoverBridge';
 import { createAgyAdapter } from './providers/agy/adapter';
@@ -65,7 +67,7 @@ function lowerBound(lines: ConvLine[], seq: number) {
   return lo;
 }
 
-/** Transport-agnostic core: any number of CoreClients, no sockets, no Electron. */
+/** Core client messages are transport-agnostic. Provider tools use the local MCP listener. */
 export class CoreHub {
   readonly store: Store;
   private readonly home: string;
@@ -86,6 +88,7 @@ export class CoreHub {
   private codex: { command: string; adapter: ProviderAdapter } | undefined;
   private fixedAgy: ProviderAdapter | undefined;
   private manager: SessionManager | undefined;
+  private mcp: SessionMcpServer | undefined;
   private ready = false;
   private owner = false;
   /** The bridge state the user asked for; settings.statuslineBridge turns true only once installed. */
@@ -360,7 +363,7 @@ export class CoreHub {
       else if (!provider?.available) inactiveReason = 'cli-not-found';
       else {
         const policy = rolePolicy(role, provider);
-        if (!policy.ok) inactiveReason = policy.error;
+        if (!policy.ok || (role.effort !== null && !provider.efforts.includes(role.effort))) inactiveReason = 'unsupported-role-policy';
       }
       return { ...role, inactiveReason };
     }) ?? [];
@@ -646,16 +649,20 @@ export class CoreHub {
     this.signal = signal;
     mkdirSync(this.dataDir, { recursive: true });
     await cleanClaudeMcpConfigs(this.claudeMcpTempDir);
+    signal.throwIfAborted();
     this.db = openAppDb(this.dataDir);
     this.workspaces = createWorkspaceRepo(this.db);
     this.roles = createRoleRepo(this.db);
     this.settings = loadSettings(this.db);
     this.bridgeWanted = this.settings.statuslineBridge;
-    this.manager = new SessionManager({
+    const manager = this.manager = new SessionManager({
       repo: createSessionRepo(this.db),
       agents: createAgentRepo(this.db),
       roles: () => this.roleViews(),
       spawnSettings: () => this.settings!,
+      issueMcpLease: (parentId, generation) => this.mcp?.issue(parentId, generation),
+      mcpAvailable: () => this.mcp !== undefined,
+      nativeSubagents: () => this.settings!.nativeSubagents,
       agentRunChanged: agent => this.broadcast({ type: 'agentRun', agent }),
       workspaces: this.workspaces,
       workspaceChanged: this.publishWorkspaces,
@@ -667,8 +674,17 @@ export class CoreHub {
       externalLookup: targetId => this.watcher?.externalSnapshot(targetId) ?? null,
       externalList: workspaceKey => this.watcher?.externalHistory(workspaceKey) ?? [],
     });
-    this.manager.setEnabledProviders(this.settings.enabledProviders);
-    this.manager.load();
+    manager.setEnabledProviders(this.settings.enabledProviders);
+    manager.load();
+    signal.throwIfAborted();
+    const mcp = await startSessionMcpServer((server, parentId, generation, leaseSignal) => {
+      registerAgentTools(server, manager, { parentId, generation }, leaseSignal);
+    }).catch(() => undefined);
+    if (signal.aborted) {
+      await mcp?.close();
+      signal.throwIfAborted();
+    }
+    this.mcp = mcp;
     this.store.applySettings(this.settings);
     this.daily = new DailyTokens(path.join(this.dataDir, 'daily-tokens.json'));
     this.watcher = new DashboardWatcher(this.roots, this.home, this.store, this.daily, this.stream);
@@ -695,6 +711,7 @@ export class CoreHub {
     const attempt = async (fn: () => unknown) => {
       try { await fn(); } catch (error) { errors.push(error); }
     };
+    const closeMcp = attempt(() => this.mcp?.close());
     // Cancel hand-offs immediately and keep the db open until the provider processes have closed.
     const manager = this.manager;
     const closeManager = attempt(() => manager?.closeAll());
@@ -710,7 +727,7 @@ export class CoreHub {
       this.owner = false;
       await attempt(() => uninstallBridge(this.roots.statuslinePs1, this.backup));
     }
-    await closeManager;
+    await Promise.all([closeMcp, closeManager]);
     await attempt(() => this.stopAgyPolling());
     await attempt(() => this.watcher?.close());
     await attempt(() => this.daily?.save());

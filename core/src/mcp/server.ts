@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -12,6 +13,7 @@ import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 export interface McpLease {
   readonly url: string;
   readonly bearerToken: string;
+  readonly signal: AbortSignal;
   revoke(): Promise<void>;
 }
 
@@ -84,6 +86,12 @@ async function waitForAll(work: Promise<void>[]): Promise<void> {
   for (const result of results) {
     if (result.status === 'rejected') throw result.reason;
   }
+}
+
+const requestSignals = new AsyncLocalStorage<AbortSignal>();
+
+export function mcpRequestSignal(): AbortSignal | undefined {
+  return requestSignals.getStore();
 }
 
 function destroySoon(socket: Duplex): void {
@@ -189,11 +197,20 @@ export async function startSessionMcpServer(
     res.once('close', () => lease.responses.delete(res));
 
     async function serve(transport: Transport): Promise<void> {
-      const response = await transport.handleRequest(request, { parsedBody: body });
-      if (!res.destroyed && CLOSE_SOCKET_STATUSES.has(response.status)) {
-        closeAfterResponse(req.socket, res);
+      const disconnected = new AbortController();
+      const cancel = () => { if (!res.writableFinished) disconnected.abort(); };
+      res.once('close', cancel);
+      if (res.destroyed) cancel();
+      try {
+        const response = await requestSignals.run(disconnected.signal,
+          () => transport.handleRequest(request, { parsedBody: body }));
+        if (!res.destroyed && CLOSE_SOCKET_STATUSES.has(response.status)) {
+          closeAfterResponse(req.socket, res);
+        }
+        await respond(res, response);
+      } finally {
+        res.off('close', cancel);
       }
-      await respond(res, response);
     }
 
     if (session) return serve(session);
@@ -326,7 +343,7 @@ export async function startSessionMcpServer(
         },
       };
       routes.set(path, lease);
-      return { url: `http://${host}${path}`, bearerToken, revoke: lease.revoke };
+      return { url: `http://${host}${path}`, bearerToken, signal: lease.abort.signal, revoke: lease.revoke };
     },
     close() {
       if (closePromise) return closePromise;

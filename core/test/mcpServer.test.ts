@@ -5,7 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { afterEach, expect, test, vi } from 'vitest';
-import { startSessionMcpServer, type McpLease } from '../src/mcp/server';
+import { mcpRequestSignal, startSessionMcpServer, type McpLease } from '../src/mcp/server';
 
 vi.mock('node:http', async importOriginal => {
   const http = await importOriginal<typeof import('node:http')>();
@@ -35,6 +35,7 @@ function listenerFor(url: string | URL) {
 }
 
 function openRequest(url: string | URL, method: string, headers: TestHeaders, signal?: AbortSignal, realTcp = false) {
+  let disconnect = () => outgoing.destroy();
   const rawHeaders = Object.entries(headers).flatMap(([name, value]) => {
     if (value === undefined) return [];
     return Array.isArray(value) ? value.flatMap(item => [name, item]) : [name, String(value)];
@@ -46,6 +47,7 @@ function openRequest(url: string | URL, method: string, headers: TestHeaders, si
     createConnection: realTcp ? undefined : () => {
       const [client, peer] = duplexPair();
       listenerFor(url).emit('connection', peer);
+      disconnect = () => { peer.destroy(); return outgoing.destroy(); };
       return client;
     },
   });
@@ -53,7 +55,7 @@ function openRequest(url: string | URL, method: string, headers: TestHeaders, si
     outgoing.once('response', resolve);
     outgoing.once('error', reject);
   });
-  return { outgoing, response };
+  return { outgoing, response, disconnect: () => disconnect() };
 }
 
 function auth(lease: McpLease) {
@@ -141,6 +143,40 @@ async function rawExchange(lease: McpLease, bytes: string): Promise<string> {
     client.destroy();
   }
 }
+
+test('disconnect aborts an in-flight tool without revoking its lease', async () => {
+  const called = vi.fn();
+  const cancelled = vi.fn();
+  const server = await startSessionMcpServer(mcp => {
+    mcp.registerTool('scope', {}, async () => {
+      const signal = mcpRequestSignal()!;
+      called();
+      if (!signal.aborted) await once(signal, 'abort');
+      cancelled();
+      return { content: [] };
+    });
+  });
+  try {
+    const lease = server.issue('parent', 1);
+    const connection = await connect(lease);
+    try {
+      const { outgoing, response, disconnect } = openRequest(lease.url, 'POST', postHeaders(lease, connection.sessionId));
+      outgoing.end(toolCall);
+      const incoming = await response;
+      const closed = watchDisconnect(incoming);
+      await vi.waitFor(() => expect(called).toHaveBeenCalledOnce());
+      disconnect();
+      await closed;
+      await vi.waitFor(() => expect(cancelled).toHaveBeenCalledOnce());
+      expect(lease.signal.aborted).toBe(false);
+      expect((await connection.client.listTools()).tools.map(tool => tool.name)).toEqual(['scope']);
+    } finally {
+      await connection.client.close();
+    }
+  } finally {
+    await server.close();
+  }
+});
 
 test('rejects foreign host, origin, credential and MCP session id', async () => {
   const called = vi.fn();

@@ -52,10 +52,15 @@ export type AgentState = 'pending-approval' | 'starting' | 'running' | 'waiting'
 export type AgentFailure = 'approval-denied' | 'approval-expired' | 'cancelled' | 'interrupted'
   | 'provider-disabled' | 'cli-not-found' | 'unsupported-role-policy' | 'spawn-failed'
   | 'worktree-unavailable' | 'turn-failed';
-export interface AgentRunView {
-  id: string; parentId: string; sessionId: string | null; workspaceId: string;
+export interface AgentStatusResult {
+  id: string; state: AgentState; result: string | null; error: AgentFailure | null;
+}
+export type AgentToolError = SpawnError | 'unknown-agent' | 'agent-not-ready' | 'cancelled' | 'internal';
+export type OrchestrationAvailability = 'available' | 'checking' | 'unsupported-cli' | 'local-server-unavailable' | 'child-session';
+export interface AgentRunView extends AgentStatusResult {
+  parentId: string; sessionId: string | null; workspaceId: string;
   roleId: string; role: string; provider: Provider; taskPreview: string;
-  state: AgentState; result: string | null; error: AgentFailure | null; updatedAt: number;
+  updatedAt: number;
 }
 
 export interface ServerSettings {
@@ -210,6 +215,7 @@ export interface ControlledSession {
   effort: string | null; permissionMode: PermissionMode; status: CtlStatus;
   /** A provider process is attached. false = resumed lazily (`--resume`) on the next send or restart. */
   live: boolean;
+  orchestration?: OrchestrationAvailability;
   models: { value: string; label: string }[]; efforts: string[]; pending: PendingApproval[];
   capabilities: ProviderCapabilities;
   /** Context usage the CLI last reported (phase 3 `usage`); null until known. */

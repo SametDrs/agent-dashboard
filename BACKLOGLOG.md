@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 Task 7: Dashboard MCP tools
+
+- Commit: see git log: feat: add Dashboard MCP tools for child agents.
+- Writer: Codex Sol high. Review: Neon high + reviewer-critical, blind, in parallel with the Task 8 write.
+- Earlier fix commits: Task 5 (15 findings fixed, 1 skipped as documented in CONST), Task 6 (two blind reviews, 9 findings fixed; Neon round 2 found no new high/medium).
+- Tests: targeted suites 505 passed; `npx tsc -b` clean. Full suite deferred to phase end.
+
 ## 2026-12-04 — Phase 5 Task 6: spawn reservations and approval
 
 - Commit: see git log: feat: add spawn reservations and approval policy.

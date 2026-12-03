@@ -9,6 +9,7 @@ import { runAgyUsage } from '../src/agyUsage';
 import * as bridge from '../src/bridge/statusline';
 import { openAppDb, type AppDb } from '../src/db';
 import { CoreHub } from '../src/hub';
+import * as mcpServer from '../src/mcp/server';
 import { paths } from '../src/paths';
 import * as binaries from '../src/providers/resolveBinary';
 import { resolveAgyBinary } from '../src/providers/resolveBinary';
@@ -534,6 +535,21 @@ async function createSession(client: Conn, requestId = 1) {
   expect(reply).toMatchObject({ requestId, ok: true });
   return reply.sessionId!;
 }
+
+test('publishes orchestration availability and falls back when the MCP listener cannot bind', async () => {
+  await startClaudeHub('new-session.ndjson');
+  const client = await connect();
+  const id = await createSession(client);
+  expect(await waitCtl(client, s => s.id === id && s.status === 'starting')).toMatchObject({ orchestration: 'checking' });
+  expect(await waitCtl(client, s => s.id === id && s.status === 'idle')).toMatchObject({ orchestration: 'available' });
+  await hub!.stop();
+
+  vi.spyOn(mcpServer, 'startSessionMcpServer').mockRejectedValueOnce(new Error('bind failed'));
+  await startClaudeHub('new-session.ndjson');
+  const fallback = await connect();
+  const fallbackId = await createSession(fallback);
+  expect(await waitCtl(fallback, s => s.id === fallbackId && s.status === 'idle')).toMatchObject({ orchestration: 'local-server-unavailable' });
+});
 
 test('ctlRoleSpawn validates input and publishes its reservation and approval on reconnect', async () => {
   await startClaudeHub('new-session.ndjson');
