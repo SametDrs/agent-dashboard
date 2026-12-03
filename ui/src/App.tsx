@@ -9,6 +9,7 @@ import {
 } from './components/SessionGrid';
 import type { SessionEntry } from './components/SessionGrid';
 import { ChatView } from './components/ChatView';
+import { ComposerStateContext, useComposerState } from './components/composerState';
 import { NewSession } from './components/NewSession';
 import { Settings } from './components/Settings';
 import { PendingBadge, Sidebar } from './components/Sidebar';
@@ -249,9 +250,19 @@ function AppBody() {
   const chatId = requestedOpenSession && !requestedWorkspace
     ? requestedOpenSession.id : showReader && !requestedWorkspace ? null : sessionId;
   const activeSessionId = chatId === sessionId ? sessionId : null;
+  const chatSession = openSessions.find(item => item.id === chatId);
   const links = useMemo(() => controlledLinks(openSessions), [openSessions]);
-  const pickReader = (id: string | null) => { setRequestedTab(null); setShowReader(true); setSelectedId(id); };
-  const pickSession = (id: string) => setRequestedTab({ type: 'session', id });
+  // Explicit navigation invalidates the current chat before React commits the next view.
+  const visibleChat = useRef({ id: chatId });
+  const pickReader = (id: string | null) => { visibleChat.current = { id: null }; setRequestedTab(null); setShowReader(true); setSelectedId(id); };
+  function pickWorkspace(id: string) {
+    if (id !== workspaceId) visibleChat.current = { id: null };
+    setRequestedTab({ type: 'workspace', id });
+  }
+  function pickSession(id: string) {
+    if (id !== chatId) visibleChat.current = { id: null };
+    setRequestedTab({ type: 'session', id });
+  }
   // Pending approvals of all controlled sessions, oldest first.
   const pendingAll = useMemo(
     () => openSessions.flatMap(item => item.pending.map(approval => ({ ...approval, sessionId: item.id }))).sort((a, b) => a.createdAt - b.createdAt),
@@ -263,9 +274,24 @@ function AppBody() {
   function selectSessionFromDialog(id: string, resumed = false) {
     // The history action retains the controlled state from when Resume was clicked.
     const resume = resumed ? { previousSession: controlled.find(item => item.id === id) } : undefined;
+    if (id !== chatId) visibleChat.current = { id: null };
     setRequestedTab({ type: 'session', id, requestEpoch: snapshotEpoch, resume });
     closeDialog();
   }
+
+  useLayoutEffect(() => {
+    const id = awaitingOpenSession ? null : chatId;
+    if (visibleChat.current.id !== id) visibleChat.current = { id };
+  }, [chatId, awaitingOpenSession, requestedTab, showReader]);
+
+  const composerState = useComposerState({
+    connected, snapshotEpoch, controlled,
+    captureNavigation(sourceId) {
+      const origin = visibleChat.current;
+      // Returning to the same source does not restore an earlier attempt's navigation.
+      return targetId => { if (origin.id === sourceId && visibleChat.current === origin) pickSession(targetId); };
+    },
+  });
 
   const historyOpen = historyWorkspace !== undefined;
   useLayoutEffect(() => {
@@ -380,7 +406,7 @@ function AppBody() {
       <main tabIndex={-1}>
         <div className="dashboard-top">
           <WorkspaceBar workspaces={workspaces} controlled={controlled} connected={connected}
-            workspaceId={workspaceId} sessionId={activeSessionId} onWorkspace={id => setRequestedTab({ type: 'workspace', id })}
+            workspaceId={workspaceId} sessionId={activeSessionId} onWorkspace={pickWorkspace}
             onSession={pickSession} onNew={() => setDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
             onHistory={() => { if (workspace) setDialog({ type: 'history', workspaceId: workspace.id }); }} />
           <LimitCards limits={limits} now={now} threshold={threshold}
@@ -390,7 +416,12 @@ function AppBody() {
         <div className="workspace-chat" id="workspace-session-panel" hidden={!chatId}
           role={activeSessionId ? 'tabpanel' : undefined}
           aria-labelledby={activeSessionId ? `workspace-session-${activeSessionId}` : undefined}>
-          {chatId && <ChatView key={chatId} sessionId={chatId} onSettings={openSettings} />}
+          {chatId && <ComposerStateContext.Provider value={composerState}>
+            <ChatView key={chatId} sessionId={chatId} onSettings={openSettings} onNew={() => {
+              const sourceWorkspace = workspaces.find(item => item.id === chatSession?.workspaceId);
+              setDialog({ type: 'new', initialCwd: sourceWorkspace?.path ?? chatSession?.cwd ?? '' });
+            }} />
+          </ComposerStateContext.Provider>}
         </div>
         {!chatId && <>
           <SessionHeader selected={selected} active={active} onOpen={id => setDialog({ type: 'session', id, tab: 'conv' })} />

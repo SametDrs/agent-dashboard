@@ -289,6 +289,12 @@ export const en = {
   'composer.model': 'Model',
   'composer.effort': 'Effort',
   'composer.permission': 'Permissions',
+  'composer.handoff': 'Hand off to {provider}',
+  'composer.handoffPending': 'Hand-off in progress…',
+  'composer.handoffNeedsAsk': '{provider} does not support Ask permissions.',
+  'composer.handoffSameProvider': 'Choose a different provider for the hand-off.',
+  'composer.handoffUsage': 'Use /handoff <claude|codex|agy>.',
+  'composer.newUsage': 'Use /new without arguments.',
 } as const;
 
 export type MessageKey = keyof typeof en;

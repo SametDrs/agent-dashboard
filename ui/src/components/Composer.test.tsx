@@ -1,15 +1,264 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
-import { request } from '../coreStore';
-import { Composer } from './Composer';
+import type { HandoffDoneMsg, ProviderInfo } from '@shared/types';
+import { onHandoffDone, request } from '../coreStore';
+import type { CtlReply } from '../coreStore';
+import { LanguageContext } from '../i18n';
+import { Composer, parseComposerCommand } from './Composer';
+import { useComposerState } from './composerState';
 import { controlledSession } from './testSession';
 
 vi.mock('../coreStore', () => ({
   send: vi.fn(),
   request: vi.fn(async () => ({ type: 'ctlReply', requestId: 1, ok: true })),
+  onHandoffDone: vi.fn(),
 }));
 
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+const codex: ProviderInfo = { provider: 'codex', available: true, efforts: [], capabilities: controlledSession().capabilities };
+const done: HandoffDoneMsg = { type: 'handoffDone', requestId: 1, sourceSessionId: 'c1', targetSessionId: 'c2', error: null };
+
+function listenForHandoff() {
+  const listeners = new Set<(message: HandoffDoneMsg) => void>();
+  vi.mocked(onHandoffDone).mockImplementation(notify => {
+    listeners.add(notify);
+    return () => { listeners.delete(notify); };
+  });
+  return (message: HandoffDoneMsg) => listeners.forEach(notify => notify(message));
+}
+
+function enter(text: string) {
+  const box = screen.getByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.change(box, { target: { value: text } });
+  fireEvent.keyDown(box, { key: 'Enter' });
+  return box;
+}
+
+test.each(['menu', 'slash command'])('handoff %s uses ctlHandoff and selects the target only for the accepted request', async route => {
+  const emit = listenForHandoff();
+  const onHandoff = vi.fn();
+  render(<Composer session={controlledSession()} providers={[codex]} onSettings={() => {}} onHandoff={onHandoff} />);
+  await act(async () => {
+    if (route === 'menu') {
+      fireEvent.click(screen.getByLabelText('Session menu'));
+      fireEvent.click(screen.getByRole('button', { name: 'Hand off to Codex' }));
+    } else enter('/handoff CoDeX');
+  });
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlHandoff', sessionId: 'c1', provider: 'codex' });
+  await act(async () => {
+    emit({ ...done, requestId: 99 });
+    emit({ ...done, sourceSessionId: 'c9' });
+  });
+  expect(onHandoff).not.toHaveBeenCalled();
+  await act(async () => { emit(done); });
+  await act(async () => { emit(done); });
+  expect(onHandoff).toHaveBeenCalledExactlyOnceWith('c2');
+});
+
+test('/new opens the preset dialog callback and unsupported app syntax stays local', () => {
+  const onNew = vi.fn();
+  render(<Composer session={controlledSession()} onSettings={() => {}} onNew={onNew} />);
+  enter('/new');
+  expect(onNew).toHaveBeenCalledOnce();
+  for (const text of ['/handoff', '/handoff codex extra', '/handoff other', '/new extra']) {
+    const box = enter(text);
+    expect(box.value).toBe(text);
+    expect(screen.getByRole('alert').textContent).toMatch(/\/new|\/handoff/);
+  }
+  expect(onNew).toHaveBeenCalledOnce();
+  expect(request).not.toHaveBeenCalled();
+});
+
+test('provider commands keep their send route', async () => {
+  render(<Composer session={controlledSession()} onSettings={() => {}} />);
+  await act(async () => { enter('/compact'); });
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlSend', sessionId: 'c1', text: '/compact' });
+});
+
+test('the parser reserves only exact app command names', () => {
+  expect(parseComposerCommand(' /handoff\tCLAUDE ')).toEqual({ type: 'handoff', provider: 'claude' });
+  for (const text of ['/new-project', '/handoff-now codex', '/NEW', 'explain /handoff']) {
+    expect(parseComposerCommand(text)).toEqual({ type: 'send', text });
+  }
+});
+
+test.each(['/handoff\ncodex', '/new\n', '/new\r\nextra'])('multiline text %j is sent to the provider', async text => {
+  const onNew = vi.fn();
+  render(<Composer session={controlledSession()} providers={[codex]} onSettings={() => {}} onNew={onNew} />);
+  await act(async () => { enter(text); });
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlSend', sessionId: 'c1', text: text.replaceAll('\r\n', '\n').trim() });
+  expect(onNew).not.toHaveBeenCalled();
+});
+
+test('a hand-off without a provider snapshot surfaces the disconnection from request', async () => {
+  vi.mocked(request).mockRejectedValueOnce(new Error('disconnected'));
+  render(<Composer session={controlledSession()} providers={[]} onSettings={() => {}} />);
+  await act(async () => { enter('/handoff codex'); });
+  expect(screen.getByRole('alert').textContent).toBe('The core is not connected.');
+  expect(screen.queryByRole('button', { name: 'Open Settings' })).toBeNull();
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlHandoff', sessionId: 'c1', provider: 'codex' });
+});
+
+test.each([
+  ['en', 'Choose a different provider for the hand-off.'],
+  ['tr', 'Devretmek için farklı bir sağlayıcı seç.'],
+] as const)('handing off to the source provider explains the restriction in %s', (language, message) => {
+  render(<LanguageContext.Provider value={language}><Composer session={controlledSession()} onSettings={() => {}} /></LanguageContext.Provider>);
+  enter('/handoff claude');
+  expect(screen.getByRole('alert').textContent).toBe(message);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['/handoff', '/handoff <claude|codex|agy> komutunu kullan.'],
+  ['/new extra', '/new komutunu tek başına kullan.'],
+])('Turkish usage for %s uses the informal register', (command, message) => {
+  render(<LanguageContext.Provider value="tr"><Composer session={controlledSession()} onSettings={() => {}} /></LanguageContext.Provider>);
+  enter(command);
+  expect(screen.getByRole('alert').textContent).toBe(message);
+});
+
+test('pending hand-off disables Send across remounts and keeps Stop usable', async () => {
+  const session = controlledSession({ status: 'running', handoffPending: true });
+  const { unmount } = render(<Composer session={session} onSettings={() => {}} />);
+  unmount();
+  render(<Composer session={session} onSettings={() => {}} />);
+  enter('a draft');
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true);
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Stop' })); });
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlInterrupt', sessionId: 'c1' });
+});
+
+test('capture has an accessible status and clears it on completion', () => {
+  const session = controlledSession({ handoffPending: true });
+  const { rerender } = render(<Composer session={session} onSettings={() => {}} />);
+  expect(screen.getByRole('status').textContent).toBe('Hand-off in progress…');
+  rerender(<Composer session={{ ...session, handoffPending: false }} onSettings={() => {}} />);
+  expect(screen.queryByText('Hand-off in progress…')).toBeNull();
+});
+
+test('unavailable and unsupported targets cannot be selected from the menu or slash command', () => {
+  const providers: ProviderInfo[] = [
+    { ...codex, provider: 'claude' }, { ...codex, available: false },
+    { ...codex, provider: 'agy', capabilities: { ...codex.capabilities, permissionModes: ['bypass'] } },
+  ];
+  render(<Composer session={controlledSession()} providers={providers} onSettings={() => {}} />);
+  fireEvent.click(screen.getByLabelText('Session menu'));
+  expect(screen.queryByRole('button', { name: 'Hand off to Claude' })).toBeNull();
+  for (const name of ['Hand off to Codex', 'Hand off to agy']) {
+    expect(screen.getByRole<HTMLButtonElement>('button', { name }).disabled).toBe(true);
+  }
+  for (const text of ['/handoff codex', '/handoff agy', '/handoff claude']) {
+    expect(enter(text).value).toBe(text);
+    expect(screen.getByRole('alert')).toBeTruthy();
+  }
+  expect(request).not.toHaveBeenCalled();
+});
+
+test('disabled hand-off targets give separate reasons for an unavailable CLI and missing ask support', () => {
+  render(<Composer session={controlledSession()} onSettings={() => {}} providers={[
+    { ...codex, available: false },
+    { ...codex, provider: 'agy', capabilities: { ...codex.capabilities, permissionModes: ['bypass'] } },
+  ]} />);
+  fireEvent.click(screen.getByLabelText('Session menu'));
+  const cli = screen.getByRole('button', { name: 'Hand off to Codex' });
+  const ask = screen.getByRole('button', { name: 'Hand off to agy' });
+  expect(cli.getAttribute('title')).toMatch(/Codex CLI was not found/);
+  expect(ask.getAttribute('title')).toMatch(/agy does not support Ask permissions/);
+});
+
+test('hand-off locks both entry points until acceptance and preserves a refused command', async () => {
+  listenForHandoff();
+  let accept!: (reply: CtlReply) => void;
+  vi.mocked(request).mockReturnValueOnce(new Promise(resolve => { accept = resolve; }));
+  render(<Composer session={controlledSession()} providers={[codex]} onSettings={() => {}} />);
+  const box = enter('/handoff codex');
+  fireEvent.keyDown(box, { key: 'Enter' });
+  fireEvent.click(screen.getByLabelText('Session menu'));
+  fireEvent.click(screen.getByRole('button', { name: 'Hand off to Codex' }));
+  expect(request).toHaveBeenCalledOnce();
+  await act(async () => { accept({ type: 'ctlReply', requestId: 1, ok: false, error: 'busy' }); });
+  expect(box.value).toBe('/handoff codex');
+  expect(screen.getByRole('alert').textContent).toContain('session is busy');
+});
+
+test('acceptance keeps hand-off entry points locked before the pending session update commits', async () => {
+  const emit = listenForHandoff();
+  const onHandoff = vi.fn();
+  const onNew = vi.fn();
+  render(<Composer session={controlledSession()} providers={[codex]} onSettings={() => {}} onHandoff={onHandoff} onNew={onNew} />);
+  await act(async () => { enter('/handoff codex'); });
+  enter('/new');
+  expect(onNew).not.toHaveBeenCalled();
+  enter('/handoff codex');
+  fireEvent.click(screen.getByLabelText('Session menu'));
+  const handoff = screen.getByRole<HTMLButtonElement>('button', { name: 'Hand off to Codex' });
+  expect(handoff.disabled).toBe(true);
+  fireEvent.click(handoff);
+  expect(request).toHaveBeenCalledOnce();
+  await act(async () => { emit(done); });
+  expect(onHandoff).toHaveBeenCalledExactlyOnceWith('c2');
+});
+
+test('a completion error uses the ctl error path even when the reply and completion arrive together', async () => {
+  const emit = listenForHandoff();
+  const onHandoff = vi.fn();
+  const onSettings = vi.fn();
+  let accept!: (reply: CtlReply) => void;
+  vi.mocked(request).mockReturnValueOnce(new Promise(resolve => { accept = resolve; }));
+  render(<Composer session={controlledSession()} providers={[codex]} onSettings={onSettings} onHandoff={onHandoff} />);
+  enter('/handoff codex');
+  await act(async () => {
+    accept({ type: 'ctlReply', requestId: 1, ok: true });
+    emit({ ...done, targetSessionId: null, error: 'cli-not-found', detail: 'codex' });
+  });
+  expect(screen.getByRole('alert').textContent).toContain('Codex');
+  fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+  expect(onSettings).toHaveBeenCalledOnce();
+  expect(onHandoff).not.toHaveBeenCalled();
+});
+
+test.each(['Stop', 'End session', 'Model'] as const)('a newer %s failure replaces an older hand-off failure', async command => {
+  const emit = listenForHandoff();
+  let refuse!: (reply: CtlReply) => void;
+  const refusal = new Promise<CtlReply>(resolve => { refuse = resolve; });
+  vi.mocked(request).mockImplementation(async message =>
+    message.type === 'ctlHandoff' ? { type: 'ctlReply', requestId: 1, ok: true } : refusal);
+  render(<Composer session={controlledSession({ status: 'running' })} providers={[codex]} onSettings={() => {}} />);
+  if (command === 'Model') fireEvent.change(screen.getByLabelText(command), { target: { value: 'opus' } });
+  await act(async () => { enter('/handoff codex'); });
+  if (command === 'End session') fireEvent.click(screen.getByLabelText('Session menu'));
+  if (command !== 'Model') fireEvent.click(screen.getByRole('button', { name: command }));
+  await act(async () => { emit({ ...done, error: 'cli-not-found', detail: 'codex', targetSessionId: null }); });
+  expect(screen.getByRole('alert').textContent).toContain('Codex CLI was not found.');
+  expect(screen.getByRole('button', { name: 'Open Settings' })).toBeTruthy();
+  await act(async () => { refuse({ type: 'ctlReply', requestId: 2, ok: false, error: 'busy' }); });
+  expect(screen.getByRole('alert').textContent).toBe('The session is busy. Try again in a moment.');
+  expect(screen.queryByRole('button', { name: 'Open Settings' })).toBeNull();
+});
+
+test('clearing an untouched failure or the last draft leaves no registry entry', () => {
+  const { result } = renderHook(() => useComposerState());
+  act(() => { result.current.setFailure('c1', null); });
+  expect(result.current.sessions.size).toBe(0);
+  act(() => { result.current.setDraft('c1', 'a draft'); });
+  expect(result.current.sessions.get('c1')?.draft).toBe('a draft');
+  act(() => { result.current.setDraft('c1', ''); });
+  expect(result.current.sessions.size).toBe(0);
+});
+
+test('acceptance preserves text edited during the request', async () => {
+  listenForHandoff();
+  let accept!: (reply: CtlReply) => void;
+  vi.mocked(request).mockReturnValueOnce(new Promise(resolve => { accept = resolve; }));
+  render(<Composer session={controlledSession()} providers={[codex]} onSettings={() => {}} />);
+  const box = enter('/handoff codex');
+  fireEvent.change(box, { target: { value: 'new draft' } });
+  await act(async () => { accept({ type: 'ctlReply', requestId: 1, ok: true }); });
+  expect(box.value).toBe('new draft');
+});
 
 test('Enter sends ctlSend, Shift+Enter does not', async () => {
   render(<Composer session={controlledSession()} onSettings={() => {}} />);
@@ -38,6 +287,33 @@ test('bypass needs confirmation', () => {
   fireEvent.change(screen.getByLabelText('Permissions'), { target: { value: 'bypass' } });
   fireEvent.click(screen.getByRole('button', { name: 'Turn on full auto' }));
   expect(request).toHaveBeenCalledWith({ type: 'ctlSet', sessionId: 'c1', permissionMode: 'bypass' });
+});
+
+test('capture dismisses full-auto confirmation without reopening it when capture finishes', () => {
+  const session = controlledSession();
+  const { rerender } = render(<Composer session={session} onSettings={() => {}} />);
+  fireEvent.change(screen.getByLabelText('Permissions'), { target: { value: 'bypass' } });
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+  rerender(<Composer session={{ ...session, handoffPending: true }} onSettings={() => {}} />);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  rerender(<Composer session={session} onSettings={() => {}} />);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+test.each(['Escape', 'outside click', 'End refusal'])('the session menu closes on %s', async dismissal => {
+  render(<Composer session={controlledSession()} onSettings={() => {}} />);
+  const summary = screen.getByLabelText('Session menu');
+  const menu = summary.closest('details')!;
+  fireEvent.click(summary);
+  expect(menu.open).toBe(true);
+  if (dismissal === 'Escape') fireEvent.keyDown(document, { key: 'Escape' });
+  else if (dismissal === 'outside click') fireEvent.click(screen.getByRole('textbox'));
+  else {
+    vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: false, error: 'busy' });
+    fireEvent.click(screen.getByRole('button', { name: 'End session' }));
+    expect(await screen.findByRole('alert')).toBeTruthy();
+  }
+  expect(menu.open).toBe(false);
 });
 
 test('model and effort changes send ctlSet', () => {

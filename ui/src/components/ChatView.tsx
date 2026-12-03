@@ -14,9 +14,16 @@ export function formatTokenCount(value: number) {
   return Number.isInteger(k) ? `${k}k` : `${k.toFixed(1)}k`;
 }
 
-export function ChatView({ sessionId, onSettings }: { sessionId: string; onSettings: () => void }) {
+interface ChatViewProps {
+  sessionId: string;
+  onSettings: () => void;
+  onNew?: () => void;
+  onHandoff?: (sessionId: string) => void;
+}
+
+export function ChatView({ sessionId, onSettings, onNew, onHandoff }: ChatViewProps) {
   const t = useT();
-  const { controlled, chat, connected, snapshotEpoch } = useCore();
+  const { controlled, chat, connected, snapshotEpoch, providers } = useCore();
   const session = controlled.find(item => item.id === sessionId);
   const state = chat[sessionId];
   const items = state?.items ?? [];
@@ -88,7 +95,7 @@ export function ChatView({ sessionId, onSettings }: { sessionId: string; onSetti
       <div className="chat-approvals" data-slot="approvals" aria-label={t('chat.approvals')}>
         {session.pending.map(approval => <ApprovalCard key={approval.id} approval={approval} provider={session.provider} />)}
       </div>
-      <Composer session={session} onSettings={onSettings} />
+      <Composer key={sessionId} session={session} onSettings={onSettings} providers={providers} providersKnown={connected} onNew={onNew} onHandoff={onHandoff} />
     </section>
   );
 }

@@ -342,12 +342,14 @@
   .cdetail-title{margin-top:4px;color:var(--muted)}
   .chat-approvals:empty{display:none}
   .composer{display:grid;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .composer-status:empty{position:absolute}
   .composer textarea{width:100%;resize:vertical;min-height:52px;max-height:200px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;color:var(--text);font:13px Inter,system-ui,sans-serif;padding:8px 10px}
   .cbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
   .cspace{flex:1}
   .cmenu{position:relative}
   .cmenu summary{list-style:none;cursor:pointer;padding:4px 10px;color:var(--muted);border:1px solid var(--line);border-radius:8px}
-  .cmenu[open] .btn{position:absolute;right:0;bottom:34px;white-space:nowrap}
+  .cmenu-actions{position:absolute;z-index:1;right:0;bottom:calc(100% + 6px);display:grid;gap:4px;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:8px;white-space:nowrap}
+  .cmenu-actions .btn{text-align:left}
 
   /* ---------- approvals ---------- */
   .pendbadge{position:fixed;top:12px;left:200px;z-index:25;background:#f5a52422;border:1px solid var(--warn);color:var(--warn);font:600 12px var(--mono);padding:3px 10px;border-radius:99px;cursor:pointer;animation:p 1.4s infinite}

@@ -1,16 +1,17 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
-import type { Agent, ControlledSession, Session, Workspace } from '@shared/types';
+import type { Agent, ControlledSession, HandoffDoneMsg, Session, Workspace } from '@shared/types';
 import { App } from './App';
 import { controlledSession } from './components/testSession';
-import { initialDashState, request, useCore } from './coreStore';
+import { initialDashState, onHandoffDone, request, useCore } from './coreStore';
 import type { CtlReply } from './coreStore';
 
 vi.mock('./coreStore', async importOriginal => ({
   ...await importOriginal<typeof import('./coreStore')>(),
   useCore: vi.fn(),
   request: vi.fn(),
+  onHandoffDone: vi.fn(),
 }));
 
 const settings = { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects/' };
@@ -46,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.mocked(request).mockReset();
+  vi.mocked(onHandoffDone).mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -162,6 +164,309 @@ function controlledWith(id: string, title: string, pending: { id: string; create
     pending: pending.map(p => ({ ...p, sessionId: id, tool: 'Bash', kind: 'tool', summary: `run ${p.id}`, detail: '', canAllowSession: false })),
   });
 }
+
+function handoffFixture() {
+  const source = controlledWith('c1', 'Source', []);
+  const other = controlledWith('c2', 'Other', []);
+  const target = { ...controlledWith('target', 'Hand-off target', []), provider: 'codex' as const, handoffSourceSessionId: source.id };
+  const snapshot = {
+    ...initialDashState, settings, connected: true, workspaces: [firstWorkspace], controlled: [source, other],
+    providers: [{ provider: 'codex' as const, available: true, efforts: [], capabilities: source.capabilities }],
+  };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  const listeners = new Set<(message: HandoffDoneMsg) => void>();
+  vi.mocked(onHandoffDone).mockImplementation(notify => {
+    listeners.add(notify);
+    return () => { listeners.delete(notify); };
+  });
+  let accept!: (reply: CtlReply) => void;
+  vi.mocked(request).mockReturnValueOnce(new Promise(resolve => { accept = resolve; }));
+  const ok = { type: 'ctlReply', requestId: 4, ok: true } satisfies CtlReply;
+  const done: HandoffDoneMsg = { type: 'handoffDone', requestId: ok.requestId, sourceSessionId: source.id, targetSessionId: target.id, error: null };
+  return {
+    source, other, target, snapshot, ok, listeners,
+    reply: (reply: CtlReply = ok) => act(async () => { accept(reply); }),
+    complete: (message: Partial<HandoffDoneMsg> = {}) => act(async () => { listeners.forEach(notify => notify({ ...done, ...message })); }),
+  };
+}
+
+function handoffFromComposer() {
+  const box = screen.getByRole('textbox', { name: 'Message' });
+  fireEvent.change(box, { target: { value: '/handoff codex' } });
+  fireEvent.keyDown(box, { key: 'Enter' });
+}
+
+test('/new opens the preset dialog for the source workspace', () => {
+  const source = { ...controlledWith('c1', 'Source', []), workspaceId: secondWorkspace.id, cwd: secondWorkspace.path };
+  vi.mocked(useCore).mockReturnValue({
+    ...initialDashState, settings, connected: true, workspaces: [firstWorkspace, secondWorkspace], controlled: [source],
+  });
+  render(<App />);
+  fireEvent.click(screen.getByRole('tab', { name: 'Second folder' }));
+  const box = screen.getByRole('textbox', { name: 'Message' });
+  fireEvent.change(box, { target: { value: '/new' } });
+  fireEvent.keyDown(box, { key: 'Enter' });
+  const dialog = screen.getByRole('dialog', { name: 'New session' });
+  expect(within(dialog).getByLabelText<HTMLInputElement>('Folder').value).toBe(secondWorkspace.path);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test.each(['stays', 'switches', 'returns'] as const)('selects the hand-off target only when the user %s on the source', async navigation => {
+  const source = controlledWith('c1', 'Source', []);
+  const other = controlledWith('c2', 'Other', []);
+  const target = { ...controlledWith('c3', 'Hand-off target', []), provider: 'codex' as const, handoffSourceSessionId: source.id };
+  const snapshot = {
+    ...initialDashState, settings, connected: true, workspaces: [firstWorkspace], controlled: [source, other],
+    providers: [{ provider: 'codex' as const, available: true, efforts: [], capabilities: source.capabilities }],
+  };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  let accept!: (reply: CtlReply) => void;
+  vi.mocked(request).mockReturnValueOnce(new Promise(resolve => { accept = resolve; }));
+  const listeners = new Set<(message: HandoffDoneMsg) => void>();
+  vi.mocked(onHandoffDone).mockImplementation(notify => {
+    listeners.add(notify);
+    return () => { listeners.delete(notify); };
+  });
+  const { rerender } = render(<App />);
+  function startHandoff() {
+    const box = screen.getByRole('textbox', { name: 'Message' });
+    fireEvent.change(box, { target: { value: '/handoff codex' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+  }
+  startHandoff();
+  if (navigation !== 'stays') fireEvent.click(screen.getByRole('tab', { name: /Other/ }));
+  if (navigation === 'returns') {
+    fireEvent.click(screen.getByRole('tab', { name: /Source/ }));
+    startHandoff();
+  }
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlHandoff', sessionId: source.id, provider: 'codex' });
+  await act(async () => { accept({ type: 'ctlReply', requestId: 4, ok: true }); });
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, controlled: [source, other, target] });
+  rerender(<App />);
+  const done: HandoffDoneMsg = { type: 'handoffDone', requestId: 4, sourceSessionId: source.id, targetSessionId: target.id, error: null };
+  await act(async () => { listeners.forEach(notify => notify(done)); });
+  const selected = navigation === 'stays' ? target : navigation === 'switches' ? other : source;
+  expect(screen.getByRole('tab', { name: new RegExp(selected.title), selected: true })).toBeTruthy();
+});
+
+test.each(['workspace', 'reader'] as const)('leaving for the %s prevents hand-off navigation even after returning', async navigation => {
+  const flow = handoffFixture();
+  vi.mocked(useCore).mockReturnValue({ ...flow.snapshot, workspaces: [firstWorkspace, secondWorkspace] });
+  const { rerender } = render(<App />);
+  handoffFromComposer();
+  await flow.reply();
+  if (navigation === 'workspace') fireEvent.click(screen.getByRole('tab', { name: 'Second folder' }));
+  else fireEvent.click(screen.getByRole('button', { name: /All sessions/ }));
+  expect(screen.queryByRole('region', { name: 'Source' })).toBeNull();
+  if (navigation === 'workspace') fireEvent.click(screen.getByRole('tab', { name: 'First folder' }));
+  else fireEvent.click(screen.getByRole('tab', { name: /^Source ·/ }));
+  vi.mocked(useCore).mockReturnValue({ ...flow.snapshot, controlled: [...flow.snapshot.controlled, flow.target] });
+  rerender(<App />);
+  await flow.complete();
+  expect(screen.getByRole('tab', { name: /^Source ·/, selected: true })).toBeTruthy();
+});
+
+test.each(['New session', 'History'] as const)('hand-off completion cannot replace a session selected from %s before it is published', async dialog => {
+  const flow = handoffFixture();
+  const selected = controlledWith('c3', 'Selected session', []);
+  const snapshot = { ...flow.snapshot, controlled: [...flow.snapshot.controlled, { ...selected, endedAt: 2 }] };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  const { rerender } = render(<App />);
+  handoffFromComposer();
+  await flow.reply();
+  if (dialog === 'History') {
+    vi.mocked(request).mockResolvedValueOnce({ ...flow.ok, history: [{
+      sessionId: selected.id, provider: selected.provider, title: selected.title, endedAt: 2, canResume: true, firstUserText: '',
+    }] });
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+  } else {
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }));
+  }
+  vi.mocked(request).mockResolvedValueOnce({ ...flow.ok, sessionId: selected.id });
+  fireEvent.click(await screen.findByRole('button', { name: dialog === 'History' ? 'Resume' : 'Start session' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, controlled: [...snapshot.controlled, flow.target] });
+  rerender(<App />);
+  await flow.complete();
+  expect(screen.getByRole('tab', { name: /^Source ·/, selected: true })).toBeTruthy();
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, controlled: [...flow.snapshot.controlled, selected, flow.target] });
+  rerender(<App />);
+  expect(screen.getByRole('tab', { name: /^Selected session ·/, selected: true })).toBeTruthy();
+});
+
+test.each(['spawn-failed', 'cli-not-found'] as const)('shows %s after leaving and returning during an accepted hand-off', async error => {
+  const flow = handoffFixture();
+  const { rerender } = render(<App />);
+  handoffFromComposer();
+  await flow.reply();
+  vi.mocked(useCore).mockReturnValue({ ...flow.snapshot, controlled: [{ ...flow.source, handoffPending: true }, flow.other] });
+  rerender(<App />);
+  fireEvent.click(screen.getByRole('tab', { name: /^Other ·/ }));
+  if (error === 'cli-not-found') fireEvent.click(screen.getByRole('tab', { name: /^Source ·/ }));
+  await flow.complete({ error, detail: error === 'cli-not-found' ? 'codex' : undefined, targetSessionId: null });
+  if (error === 'spawn-failed') {
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: /^Source ·/ }));
+  }
+  expect(screen.getByRole('alert').textContent).toContain(error === 'spawn-failed' ? 'The CLI process could not be started.' : 'Codex CLI was not found.');
+  if (error === 'cli-not-found') expect(screen.getByRole('button', { name: 'Open Settings' })).toBeTruthy();
+});
+
+test('a menu hand-off keeps its draft, lock and refusal after a tab remount before the reply', async () => {
+  const flow = handoffFixture();
+  render(<App />);
+  const text = 'Unsent draft';
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: text } });
+  fireEvent.click(screen.getByLabelText('Session menu'));
+  fireEvent.click(screen.getByRole('button', { name: 'Hand off to Codex' }));
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' }).value).toBe(text);
+  fireEvent.click(screen.getByRole('tab', { name: /^Other ·/ }));
+  fireEvent.click(screen.getByRole('tab', { name: /^Source ·/ }));
+  const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Send' });
+  fireEvent.change(box, { target: { value: '/new' } });
+  expect(send.disabled).toBe(true);
+  fireEvent.keyDown(box, { key: 'Enter' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.change(box, { target: { value: text } });
+  fireEvent.click(screen.getByLabelText('Session menu'));
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Hand off to Codex' }).disabled).toBe(true);
+  expect(request).toHaveBeenCalledOnce();
+  await flow.reply({ ...flow.ok, ok: false, error: 'busy' });
+  expect(box.value).toBe(text);
+  expect(send.disabled).toBe(false);
+  expect(screen.getByRole('alert').textContent).toContain('The session is busy.');
+});
+
+test('disconnect clears all hand-off listeners and unlocks the composer before a new snapshot', async () => {
+  const flow = handoffFixture();
+  const { rerender } = render(<App />);
+  handoffFromComposer();
+  await flow.reply();
+  fireEvent.click(screen.getByRole('tab', { name: /^Other ·/ }));
+  vi.mocked(request).mockResolvedValueOnce({ ...flow.ok, requestId: 5 });
+  await act(async () => { handoffFromComposer(); });
+  expect(flow.listeners.size).toBe(2);
+  const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+  fireEvent.change(box, { target: { value: 'Offline draft' } });
+  expect(within(screen.getByRole('region', { name: 'Other' })).getByRole('status').textContent).toBe('Hand-off in progress…');
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true);
+
+  vi.mocked(useCore).mockReturnValue({
+    ...flow.snapshot, connected: false, controlled: [flow.source, { ...flow.other, handoffPending: true }],
+  });
+  rerender(<App />);
+
+  expect(flow.listeners.size).toBe(0);
+  expect(box.value).toBe('Offline draft');
+  expect(screen.queryByText('Hand-off in progress…')).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false);
+  expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Model' }).disabled).toBe(false);
+});
+
+test.each(['ended', 'removed'] as const)('prunes a draft and failure when the source is %s', async lifecycle => {
+  const flow = handoffFixture();
+  const { rerender } = render(<App />);
+  handoffFromComposer();
+  await flow.reply();
+  await flow.complete({ error: 'cli-not-found', detail: 'codex', targetSessionId: null });
+  const message = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+  fireEvent.change(message(), { target: { value: 'An old draft' } });
+  expect(screen.getByRole('button', { name: 'Open Settings' })).toBeTruthy();
+
+  const controlled = lifecycle === 'ended'
+    ? [{ ...flow.source, status: 'ended' as const, endedAt: 2 }, flow.other]
+    : [flow.other];
+  vi.mocked(useCore).mockReturnValue({
+    ...flow.snapshot, controlled, snapshotEpoch: lifecycle === 'removed' ? 1 : flow.snapshot.snapshotEpoch,
+  });
+  rerender(<App />);
+  expect(screen.queryByRole('region', { name: 'Source' })).toBeNull();
+
+  vi.mocked(useCore).mockReturnValue({
+    ...flow.snapshot, snapshotEpoch: lifecycle === 'removed' ? 1 : flow.snapshot.snapshotEpoch,
+  });
+  rerender(<App />);
+  fireEvent.click(screen.getByRole('tab', { name: /^Source ·/ }));
+  expect(message().value).toBe('');
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('ending the source clears its accepted hand-off without a completion', async () => {
+  const flow = handoffFixture();
+  const { rerender } = render(<App />);
+  handoffFromComposer();
+  await flow.reply();
+  expect(flow.listeners.size).toBe(1);
+  vi.mocked(request).mockResolvedValueOnce(flow.ok);
+  fireEvent.click(screen.getByLabelText('Session menu'));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'End session' })); });
+  expect(request).toHaveBeenLastCalledWith({ type: 'ctlEnd', sessionId: flow.source.id });
+  vi.mocked(useCore).mockReturnValue({
+    ...flow.snapshot, controlled: [{ ...flow.source, status: 'ended', endedAt: 2 }, flow.other],
+  });
+  rerender(<App />);
+  expect(flow.listeners.size).toBe(0);
+
+  vi.mocked(useCore).mockReturnValue(flow.snapshot);
+  rerender(<App />);
+  fireEvent.click(screen.getByRole('tab', { name: /^Source ·/ }));
+  expect(screen.queryByText('Hand-off in progress…')).toBeNull();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'A new draft' } });
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false);
+});
+
+test.each(['while away', 'after typing', 'after a new hand-off'] as const)('a send refused %s surfaces on the source and preserves newer draft changes', async arrival => {
+  const flow = handoffFixture();
+  render(<App />);
+  const message = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+  const switchTo = (tab: RegExp) => fireEvent.click(screen.getByRole('tab', { name: tab }));
+  fireEvent.change(message(), { target: { value: 'deploy now' } });
+  fireEvent.keyDown(message(), { key: 'Enter' });
+  expect(request).toHaveBeenLastCalledWith({ type: 'ctlSend', sessionId: flow.source.id, text: 'deploy now' });
+  expect(message().value).toBe('');
+  switchTo(/^Other ·/);
+  if (arrival !== 'while away') {
+    switchTo(/^Source ·/);
+    if (arrival === 'after typing') {
+      fireEvent.change(message(), { target: { value: 'new draft' } });
+    } else {
+      vi.mocked(request).mockResolvedValueOnce({ ...flow.ok, requestId: 5 });
+      await act(async () => { handoffFromComposer(); });
+      expect(message().value).toBe('');
+      expect(within(screen.getByRole('region', { name: 'Source' })).getByRole('status').textContent).toBe('Hand-off in progress…');
+    }
+  }
+  await flow.reply({ ...flow.ok, ok: false, error: 'busy' });
+  if (arrival === 'while away') {
+    expect(screen.queryByRole('alert')).toBeNull();
+    switchTo(/^Source ·/);
+  }
+  expect(message().value).toBe({ 'while away': 'deploy now', 'after typing': 'new draft', 'after a new hand-off': '' }[arrival]);
+  expect(screen.getByRole('alert').textContent).toBe('The session is busy. Try again in a moment.');
+});
+
+test('approvals work during capture and text typed during capture survives the target switch', async () => {
+  const flow = handoffFixture();
+  const { rerender } = render(<App />);
+  handoffFromComposer();
+  await flow.reply();
+  const capturing = { ...controlledWith('c1', 'Source', [{ id: 'p1', createdAt: 1 }]), handoffPending: true };
+  vi.mocked(useCore).mockReturnValue({ ...flow.snapshot, controlled: [capturing, flow.other, flow.target] });
+  rerender(<App />);
+  const draft = 'Follow up on the source';
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: draft } });
+  vi.mocked(request).mockResolvedValueOnce(flow.ok);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Allow' })); });
+  expect(request).toHaveBeenLastCalledWith({ type: 'ctlApprove', sessionId: 'c1', approvalId: 'p1', answer: { decision: 'allow' } });
+  vi.mocked(useCore).mockReturnValue({ ...flow.snapshot, controlled: [flow.source, flow.other, flow.target] });
+  rerender(<App />);
+  await flow.complete();
+  expect(screen.getByRole('tab', { name: /^Hand-off target ·/, selected: true })).toBeTruthy();
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' }).value).toBe('');
+  fireEvent.click(screen.getByRole('tab', { name: /^Source ·/ }));
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' }).value).toBe(draft);
+});
 
 test('pending badge counts approvals across sessions, shows over Settings and opens the oldest', () => {
   vi.mocked(useCore).mockReturnValue({

@@ -291,4 +291,10 @@ export const tr: Record<MessageKey, string> = {
   'composer.model': 'Model',
   'composer.effort': 'Efor',
   'composer.permission': 'İzinler',
+  'composer.handoff': '{provider} sağlayıcısına devret',
+  'composer.handoffPending': 'Oturum devrediliyor…',
+  'composer.handoffNeedsAsk': '{provider} her seferinde sorma iznini desteklemiyor.',
+  'composer.handoffSameProvider': 'Devretmek için farklı bir sağlayıcı seç.',
+  'composer.handoffUsage': '/handoff <claude|codex|agy> komutunu kullan.',
+  'composer.newUsage': '/new komutunu tek başına kullan.',
 };

@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 8: composer hand-off action, /handoff and /new
+
+- Commit: see git log: feat(ui): add composer hand-off and app commands.
+- Writer: Codex Sol high (main checkout, in parallel with Task 9 in worktree `p4-t9`), 3 rounds. Reviewer: Neon high, 2 rounds. Round 1: 12 findings (stale navigation during dialog opens, completion errors lost after tab switch, remount before reply, bypass dialog reopening, disconnected vs cli-not-found, duplicate submit, multi-line commands, missing pending feedback, same-provider message, menu dismissal, Turkish register, test gaps); all fixed by moving hand-off state into `composerState.ts`. Round 2: all confirmed; 5 new medium registry/error issues fixed in a final round.
+- Tests: vitest 975 passed, 4 skipped; `tsc -b` clean; `npm run e2e` 24 passed (one agy restart test flaked once, passed on rerun; logged in BACKLOG).
+
 ## 2026-12-03 — Phase 4 Task 7: live hand-off and target session creation
 
 - Commit: see git log: feat(core): hand off controlled sessions between providers.
