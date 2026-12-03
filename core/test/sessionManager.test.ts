@@ -930,7 +930,44 @@ test('restarting a reopened session rechecks the transcript and end cancels a pe
   expect(fake.starts).toHaveLength(1);
 });
 
-test.each(['\\\\fixture\\share', '//fixture/share', '\\\\?\\C:\\fixture', '\\\\.\\C:\\fixture'])(
+test.each(['claude', 'codex', 'agy'] as const)('%s history resume ignores its own older transcript activity across reload', async provider => {
+  const fake = fakeAdapter(provider === 'claude' ? {} : { provider, capabilities: PICKS_ID });
+  const liveness = provider === 'claude' ? 'uncertain' : 'live';
+  const snapshot = claudeExternal({ provider, liveness });
+  const checkForeignProcess = vi.fn().mockResolvedValue(false);
+  const options = { externalLookup: () => snapshot, checkForeignProcess };
+  const manager = makeManagerWith({ [provider]: fake.adapter }, undefined, undefined, options);
+  const id = await created(manager, { provider });
+  fake.last().init(snapshot.nativeId);
+  expect(manager.send(id, 'original prompt')).toBeNull();
+  expect(fake.last().sent).toEqual(['original prompt']);
+  expect(manager.end(id)).toBeNull();
+  snapshot.mtime = repo.get(id)!.endedAt! - 1;
+  expect(manager.reopen(repo.get(id)!.workspaceId!, id)).toEqual({ ok: true, sessionId: id });
+  await manager.closeAll();
+
+  const restored = makeManagerWith({ [provider]: fake.adapter }, undefined, undefined, options);
+  restored.load();
+  const ownMtime = snapshot.mtime;
+  snapshot.mtime += 2;
+  expect(await restored.send(id, 'continue')).toMatchObject({ error: provider === 'claude' ? 'confirm-required' : 'busy' });
+  snapshot.mtime = ownMtime;
+  snapshot.activityUnknown = true;
+  snapshot.liveness = 'uncertain';
+  expect(await restored.send(id, 'continue')).toEqual({ error: 'confirm-required' });
+  delete snapshot.activityUnknown;
+  snapshot.liveness = liveness;
+  checkForeignProcess.mockResolvedValueOnce(true);
+  expect(await restored.send(id, 'continue', true)).toMatchObject({ error: 'busy' });
+  expect(fake.starts).toHaveLength(1);
+  expect(await restored.send(id, 'continue')).toBeNull();
+  expect(fake.starts[1].opts).toMatchObject({ resume: true, sessionId: snapshot.nativeId });
+});
+
+test.each([
+  '\\\\fixture\\share', '//fixture/share', '\\\\?\\C:\\fixture', '\\\\.\\C:\\fixture', '//?/C:/fixture', '//./C:/fixture',
+  '\\??\\UNC\\fixture\\share', '\\??\\C:\\fixture', '/??/C:/fixture',
+])(
   'transcript cwd %s is unavailable for hand-off and resume without filesystem access', async unsafe => {
     const snapshot = { ...claudeExternal(), cwd: unsafe };
     const claude = fakeAdapter();

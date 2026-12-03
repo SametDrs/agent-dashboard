@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
 import type { ChatItem, ConvLine, FileDiff } from '../../../shared/types';
 import { resolveGitBinary } from '../providers/resolveBinary';
@@ -109,16 +112,67 @@ type RunGit = (args: string[], cwd: string, timeoutMs: number, signal: AbortSign
 const git = promisify(execFile);
 const GIT_OPTIONS = ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'color.ui=never',
   '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath='];
-const DIFF_STAT = ['diff', '--stat', '--no-color', '--no-ext-diff', '--no-textconv'];
+const DIFF_STAT = ['diff', '--stat', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all'];
 const GIT_CLOSE_GRACE_MS = 100;
-let gitPath: string | null | undefined;
+const GIT_RESOLVE_RETRY_MS = 60_000;
+let gitPath: string | null = null;
+let retryGitAt = 0;
 
 const runGit: RunGit = async (args, cwd, timeout, signal) => {
-  if (gitPath === undefined) gitPath = resolveGitBinary(process.env);
-  if (gitPath === null) return null;
-  const command = git(gitPath, args, {
+  const now = Date.now();
+  if (gitPath === null && now >= retryGitAt) {
+    gitPath = resolveGitBinary(process.env);
+    retryGitAt = now + GIT_RESOLVE_RETRY_MS;
+  }
+  const file = gitPath;
+  if (file === null) return null;
+  const env = { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' };
+  const run = (args: string[], options: NodeJS.ProcessEnv = env) => runGitProcess(file, args, cwd, timeout, signal, options);
+  if (args[GIT_OPTIONS.length] !== 'diff') return run(args);
+  return isolatedDiffStat(run, env, signal).catch(() => null);
+};
+
+async function isolatedDiffStat(run: (args: string[], env?: NodeJS.ProcessEnv) => Promise<string | null>,
+  env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string | null> {
+  const layout = await run([...GIT_OPTIONS, 'rev-parse', '--path-format=absolute', '--show-toplevel',
+    '--absolute-git-dir', '--git-path', 'objects', '--show-object-format']);
+  if (!layout) return null;
+  const [root, gitDir, objects, format, extra] = layout.trimEnd().split(/\r?\n/u);
+  if (extra !== undefined || (format !== 'sha1' && format !== 'sha256') || ![root, gitDir, objects].every(isAbsolute)) return null;
+
+  const head = await run([...GIT_OPTIONS, 'rev-parse', '--verify', '-q', 'HEAD^{tree}']).catch(error => {
+    if (gitErrorCode(error) === 1) return '';
+    throw error;
+  });
+  const tree = head?.trim();
+  if (signal.aborted || tree === undefined || (tree && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(tree))) return null;
+
+  // Diff the original index, objects and worktree with an empty common directory so Git
+  // cannot load repository filter commands, including those referenced by .gitattributes.
+  const common = await mkdtemp(join(tmpdir(), 'ad-handoff-git-'));
+  try {
+    await mkdir(join(common, 'refs'));
+    if (format === 'sha256') {
+      await writeFile(join(common, 'config'), '[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n');
+    }
+    const isolatedEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^GIT_/iu.test(key)));
+    return await run([...GIT_OPTIONS, `--git-dir=${gitDir}`, `--work-tree=${root}`,
+      ...DIFF_STAT, ...(tree ? [tree] : []), '--'], {
+      ...isolatedEnv, GIT_COMMON_DIR: common, GIT_OBJECT_DIRECTORY: objects,
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(common, 'global-config'),
+      GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1',
+    });
+  } finally {
+    await rm(common, { recursive: true, force: true });
+  }
+}
+
+async function runGitProcess(file: string, args: string[], cwd: string, timeout: number, signal: AbortSignal,
+  env: NodeJS.ProcessEnv): Promise<string | null> {
+  if (signal.aborted) return null;
+  const command = git(file, args, {
     cwd, shell: false, windowsHide: true, timeout, maxBuffer: 256 * 1024, signal,
-    env: { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
+    env,
   });
   const { child } = command;
   let onClose!: () => void;
@@ -149,7 +203,7 @@ const runGit: RunGit = async (args, cwd, timeout, signal) => {
       child.removeListener('close', onClose);
     }
   }
-};
+}
 
 function gitErrorCode(error: unknown): unknown {
   return error && typeof error === 'object' && 'code' in error ? error.code : undefined;

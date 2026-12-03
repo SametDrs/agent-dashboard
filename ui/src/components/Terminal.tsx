@@ -71,7 +71,9 @@ export function ExternalSessionActions({ actions, describedBy, disabled = false,
   </div>;
 }
 
-export function ExternalResumeConfirm({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
+export function ExternalResumeConfirm({ reopened, onCancel, onConfirm }: {
+  reopened: boolean; onCancel: () => void; onConfirm: () => void;
+}) {
   const t = useT();
   const cancel = useRef<HTMLButtonElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
@@ -97,7 +99,7 @@ export function ExternalResumeConfirm({ onCancel, onConfirm }: { onCancel: () =>
         event.preventDefault();
         (event.shiftKey ? confirm : cancel).current?.focus();
       }}>
-      <div className="sh"><h3 id="external-confirm-title">{t('external.confirmTitle')}</h3></div>
+      <div className="sh"><h3 id="external-confirm-title">{t(reopened ? 'history.confirmTitle' : 'external.confirmTitle')}</h3></div>
       <div className="sb">
         <p id="external-confirm-warning">{t('external.confirmWarning')}</p>
         <div className="external-buttons">

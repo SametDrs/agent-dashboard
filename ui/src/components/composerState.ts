@@ -45,7 +45,7 @@ export function useComposerState({ connected = true, snapshotEpoch, controlled, 
   const attempts = useRef(new Map<string, { stop: () => void; external: boolean; action: PendingAction }>());
   const commands = useRef(new Map<string, ActiveCommands>());
   const [sessions, setSessions] = useState(new Map<string, SessionComposerState>());
-  const [resumeConfirmation, setResumeConfirmation] = useState<ResumeCommand | null>(null);
+  const [resumeConfirmation, setResumeConfirmation] = useState<{ command: ResumeCommand; failure: Failure } | null>(null);
   const activeIds = useMemo(() => controlled && new Set(controlled
     .filter(session => session.endedAt === null && session.status !== 'ended')
     .map(session => session.id)), [controlled]);
@@ -146,15 +146,20 @@ export function useComposerState({ connected = true, snapshotEpoch, controlled, 
       const restoreText = ownsDraft && !failure.rejected ? send.text : undefined;
       const canConfirm = resume && !resume.confirm && confirmationRequired && (!send || ownsDraft);
       update(id, current => ({ ...current, draft: restoreText ?? current.draft, failure: canConfirm ? null : failure }));
-      if (canConfirm) setResumeConfirmation(resume);
+      if (canConfirm) setResumeConfirmation({ command: resume, failure });
     }
   }
 
   const cancelResume = useCallback(() => setResumeConfirmation(null), []);
 
+  function dismissResume() {
+    if (connected && resumeConfirmation) setFailure(resumeConfirmation.command.sessionId, resumeConfirmation.failure);
+    cancelResume();
+  }
+
   function confirmResume() {
     cancelResume();
-    if (resumeConfirmation) void command({ ...resumeConfirmation, confirm: true });
+    if (resumeConfirmation) void command({ ...resumeConfirmation.command, confirm: true });
   }
 
   function beginAttempt(id: string, action: PendingAction, external: boolean, reportFailure?: ReportFailure) {
@@ -235,7 +240,7 @@ export function useComposerState({ connected = true, snapshotEpoch, controlled, 
 
   return {
     connected, sessions, setDraft, setFailure, command, startHandoff, startExternalHandoff, resumeExternal,
-    resumeConfirmation, cancelResume, confirmResume,
+    resumeConfirmation, cancelResume, dismissResume, confirmResume,
     hasAttempt: (id: string) => attempts.current.has(id),
     hasExternalResume: () => [...attempts.current.values()].some(attempt => attempt.external && attempt.action.kind === 'resume'),
   };

@@ -232,7 +232,8 @@ test('uncertain external session requires confirmation before ctlExternalResume 
   pickExternal();
   fireEvent.click(screen.getByRole('button', { name: 'Resume in app' }));
   expect(request).not.toHaveBeenCalled();
-  const confirm = () => within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Resume anyway' });
+  const confirm = () => within(screen.getByRole('alertdialog', { name: 'Resume external session?' }))
+    .getByRole('button', { name: 'Resume anyway' });
 
   vi.mocked(useCore).mockReturnValue({
     ...externalSnapshot, sessions: [{ ...externalDemo, liveness: 'live' }],
@@ -735,7 +736,8 @@ test('a lazy history resume confirms before resending, and a live refusal keeps 
   fireEvent.keyDown(message(), { key: 'Enter' });
   await flow.reply({ ...flow.ok, ok: false, error: 'confirm-required' });
   expect(request).toHaveBeenCalledOnce();
-  const confirm = () => within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Resume anyway' });
+  const confirm = () => within(screen.getByRole('alertdialog', { name: 'Resume session?' }))
+    .getByRole('button', { name: 'Resume anyway' });
   expect(confirm()).toBeTruthy();
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.queryByRole('alertdialog')).toBeNull();
@@ -750,6 +752,25 @@ test('a lazy history resume confirms before resending, and a live refusal keeps 
   expect(request).toHaveBeenLastCalledWith({ type: 'ctlSend', sessionId: flow.source.id, text: 'continue work', confirm: true });
   expect(message().value).toBe('continue work');
   expect(screen.getByRole('alert').textContent).toContain('This session is still running elsewhere.');
+});
+
+test.each(['switch chats', 'open settings'] as const)('a resume confirmation reply surfaces on its source after users %s', async navigation => {
+  const flow = handoffFixture();
+  render(<App />);
+  const message = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+  fireEvent.change(message(), { target: { value: 'continue work' } });
+  fireEvent.keyDown(message(), { key: 'Enter' });
+  if (navigation === 'switch chats') fireEvent.click(screen.getByRole('tab', { name: /^Other / }));
+  else fireEvent.keyDown(document, { key: ',' });
+  await flow.reply({ ...flow.ok, ok: false, error: 'confirm-required' });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  if (navigation === 'switch chats') {
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: /^Source / }));
+  } else fireEvent.keyDown(document, { key: 'Escape' });
+  expect(message().value).toBe('continue work');
+  expect(screen.getByRole('alert').textContent).toMatch(/Confirm that .*session is no longer running/);
+  expect(request).toHaveBeenCalledOnce();
 });
 
 test.each(['while away', 'after typing', 'after a new hand-off'] as const)('a send refused %s surfaces on the source and preserves newer draft changes', async arrival => {

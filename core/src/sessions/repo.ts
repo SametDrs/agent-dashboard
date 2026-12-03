@@ -14,6 +14,7 @@ const runtimeData = z.object({
   costUsd: z.number().nullable(),
   external: z.literal(true).optional(),
   reopenPending: z.literal(true).optional(),
+  reopenEndedAt: z.number().optional(),
   selfHandoff: z.literal(true).optional(),
 });
 

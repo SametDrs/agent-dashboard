@@ -5,7 +5,7 @@ export interface NormalizedWorkspacePath { path: string; key: string }
 
 /** Transcript metadata may name a UNC share or a Windows device. Do not use those as working directories. */
 export function localTranscriptCwd(cwd: string | null | undefined): string | null {
-  return cwd && !/^[\\/]{2}/u.test(cwd) ? cwd : null;
+  return cwd && !/^[\\/](?:[\\/]|\?\?[\\/])/u.test(cwd) ? cwd : null;
 }
 
 export function normalizeWorkspacePath(input: string, platform = process.platform): NormalizedWorkspacePath | null {

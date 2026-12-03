@@ -872,7 +872,7 @@ export class SessionManager {
     if (record) {
       const rt = this.reopenedRuntime(record);
       const runtime: SessionRuntimeData = {
-        ...(record.runtime ?? this.runtimeData(rt)), external: true, reopenPending: undefined,
+        ...(record.runtime ?? this.runtimeData(rt)), external: true, reopenPending: undefined, reopenEndedAt: undefined,
       };
       const workspaceId = this.opts.workspaces.attachSession(record.id, folder, now, id =>
         repo.reopen(id, record.id, now, { cwd: folder.path, runtime }));
@@ -949,17 +949,17 @@ export class SessionManager {
     if (!rec || rec.workspaceId !== workspaceId) return { ok: false, error: 'unknown-session' };
     if (rec.nativeId === '' || !Object.hasOwn(PROVIDER_CAPABILITIES, rec.provider)) return { ok: false, error: 'unsupported' };
 
-    const ended = rec.endedAt !== null;
+    const endedAt = rec.endedAt;
     const rt = this.reopenedRuntime(rec);
-    if (ended) {
+    if (endedAt !== null) {
       const now = this.now();
-      const runtime = { ...(rec.runtime ?? this.runtimeData(rt)), reopenPending: true } as const;
+      const runtime = { ...(rec.runtime ?? this.runtimeData(rt)), reopenPending: true, reopenEndedAt: endedAt } as const;
       if (!this.opts.repo.reopen(workspaceId, sessionId, now, { cwd: rec.cwd, runtime })) return { ok: false, error: 'unknown-session' };
       rec.runtime = runtime;
       rec.endedAt = null;
       rec.updatedAt = now;
     }
-    return this.completeReopen(rt, rec, ended);
+    return this.completeReopen(rt, rec, endedAt !== null);
   }
 
   private reopenedRuntime(rec: SessionRecord): Runtime {
@@ -1007,8 +1007,14 @@ export class SessionManager {
     const cancelled = () => this.closed ? 'spawn-failed' : abort.signal.aborted || rt.rec !== rec ? 'ended' : null;
     const lookup = () => {
       const snapshot = this.opts.externalLookup?.(`${provider}:${nativeId}`);
-      return snapshot?.provider === provider && snapshot.nativeId === nativeId
-        ? { liveness: snapshot.liveness, mtime: snapshot.mtime } : null;
+      if (snapshot?.provider !== provider || snapshot.nativeId !== nativeId) return null;
+      const { liveness, mtime } = snapshot;
+      const endedAt = rec.runtime?.reopenEndedAt;
+      // A file written before we ended the session is not a sign of a second process.
+      // Keep its mtime for race detection and honor Claude's independent live PID signal.
+      const priorWrite = !snapshot.activityUnknown && endedAt !== undefined && mtime <= endedAt &&
+        !(provider === 'claude' && liveness === 'live');
+      return { liveness: priorWrite ? 'stopped' as const : liveness, mtime };
     };
     const pending = Promise.resolve().then(async (): Promise<CtlFailure | null> => {
       await rt.closing;
@@ -1027,6 +1033,7 @@ export class SessionManager {
       const result = run();
       if (rt.live && !cancelled() && rec.runtime?.reopenPending) {
         delete rec.runtime.reopenPending;
+        delete rec.runtime.reopenEndedAt;
         this.saveRuntime(rt);
       }
       return result ? { error: result } : null;
@@ -1700,6 +1707,7 @@ export class SessionManager {
       tokens: rt.tokens, contextWindow: rt.contextWindow, costUsd: rt.costUsd,
       ...(rt.rec.runtime?.external && { external: true }),
       ...(rt.rec.runtime?.reopenPending && { reopenPending: true }),
+      ...(rt.rec.runtime?.reopenEndedAt !== undefined && { reopenEndedAt: rt.rec.runtime.reopenEndedAt }),
       ...(rt.rec.runtime?.selfHandoff && { selfHandoff: true }),
     };
   }

@@ -435,7 +435,10 @@ export class DashboardWatcher {
     }
     const live = this.readerLive(target, lives);
     const metadata = this.readerMetadata(target, mtime, live, Date.now(), livenessMtime);
-    return { ...metadata, lines: target.model.conv().slice(), diffs: target.model.diffs() };
+    return {
+      ...metadata, ...(livenessMtime === undefined && { activityUnknown: true as const }),
+      lines: target.model.conv().slice(), diffs: target.model.diffs(),
+    };
   }
 
   externalSnapshots(): ExternalSessionSnapshot[] {

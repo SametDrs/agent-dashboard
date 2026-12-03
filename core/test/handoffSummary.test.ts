@@ -1,5 +1,5 @@
 import { ChildProcess, execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -126,7 +126,7 @@ test.each([20, 800])('appending a diff preserves complete edited paths of length
 
 const GIT_OPTIONS = ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'color.ui=never',
   '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath='];
-const UNBORN_DIFF = [...GIT_OPTIONS, 'diff', '--stat', '--no-color', '--no-ext-diff', '--no-textconv', '--'];
+const UNBORN_DIFF = [...GIT_OPTIONS, 'diff', '--stat', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--'];
 const DIFF = [...UNBORN_DIFF.slice(0, -1), 'HEAD', '--'];
 const VERIFY_HEAD = [...GIT_OPTIONS, 'rev-parse', '--verify', '-q', 'HEAD'];
 const UNTRACKED = [...GIT_OPTIONS, 'ls-files', '--others', '--exclude-standard', '-z'];
@@ -266,7 +266,7 @@ test('real git handles unborn and non-repository directories, Unicode names and 
     const git = vi.mocked(promisify(execFile));
     git.mockClear();
     expect(await readWorkspaceDiffSummary(root)).toBeNull();
-    expect(git.mock.calls.map(([, args]) => args)).not.toContainEqual(UNBORN_DIFF);
+    expect(git.mock.calls.some(([, args]) => args?.includes('diff'))).toBe(false);
 
     const repo = join(root, 'repo');
     mkdirSync(repo);
@@ -283,7 +283,12 @@ test('real git handles unborn and non-repository directories, Unicode names and 
       expect(diff?.split('\n')).toContain('afake.ts');
       expect(diff?.split('\n')).not.toContain('fake.ts');
     }
-    expect(git.mock.calls.map(([, args]) => args)).toEqual([DIFF, VERIFY_HEAD, UNBORN_DIFF, UNTRACKED]);
+    const calls = git.mock.calls.map(([, args]) => args);
+    expect(calls.filter(args => args?.includes('diff'))).toEqual([[
+      ...GIT_OPTIONS, expect.stringMatching(/^--git-dir=/u), expect.stringMatching(/^--work-tree=/u),
+      ...UNBORN_DIFF.slice(GIT_OPTIONS.length),
+    ]]);
+    expect(calls.at(-1)).toEqual(UNTRACKED);
     for (const [file, , options] of git.mock.calls) {
       expect(isAbsolute(file)).toBe(true);
       const { cwd, shell, windowsHide, timeout, maxBuffer, signal, env } = options!;
@@ -303,8 +308,9 @@ test('real git handles unborn and non-repository directories, Unicode names and 
   }
 });
 
-test('git does not spawn or retry resolution when PATH has no absolute entries', async () => {
+test('missing git resolution is cached for one minute', async () => {
   const workspace = mkdtempSync(join(tmpdir(), 'handoff-missing-git-'));
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
   vi.stubEnv('PATH', '.');
   vi.resetModules();
   const git = vi.mocked(promisify(execFile));
@@ -313,11 +319,40 @@ test('git does not spawn or retry resolution when PATH has no absolute entries',
     const { readWorkspaceDiffSummary: read } = await import('../src/sessions/handoffSummary');
     expect(await read(workspace)).toBeNull();
     vi.unstubAllEnvs();
+    clock.mockReturnValue(159_999);
     expect(await read(workspace)).toBeNull();
     expect(git).not.toHaveBeenCalled();
+    clock.mockReturnValue(160_000);
+    expect(await read(workspace)).toBeNull();
+    expect(git).toHaveBeenCalled();
   } finally {
+    clock.mockRestore();
     vi.unstubAllEnvs();
     rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('real git summarizes unstaged edits without running repository-configured filters', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'handoff-filter-'));
+  try {
+    initGit(repo);
+    const run = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' });
+    run('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Baseline');
+    writeFileSync(join(repo, 'tracked.txt'), 'before\nadded line\n');
+    writeFileSync(join(repo, '.gitattributes'), '*.txt filter=custom-fixture\n');
+    mkdirSync(join(repo, '.git', 'info'), { recursive: true });
+    writeFileSync(join(repo, '.git', 'info', 'attributes'), '*.txt filter=custom-fixture\n');
+    const command = 'echo ran > filter-ran';
+    run('config', 'filter.custom-fixture.clean', command);
+    run('config', 'filter.custom-fixture.smudge', command);
+    run('config', 'filter.custom-fixture.process', command);
+    run('config', 'filter.custom-fixture.required', 'true');
+
+    const diff = await readWorkspaceDiffSummary(repo);
+    expect(existsSync(join(repo, 'filter-ran'))).toBe(false);
+    expect(diff).toMatch(/^tracked\.txt +\| +1 \+$/m);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
   }
 });
 

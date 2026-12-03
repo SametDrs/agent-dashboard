@@ -377,14 +377,14 @@ function AppBody() {
       selectSessionFromDialog(id, resumed);
     },
   });
-  const { resumeConfirmation, cancelResume, confirmResume } = composerState;
-  const confirmingReopen = !!resumeConfirmation && resumeConfirmation.sessionId === chatId && connected && !dialog;
+  const { resumeConfirmation, cancelResume, dismissResume, confirmResume } = composerState;
+  const confirmingReopen = !!resumeConfirmation && resumeConfirmation.command.sessionId === chatId && connected && !dialog;
   const confirmingResume = confirmingReopen || external.confirming;
   const cancelConfirmation = confirmingReopen ? cancelResume : external.cancel;
   const confirmResumeAction = confirmingReopen ? confirmResume : external.confirm;
   useLayoutEffect(() => {
-    if (resumeConfirmation && !confirmingReopen) cancelResume();
-  }, [resumeConfirmation, confirmingReopen, cancelResume]);
+    if (resumeConfirmation && !confirmingReopen) dismissResume();
+  }, [resumeConfirmation, confirmingReopen, dismissResume]);
   const leaveExternalView = external.leave;
   const updateHistoryEntries = useCallback((entries: WorkspaceHistoryEntry[] | undefined) => {
     leaveExternalView();
@@ -557,7 +557,7 @@ function AppBody() {
         onEntries={updateHistoryEntries} externalResumePending={external.resuming} hasExternalResume={external.hasExternalResume}
         externalActions={(id, entry) => external.actionsFor(historySource(id, entry, sessionsById.get(id)), providers)} />
     </div>}
-    {confirmingResume && <ExternalResumeConfirm onCancel={cancelConfirmation} onConfirm={confirmResumeAction} />}
+    {confirmingResume && <ExternalResumeConfirm reopened={confirmingReopen} onCancel={cancelConfirmation} onConfirm={confirmResumeAction} />}
   </>;
 }
 

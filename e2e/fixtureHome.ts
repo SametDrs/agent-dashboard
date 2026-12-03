@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { paths } from '../core/src/paths';
@@ -24,7 +24,8 @@ export async function makeFixtureHome(): Promise<string> {
     JSON.stringify({ pid: process.pid, sessionId: 'main', cwd: home, startedAt: now }));
   const rollout = path.join(roots.codexSessions, '2026', '11', '26');
   await mkdir(rollout, { recursive: true });
-  await copyFile(path.join(fixtures, 'codex', 'rollout.jsonl'), path.join(rollout, 'rollout-test.jsonl'));
+  // Write a fresh file so the watcher sees a recent rollout even on Windows.
+  await writeFile(path.join(rollout, 'rollout-test.jsonl'), await readFile(path.join(fixtures, 'codex', 'rollout.jsonl')));
   await mkdir(roots.agyConversations, { recursive: true });
   buildAgyDb(path.join(roots.agyConversations, 'cascade.db'), {
     workspaceUri: 'file:///C:/demo',
