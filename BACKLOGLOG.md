@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 Task 2: authenticated loopback MCP transport
+
+- Commit: see git log: feat: add authenticated loopback MCP transport.
+- Writer: Codex Sol high (`core/src/mcp/server.ts`, `core/test/mcpServer.test.ts`); fix round by Codex Sol high; manager fixed two round-2 findings (synchronous revoke in `close()`, socket-closing check after body read).
+- Review: Neon high + reviewer-critical, blind (round 1: 1 high — deferred revoke let a finished body read reach a revoked lease; mediums — unbounded sessions per lease, sockets not destroyed after reject, SSE body not cancelled on write error, `close()` not awaiting in-flight revokes, test gaps). Round 2 (Neon high): all 8 items fixed, 2 new mediums fixed by the manager.
+- Tests: `npx vitest run core/test/mcpServer.test.ts core/test/boundary.test.ts` 14 passed (includes one real TCP loopback test, which skips only when the environment denies loopback connect); `npx tsc -b` clean. Full suite deferred to phase end (Samet).
+- Decisions: Host only `127.0.0.1:<port>`; `register` per MCP session; 4 sessions per lease.
+
 ## 2026-12-04 — Phase 5 Task 1: per-session MCP probe
 
 - Commit: see git log: docs: probe per-session MCP on Claude, Codex and agy.
