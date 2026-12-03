@@ -183,8 +183,22 @@ it('removes a private MCP config when forced to kill Claude', { timeout: T }, as
 it('removes the private Claude config after a synchronous spawn failure', { timeout: T }, async () => {
   vi.mocked(spawn).mockImplementationOnce(() => { throw new Error('synthetic launch failure') })
   const r = run('session-mcp.ndjson', { mcp: dashboardMcp })
+  await Promise.all([
+    expect(r.session.setModel('haiku')).rejects.toThrow('synthetic launch failure'),
+    expect(r.session.setPermissionMode('acceptEdits')).rejects.toThrow('synthetic launch failure'),
+  ])
   expect(await r.exited).toMatchObject({ code: null, stderrTail: 'synthetic launch failure' })
   expect(readdirSync(join(dirname(r.reportPath), 'mcp'))).toEqual([])
+})
+
+it('queues Claude controls until MCP launch is ready', { timeout: T }, async () => {
+  const r = run('set-model.ndjson', { mcp: dashboardMcp })
+  await Promise.all([
+    r.session.setModel('haiku'),
+    r.session.setModel('sonnet'),
+    r.session.setPermissionMode('acceptEdits'),
+  ])
+  expect(await r.next('mode')).toMatchObject({ permissionMode: 'acceptEdits' })
 })
 
 it('can stop a queued Claude prompt while preparing the MCP config', { timeout: T }, async () => {

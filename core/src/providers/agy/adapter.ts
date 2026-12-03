@@ -812,7 +812,9 @@ function startSession(
         if (exitEmitted) return
         const wasCancelling = cancellingPromptSeq === seq
         cancellingPromptSeq = null
-        const isCancel = wasCancelling && isCancelRpcError(err)
+        const cancelledByAgent = isCancelRpcError(err)
+        if (cancelledByAgent) prompt.sent()
+        const isCancel = wasCancelling && cancelledByAgent
         log(`session/prompt failed: ${err instanceof Error ? err.message : String(err)}`)
         flushAssistant()
         cancelPendingApprovals(false)

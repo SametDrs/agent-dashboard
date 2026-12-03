@@ -448,6 +448,8 @@ function startSession(
   }
 
   let child: ChildProcessWithoutNullStreams | null = null
+  let resolveLaunch!: (error?: Error) => void
+  const launchResult = new Promise<Error | undefined>((resolve) => { resolveLaunch = resolve })
 
   // stderr ring buffer (last STDERR_TAIL UTF-16 units, never starting inside a surrogate pair)
   let stderrTail = ''
@@ -481,6 +483,7 @@ function startSession(
     if (finishing) return
     finishing = true
     exited = true
+    resolveLaunch()
     const cleanup = cleanConfig()
     queuedPrompts.length = 0
     if (killTimer) clearTimeout(killTimer)
@@ -520,6 +523,12 @@ function startSession(
     else deliverExit()
   }
 
+  function failLaunch(error: unknown): void {
+    const detail = error instanceof Error ? error.message : String(error)
+    resolveLaunch(new Error(redactor.text(detail)))
+    finish(null, detail)
+  }
+
   function launch(): void {
     let c: ChildProcessWithoutNullStreams
     try {
@@ -535,10 +544,10 @@ function startSession(
       trackProcessTree(c)
     } catch (err) {
       // Report synchronous launch failures through the same path as an asynchronous spawn failure.
-      const detail = err instanceof Error ? err.message : String(err)
-      queueMicrotask(() => finish(null, detail))
+      queueMicrotask(() => failLaunch(err))
       return
     }
+    c.once('spawn', () => resolveLaunch())
     c.stdin.on('error', (err) => {
       // EPIPE / write after the child died: the exit path reports it.
       if (!exitEmitted) log(`stdin error: ${(err as NodeJS.ErrnoException).code ?? err.message}`)
@@ -561,7 +570,7 @@ function startSession(
       const code = (err as NodeJS.ErrnoException).code
       if (c.pid === undefined) {
         // never started (ENOENT, EACCES, bad cwd): no 'exit' will follow reliably
-        finish(null, err.message)
+        failLaunch(err)
       } else if (killRequested && code !== 'ESRCH') {
         // the kill could not be delivered: do not let close() hang
         finish(null, err.message)
@@ -607,12 +616,16 @@ function startSession(
     }
   }
 
-  function control(
+  async function control(
     request: { subtype: string } & Record<string, unknown>,
     timeoutMs = controlTimeoutMs,
     onSuccess?: (response: unknown) => void,
   ): Promise<unknown> {
-    if (exited || resumeFailed || !child) return Promise.reject(new Error('claude process exited'))
+    if (child?.pid === undefined) {
+      const launchError = await launchResult
+      if (launchError) throw launchError
+    }
+    if (exited || resumeFailed || !child) throw new Error('claude process exited')
     const id = `ad-${++controlCounter}`
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -849,7 +862,7 @@ function startSession(
       redactor = sessionMcpRedactor(opts.mcp, prepared.path)
       if (closing) finish(null)
       else launch()
-    }).catch(error => finish(null, error instanceof Error ? error.message : String(error)))
+    }).catch(failLaunch)
   } else launch()
 
   return {

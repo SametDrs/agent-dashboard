@@ -372,6 +372,32 @@ it('retains the agy prefix after a failed first prompt', { timeout: T }, async (
       expect.stringMatching(/Test instructions\.[\s\S]+second$/), 'third'])
 })
 
+it('consumes the agy prefix after either form of prompt cancellation', { timeout: T }, async () => {
+  for (const cancellation of [
+    { result: { stopReason: 'cancelled' } },
+    { error: { code: -32800, message: 'Request cancelled' } },
+  ]) {
+    const fix = writeSyntheticFixture(tmp(), 'prefix-cancel.ndjson', [
+      { dir: 'in', msg: { id: 1, method: 'initialize' } }, initOut(),
+      { dir: 'in', msg: { id: 2, method: 'session/new' } }, newSessionOut(),
+      { dir: 'in', msg: { id: 3, method: 'session/prompt' } },
+      { dir: 'in', msg: { method: 'session/cancel', params: { sessionId: SID } } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 3, ...cancellation } },
+      { dir: 'in', msg: { id: 4, method: 'session/prompt' } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 4, result: { stopReason: 'end_turn' } } },
+    ])
+    const r = run(fix, { mcp: dashboardMcp, sessionInstructions: 'Test instructions.' })
+    await r.next('init')
+    expect(r.session.send('first')).toBe(true)
+    await r.session.interrupt()
+    expect(await r.next('turn.end')).toMatchObject({ ok: false, interrupted: true })
+    expect(r.session.send('second')).toBe(true)
+    await r.next('turn.end', e => e.ok)
+    expect(r.report().stdin.filter(m => m.method === 'session/prompt').map(m => m.params.prompt[0].text))
+      .toEqual([expect.stringMatching(/Test instructions\.[\s\S]+first$/), 'second'])
+  }
+})
+
 it('redacts agy startup failure notice details', { timeout: T }, async () => {
   const url = dashboardMcp.url.replaceAll('/', '\\/')
   const fix = writeSyntheticFixture(tmp(), 'mcp-startup-failure.ndjson', [
