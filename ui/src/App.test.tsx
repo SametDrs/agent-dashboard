@@ -196,6 +196,317 @@ function handoffFromComposer() {
   fireEvent.keyDown(box, { key: 'Enter' });
 }
 
+const externalDemo = session('demo', secondWorkspace.path, { liveness: 'stopped' });
+const externalTarget = controlledSession({
+  id: 'external-target', provider: 'codex', nativeId: 'demo', title: 'Imported session', workspaceId: secondWorkspace.id,
+});
+const externalSnapshot = {
+  ...initialDashState, connected: true, snapshotEpoch: 1, sessions: [externalDemo],
+  workspaces: [firstWorkspace, secondWorkspace],
+  providers: [{ provider: 'codex' as const, available: true, efforts: [], capabilities: externalTarget.capabilities }],
+};
+
+function pickExternal() {
+  fireEvent.click(within(screen.getByRole('complementary')).getByRole('button', { name: /demo/ }));
+}
+
+test('resumed external session is hidden from read-only sidebar and grid', () => {
+  vi.mocked(useCore).mockReturnValue(externalSnapshot);
+  const { container, rerender } = render(<App />);
+  const sidebar = within(container.querySelector('aside')!);
+  expect(sidebar.getByText('demo')).toBeTruthy();
+  expect(within(container.querySelector('#grid')!).getByText('demo')).toBeTruthy();
+  vi.mocked(useCore).mockReturnValue({ ...externalSnapshot, controlled: [externalTarget] });
+  rerender(<App />);
+  fireEvent.click(sidebar.getByRole('button', { name: /All sessions/ }));
+  const grid = within(container.querySelector('#grid')!);
+  expect(sidebar.queryByText('demo')).toBeNull();
+  expect(grid.queryByText('demo')).toBeNull();
+});
+
+test('uncertain external session requires confirmation before ctlExternalResume confirm:true and live disables Resume', async () => {
+  vi.mocked(useCore).mockReturnValue({
+    ...externalSnapshot, sessions: [{ ...externalDemo, liveness: 'uncertain' }],
+  });
+  const { rerender } = render(<App />);
+  pickExternal();
+  fireEvent.click(screen.getByRole('button', { name: 'Resume in app' }));
+  expect(request).not.toHaveBeenCalled();
+  const confirm = () => within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Resume anyway' });
+
+  vi.mocked(useCore).mockReturnValue({
+    ...externalSnapshot, sessions: [{ ...externalDemo, liveness: 'live' }],
+  });
+  rerender(<App />);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Resume in app' }).disabled).toBe(true);
+  expect(request).not.toHaveBeenCalled();
+
+  vi.mocked(useCore).mockReturnValue({
+    ...externalSnapshot, sessions: [{ ...externalDemo, liveness: 'uncertain' }],
+  });
+  rerender(<App />);
+  fireEvent.click(screen.getByRole('button', { name: 'Resume in app' }));
+  vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 7, ok: true, sessionId: externalTarget.id });
+  await act(async () => { fireEvent.click(confirm()); });
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlExternalResume', targetId: externalDemo.id, confirm: true });
+  vi.mocked(useCore).mockReturnValue({ ...externalSnapshot, controlled: [externalTarget] });
+  rerender(<App />);
+  expect(screen.getByRole('tab', { name: secondWorkspace.name, selected: true })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: /Imported session/, selected: true })).toBeTruthy();
+});
+
+test.each(['confirm-required', 'busy'] as const)('external resume holds its lock until %s and ignores a reply after leaving the source', async error => {
+  vi.mocked(useCore).mockReturnValue({
+    ...externalSnapshot, sessions: [externalDemo, session('other', firstWorkspace.path)],
+  });
+  let reply!: (value: CtlReply) => void;
+  vi.mocked(request).mockReturnValueOnce(new Promise(resolve => { reply = resolve; }));
+  render(<App />);
+  pickExternal();
+  fireEvent.click(screen.getByRole('button', { name: /Open main session/ }));
+  const terminal = screen.getByRole('dialog');
+  const resume = within(terminal).getByRole('button', { name: 'Resume in app' });
+  fireEvent.click(resume);
+  fireEvent.click(resume);
+  expect(resume.getAttribute('aria-busy')).toBe('true');
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlExternalResume', targetId: externalDemo.id });
+  if (error === 'confirm-required') {
+    fireEvent.click(within(terminal).getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: /All sessions/ }));
+    pickExternal();
+  }
+  await act(async () => { reply({ type: 'ctlReply', requestId: 8, ok: false, error }); });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  if (error === 'busy') expect(within(terminal).getByRole('alert').textContent).toMatch(/busy/i);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+test('a stopped external session opens confirmation when core requests it', async () => {
+  vi.mocked(useCore).mockReturnValue(externalSnapshot);
+  vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 8, ok: false, error: 'confirm-required' });
+  render(<App />);
+  pickExternal();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Resume in app' })); });
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlExternalResume', targetId: externalDemo.id });
+  expect(screen.getByRole('alertdialog').textContent).toMatch(/still be open elsewhere/i);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+test('an external resume stays locked across reader selections until its reply settles', async () => {
+  const other = session('Other external', firstWorkspace.path, { liveness: 'uncertain' });
+  vi.mocked(useCore).mockReturnValue({ ...externalSnapshot, sessions: [externalDemo, other] });
+  let reply!: (value: CtlReply) => void;
+  vi.mocked(request).mockReturnValueOnce(new Promise(resolve => { reply = resolve; }));
+  render(<App />);
+  pickExternal();
+  fireEvent.click(screen.getByRole('button', { name: 'Resume in app' }));
+  fireEvent.click(within(screen.getByRole('complementary')).getByRole('button', { name: /Other external/ }));
+  const resume = screen.getByRole<HTMLButtonElement>('button', { name: 'Resume in app' });
+  expect(resume.disabled).toBe(true);
+  fireEvent.click(resume);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlExternalResume', targetId: externalDemo.id });
+
+  await act(async () => { reply({ type: 'ctlReply', requestId: 8, ok: false, error: 'confirm-required' }); });
+  expect(resume.disabled).toBe(false);
+  fireEvent.click(resume);
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+});
+
+test('terminal resume selects the new workspace even when the controlled session is published before the reply', async () => {
+  vi.mocked(useCore).mockReturnValue(externalSnapshot);
+  let reply!: (value: CtlReply) => void;
+  vi.mocked(request).mockReturnValueOnce(new Promise(resolve => { reply = resolve; }));
+  const { rerender } = render(<App />);
+  pickExternal();
+  fireEvent.click(screen.getByRole('button', { name: /Open main session/ }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Resume in app' }));
+  vi.mocked(useCore).mockReturnValue({ ...externalSnapshot, controlled: [externalTarget] });
+  rerender(<App />);
+  await act(async () => { reply({ type: 'ctlReply', requestId: 8, ok: true, sessionId: externalTarget.id }); });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('tab', { name: secondWorkspace.name, selected: true })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: /Imported session/, selected: true })).toBeTruthy();
+});
+
+test('reader resume selects the imported session after the source goes inactive', async () => {
+  vi.mocked(useCore).mockReturnValue(externalSnapshot);
+  let reply!: (value: CtlReply) => void;
+  vi.mocked(request).mockReturnValueOnce(new Promise(resolve => { reply = resolve; }));
+  const { rerender } = render(<App />);
+  pickExternal();
+  fireEvent.click(screen.getByRole('button', { name: 'Resume in app' }));
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlExternalResume', targetId: externalDemo.id });
+
+  vi.mocked(useCore).mockReturnValue({
+    ...externalSnapshot, sessions: [{ ...externalDemo, active: false }], controlled: [externalTarget],
+  });
+  rerender(<App />);
+  expect(within(screen.getByRole('complementary')).queryByText('demo')).toBeNull();
+  await act(async () => { reply({ type: 'ctlReply', requestId: 8, ok: true, sessionId: externalTarget.id }); });
+  expect(screen.getByRole('tab', { name: secondWorkspace.name, selected: true })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: /Imported session/, selected: true })).toBeTruthy();
+});
+
+test('reader hand-off selects the target after the source goes inactive', async () => {
+  const flow = handoffFixture();
+  vi.mocked(useCore).mockReturnValue(externalSnapshot);
+  const { rerender } = render(<App />);
+  pickExternal();
+  fireEvent.click(screen.getByRole('button', { name: 'Hand off to Codex' }));
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlExternalHandoff', targetId: externalDemo.id, provider: 'codex' });
+  await flow.reply();
+
+  vi.mocked(useCore).mockReturnValue({
+    ...externalSnapshot, sessions: [{ ...externalDemo, active: false }],
+    controlled: [{ ...flow.target, workspaceId: secondWorkspace.id }],
+  });
+  rerender(<App />);
+  expect(within(screen.getByRole('complementary')).queryByText('demo')).toBeNull();
+  await flow.complete({ sourceSessionId: externalDemo.id });
+  expect(screen.getByRole('tab', { name: secondWorkspace.name, selected: true })).toBeTruthy();
+  expect(screen.getByRole('tab', { name: /Hand-off target/, selected: true })).toBeTruthy();
+});
+
+test.each([
+  { label: 'empty cwd', source: { cwd: '' }, provider: {}, reason: 'The session has no working folder.', blocksHandoff: true },
+  { label: 'blank cwd', source: { cwd: ' \t ' }, provider: {}, reason: 'The session has no working folder.', blocksHandoff: true },
+  { label: 'invalid Claude UUID', source: { id: 'claude:demo' }, provider: {}, reason: 'This Claude session does not have a valid session ID.', blocksHandoff: false },
+  { label: 'invalid Claude prefix', source: { id: 'invalid12345678-1234-1234-1234-123456789abc' }, provider: {}, reason: 'This Claude session does not have a valid session ID.', blocksHandoff: false },
+  { label: 'unavailable CLI', source: {}, provider: { available: false }, reason: 'The provider CLI is unavailable.', blocksHandoff: true },
+  { label: 'missing Ask mode', source: {}, provider: { capabilities: { ...externalTarget.capabilities, permissionModes: [] } }, reason: 'The provider does not support Ask mode.', blocksHandoff: true },
+] as const)('external eligibility handles $label', ({ source, provider, reason, blocksHandoff }) => {
+  const claude = { ...externalDemo, provider: 'claude' as const, id: 'claude:12345678-1234-1234-1234-123456789abc', ...source };
+  vi.mocked(useCore).mockReturnValue({
+    ...externalSnapshot, sessions: [claude], providers: [{
+      ...externalSnapshot.providers[0], provider: 'claude', ...provider,
+      capabilities: { ...externalTarget.capabilities, permissionModes: [...(provider.capabilities?.permissionModes ?? externalTarget.capabilities.permissionModes)] },
+    }],
+  });
+  render(<App />);
+  pickExternal();
+  const resume = screen.getByRole<HTMLButtonElement>('button', { name: 'Resume in app', description: reason });
+  expect(resume.disabled).toBe(true);
+  fireEvent.click(resume);
+  const handoff = screen.getByRole<HTMLButtonElement>('button', { name: 'Hand off to Claude' });
+  expect(handoff.disabled).toBe(blocksHandoff);
+  if (blocksHandoff) {
+    expect(screen.getByRole('button', { name: 'Hand off to Claude', description: reason })).toBe(handoff);
+    fireEvent.click(handoff);
+  }
+  expect(request).not.toHaveBeenCalled();
+});
+
+test('subagent terminals and unmatched reader headers omit external actions', () => {
+  vi.mocked(useCore).mockReturnValue({
+    ...externalSnapshot,
+    agents: [
+      { ...agent('Linked subagent', externalDemo.cwd, externalDemo.id), id: externalDemo.id },
+      agent('Unmatched subagent', externalDemo.cwd, null),
+    ],
+  });
+  render(<App />);
+  pickExternal();
+  expect(screen.getByRole('button', { name: 'Resume in app' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /Open conversation.*Linked subagent/ }));
+  const terminal = within(screen.getByRole('dialog', { name: /Linked subagent/ }));
+  expect(terminal.queryByRole('button', { name: 'Resume in app' })).toBeNull();
+  expect(terminal.queryByRole('button', { name: 'Hand off to Codex' })).toBeNull();
+  fireEvent.click(terminal.getByRole('button', { name: 'Close' }));
+
+  fireEvent.click(within(screen.getByRole('complementary')).getByRole('button', { name: /Unmatched/ }));
+  expect(screen.getByRole('heading', { name: 'Unmatched' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /Open main session|Resume in app|Hand off to Codex/ })).toBeNull();
+});
+
+test('external failures clear when switching between reader and terminal', async () => {
+  vi.mocked(useCore).mockReturnValue(externalSnapshot);
+  vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 8, ok: false, error: 'busy' });
+  render(<App />);
+  pickExternal();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Resume in app' })); });
+  expect(screen.getByRole('alert').textContent).toMatch(/busy/i);
+  fireEvent.click(screen.getByRole('button', { name: /Open main session/ }));
+  const terminal = screen.getByRole('dialog');
+  expect(within(terminal).queryByRole('alert')).toBeNull();
+  fireEvent.click(within(terminal).getByRole('button', { name: 'Close' }));
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('external CLI-not-found offers a shortcut to Settings', async () => {
+  vi.mocked(useCore).mockReturnValue(externalSnapshot);
+  vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 8, ok: false, error: 'cli-not-found' });
+  render(<App />);
+  pickExternal();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Resume in app' })); });
+  fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Open Settings' }));
+  expect(screen.getByRole('button', { name: /Token usage/ })).toBeTruthy();
+});
+
+test.each(['workspace change', 'snapshot change', 'provider unavailable', 'already imported'] as const)
+  ('an open confirmation cannot send a resume after %s', (change) => {
+    const snapshot = { ...externalSnapshot, sessions: [{ ...externalDemo, liveness: 'uncertain' as const }] };
+    vi.mocked(useCore).mockReturnValue(snapshot);
+    const { rerender } = render(<App />);
+    pickExternal();
+    fireEvent.click(screen.getByRole('button', { name: 'Resume in app' }));
+    const confirm = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Resume anyway' });
+    if (change === 'workspace change') {
+      fireEvent.click(screen.getByRole('tab', { name: secondWorkspace.name, hidden: true }));
+    } else {
+      vi.mocked(useCore).mockReturnValue({
+        ...snapshot,
+        snapshotEpoch: change === 'snapshot change' ? 2 : snapshot.snapshotEpoch,
+        controlled: change === 'already imported' ? [externalTarget] : [],
+        providers: change === 'provider unavailable' ? [] : snapshot.providers,
+      });
+      rerender(<App />);
+    }
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    fireEvent.click(confirm);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+test('external hand-off shows the completion error in one source error slot and unlocks the action', async () => {
+  const flow = handoffFixture();
+  vi.mocked(useCore).mockReturnValue(externalSnapshot);
+  render(<App />);
+  pickExternal();
+  const handoff = screen.getByRole<HTMLButtonElement>('button', { name: 'Hand off to Codex' });
+  fireEvent.click(handoff);
+  expect(handoff.getAttribute('aria-busy')).toBe('true');
+  await flow.reply();
+  await flow.complete({ sourceSessionId: externalDemo.id, targetSessionId: null, error: 'spawn-failed' });
+  expect(screen.getAllByRole('alert').map(alert => alert.textContent)).toEqual(['The CLI process could not be started.']);
+  expect(handoff.disabled).toBe(false);
+  expect(handoff.hasAttribute('aria-busy')).toBe(false);
+});
+
+test.each(['stays', 'leaves', 'returns'] as const)('external hand-off in reader view selects the target only when the user %s', async navigation => {
+  const flow = handoffFixture();
+  const snapshot = { ...externalSnapshot, sessions: [{ ...externalDemo, liveness: 'live' as const }] };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  const { rerender } = render(<App />);
+  pickExternal();
+  const handoff = screen.getByRole('button', { name: 'Hand off to Codex' });
+  fireEvent.click(handoff);
+  fireEvent.click(handoff);
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlExternalHandoff', targetId: externalDemo.id, provider: 'codex' });
+  const target = { ...flow.target, workspaceId: secondWorkspace.id };
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, controlled: [target] });
+  rerender(<App />);
+  await flow.reply();
+  await flow.complete({ sourceSessionId: externalDemo.id, requestId: flow.ok.requestId + 1 });
+  expect(screen.queryByRole('tab', { name: /Hand-off target/, selected: true })).toBeNull();
+  if (navigation !== 'stays') fireEvent.click(screen.getByRole('button', { name: /All sessions/ }));
+  if (navigation === 'returns') pickExternal();
+  await flow.complete({ sourceSessionId: externalDemo.id });
+  expect(Boolean(screen.queryByRole('tab', { name: /Hand-off target/, selected: true }))).toBe(navigation === 'stays');
+});
+
 test('/new opens the preset dialog for the source workspace', () => {
   const source = { ...controlledWith('c1', 'Source', []), workspaceId: secondWorkspace.id, cwd: secondWorkspace.path };
   vi.mocked(useCore).mockReturnValue({

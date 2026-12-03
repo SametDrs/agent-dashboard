@@ -69,11 +69,11 @@ const statusCounts: [AgentStatus, string, 'status.run' | 'status.stuckShort' | '
 /** reader session id -> controlled session id, for sessions this app started. */
 export type ControlledLinks = ReadonlyMap<string, string>;
 
-/** Maps `${provider}:${nativeId}` -> controlled session id for every provider whose nativeId is known. */
+/** Maps the provider and native id of each open controlled session to its app id. */
 export function controlledLinks(controlled: readonly ControlledSession[]): ControlledLinks {
   return new Map(
     controlled
-      .filter(item => item.nativeId !== '')
+      .filter(item => item.endedAt === null && item.nativeId !== '')
       .map(item => [`${item.provider}:${item.nativeId}`, item.id] as const),
   );
 }

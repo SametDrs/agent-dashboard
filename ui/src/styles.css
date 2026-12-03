@@ -274,6 +274,13 @@
   .history-entry{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
   .history-entry:last-child{border-bottom:0}
   .history-entry h4{margin:0;font-size:14px}
+  .history-entry:has(.external-actions){grid-template-columns:minmax(0,1fr);gap:6px}
+  .external-actions{display:grid;gap:4px;min-width:0}
+  .external-actions p{margin:0;font-size:12px;overflow-wrap:anywhere}
+  .external-buttons{display:flex;flex-wrap:wrap;gap:6px}
+  .terminal-external{padding:8px 14px;border-bottom:1px solid var(--line)}
+  .external-confirm{z-index:35}
+  .external-confirm .external-buttons{justify-content:flex-end;margin-top:16px}
   .history-meta{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:4px;color:var(--muted);font:11px var(--mono)}
   .history-preview{margin:6px 0 0;color:var(--muted);font-size:12px;white-space:pre-wrap}
   main:has(.workspace-chat:not([hidden])){

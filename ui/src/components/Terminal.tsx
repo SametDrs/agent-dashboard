@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ConvLine, FileDiff, Provider, Tokens } from '@shared/types';
 import { onTerminal, send } from '../coreStore';
 import { formatTokens } from './AgentCard';
 import { DiffView } from './DiffView';
 import { useT } from '../i18n';
+import type { ExternalActions } from './composerState';
+import { providerName } from './SessionGrid';
 
 export type TerminalTab = 'conv' | 'diff';
 export interface TerminalTarget {
@@ -21,7 +23,91 @@ type TerminalProps = {
   connected: boolean;
   onClose: () => void;
   initialTab: TerminalTab;
+  externalActions?: ExternalActions;
 };
+
+export function ExternalSessionActions({ actions, describedBy, disabled = false, onActionStart }: {
+  actions: ExternalActions;
+  describedBy?: string;
+  disabled?: boolean;
+  onActionStart?: (button: HTMLButtonElement) => boolean;
+}) {
+  const t = useT();
+  const reasonId = useId();
+  const resumeBlocked = actions.resumeReason ?? (actions.liveness === 'live' ? 'external.live'
+    : actions.canResume ? undefined : 'history.resumeUnavailable');
+  const resuming = actions.pending?.kind === 'resume';
+  const handingOff = actions.pending?.kind === 'handoff' ? actions.pending.provider : undefined;
+  return <div className="external-actions">
+    <div className="external-buttons">
+      <button type="button" className="btn" disabled={disabled || actions.busy || Boolean(resumeBlocked)}
+        aria-busy={resuming || undefined} aria-describedby={[describedBy, resumeBlocked && reasonId].filter(Boolean).join(' ') || undefined}
+        onClick={event => {
+          if (onActionStart?.(event.currentTarget) !== false) actions.onResume();
+        }}>{t(resuming ? 'external.resuming' : 'external.resume')}</button>
+      {actions.providers.map(info => {
+        const reason = actions.handoffReason ?? (!info.available ? 'external.providerUnavailable'
+          : !info.capabilities.permissionModes.includes('ask') ? 'external.askUnavailable' : undefined);
+        const handoffReasonId = `${reasonId}-${info.provider}`;
+        return <div key={info.provider}>
+          <button type="button" className="btn" disabled={disabled || actions.busy || Boolean(reason)}
+            aria-busy={handingOff === info.provider || undefined}
+            aria-describedby={[describedBy, reason && handoffReasonId].filter(Boolean).join(' ') || undefined}
+            onClick={event => {
+              if (onActionStart?.(event.currentTarget) !== false) actions.onHandoff(info.provider);
+            }}>
+            {t('external.handoff', { provider: providerName[info.provider] })}
+          </button>
+          {reason && <p id={handoffReasonId} className="cmuted">{t(reason)}</p>}
+        </div>;
+      })}
+    </div>
+    {resumeBlocked && <p id={reasonId} className="cmuted">{t(resumeBlocked)}</p>}
+    {handingOff && <p className="cmuted" role="status">{t('composer.handoffPending')}</p>}
+    {actions.failure && <p className="cerr" role="alert">
+      {actions.failure.text}
+      {actions.failure.settings && <button type="button" className="linkbtn" onClick={actions.onSettings}>{t('ctl.openSettings')}</button>}
+    </p>}
+  </div>;
+}
+
+export function ExternalResumeConfirm({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
+  const t = useT();
+  const cancel = useRef<HTMLButtonElement>(null);
+  const confirm = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (document.activeElement instanceof HTMLElement) opener.current = document.activeElement;
+    cancel.current?.focus();
+  }, []);
+  useEffect(() => () => {
+    if (document.activeElement !== document.body) return;
+    opener.current?.focus({ preventScroll: true });
+    if (document.activeElement === document.body) {
+      const fallback = document.querySelector<HTMLElement>('.shade.open [role="dialog"] :is(input, button):enabled')
+        ?? document.querySelector<HTMLElement>('main[tabindex="-1"]');
+      fallback?.focus({ preventScroll: true });
+    }
+  }, []);
+  return <div className="shade open external-confirm">
+    <section className="settings" role="alertdialog" aria-modal="true" aria-labelledby="external-confirm-title"
+      aria-describedby="external-confirm-warning" onKeyDown={event => {
+        if (event.key !== 'Tab') return;
+        if (event.target !== (event.shiftKey ? cancel.current : confirm.current)) return;
+        event.preventDefault();
+        (event.shiftKey ? confirm : cancel).current?.focus();
+      }}>
+      <div className="sh"><h3 id="external-confirm-title">{t('external.confirmTitle')}</h3></div>
+      <div className="sb">
+        <p id="external-confirm-warning">{t('external.confirmWarning')}</p>
+        <div className="external-buttons">
+          <button ref={cancel} type="button" className="btn" onClick={onCancel}>{t('external.cancel')}</button>
+          <button ref={confirm} type="button" className="btn primary" onClick={onConfirm}>{t('external.confirm')}</button>
+        </div>
+      </div>
+    </section>
+  </div>;
+}
 
 type Size = { w: number; h: number };
 const sizeKey = 'ad-term';
@@ -176,7 +262,7 @@ function TerminalContent({ target, connected, initialTab }: Omit<TerminalProps, 
   );
 }
 
-export function Terminal({ target, connected, initialTab, onClose }: TerminalProps) {
+export function Terminal({ target, connected, initialTab, onClose, externalActions }: TerminalProps) {
   const t = useT();
   const [size, setSize] = useState(loadSize);
   const [maximized, setMaximized] = useState(false);
@@ -221,6 +307,7 @@ export function Terminal({ target, connected, initialTab, onClose }: TerminalPro
           <div className="title" id="ttitle" title={title}>{title}</div>
           <span className="ro">{t('terminal.readonly')}</span>
         </div>
+        {externalActions && <div className="terminal-external"><ExternalSessionActions actions={externalActions} /></div>}
         <TerminalContent key={target.id} target={target} initialTab={initialTab} connected={connected} />
       </div>
     </div>

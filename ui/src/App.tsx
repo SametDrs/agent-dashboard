@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS } from '@shared/types';
-import type { Agent, ControlledSession, Session, Workspace } from '@shared/types';
+import type { Agent, ControlledSession, Session, Workspace, WorkspaceHistoryEntry } from '@shared/types';
 import { AgentGrid } from './components/AgentGrid';
 import { formatDuration, isLive } from './components/AgentCard';
 import { LimitCards } from './components/LimitCards';
@@ -9,11 +9,11 @@ import {
 } from './components/SessionGrid';
 import type { SessionEntry } from './components/SessionGrid';
 import { ChatView } from './components/ChatView';
-import { ComposerStateContext, useComposerState } from './components/composerState';
+import { ComposerStateContext, useComposerState, useExternalActions, type ExternalActions, type ExternalSource } from './components/composerState';
 import { NewSession } from './components/NewSession';
 import { Settings } from './components/Settings';
 import { PendingBadge, Sidebar } from './components/Sidebar';
-import { Terminal, type TerminalTab, type TerminalTarget } from './components/Terminal';
+import { ExternalResumeConfirm, ExternalSessionActions, Terminal, type TerminalTab, type TerminalTarget } from './components/Terminal';
 import { UsageModal } from './components/UsageModal';
 import { WorkspaceBar } from './components/WorkspaceBar';
 import { WorkspaceHistory } from './components/WorkspaceHistory';
@@ -99,10 +99,11 @@ function localDay(timestamp: number) {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-function SessionHeader({ selected, active, onOpen }: {
+function SessionHeader({ selected, active, onOpen, externalActions }: {
   selected?: SessionEntry;
   active: SessionEntry[];
   onOpen: (id: string) => void;
+  externalActions?: ExternalActions;
 }) {
   const t = useT();
   if (!selected) {
@@ -137,7 +138,12 @@ function SessionHeader({ selected, active, onOpen }: {
           </div>
         </div>
       </div>
-      {!selected.virtual && <button type="button" className="btn" onClick={() => onOpen(selected.session.id)}>{t('header.openMain')}</button>}
+      {!selected.virtual && <div className="external-actions">
+        <div className="external-buttons">
+          <button type="button" className="btn" onClick={() => onOpen(selected.session.id)}>{t('header.openMain')}</button>
+        </div>
+        {externalActions && <ExternalSessionActions actions={externalActions} />}
+      </div>}
     </section>
   );
 }
@@ -200,6 +206,17 @@ function terminalTarget(dialog: Dialog | null, agents: Agent[], sessions: Sessio
   return null;
 }
 
+function readerSource(session: Session): ExternalSource {
+  return { id: session.id, provider: session.provider, liveness: session.liveness ?? 'uncertain', cwd: session.cwd };
+}
+
+function historySource(id: string, entry: WorkspaceHistoryEntry, reader: Session | undefined): ExternalSource {
+  return {
+    id, provider: entry.provider, canResume: entry.canResume, cwd: reader?.cwd,
+    liveness: reader?.liveness ?? entry.liveness ?? 'uncertain',
+  };
+}
+
 function AppBody() {
   const t = useT();
   const tRef = useRef(t);
@@ -211,15 +228,20 @@ function AppBody() {
   const [requestedTab, setRequestedTab] = useState<RequestedTab | null>(null);
   const [now, setNow] = useState(Date.now);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [historyEntries, setHistoryEntries] = useState<WorkspaceHistoryEntry[]>();
   const background = useRef<HTMLDivElement>(null);
+  const historyBackground = useRef<HTMLDivElement>(null);
   const [sound, setSound] = useState(loadSoundSettings);
   const soundRef = useRef(sound);
   const [toast, setToast] = useState('');
   const projectsRoot = settings?.projectsRoot ?? null;
-  const active = useMemo(
+  const links = useMemo(() => controlledLinks(controlled), [controlled]);
+  const readers = useMemo(
     () => sessionEntries(sessions, agents, projectsRoot, t('app.unmatched')).filter(entry => entry.session.active),
     [sessions, agents, projectsRoot, t],
   );
+  const active = useMemo(() => readers.filter(entry => !links.has(entry.session.id)), [readers, links]);
+  const sessionsById = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions]);
   const day = localDay(now);
   const selected = active.find(entry => entry.session.id === selectedId);
   const usage = daily.find(row => row.day === day);
@@ -231,7 +253,7 @@ function AppBody() {
   const threshold = settings?.limitPct ?? DEFAULT_SETTINGS.limitPct;
   const openSessions = useMemo(() => controlled.filter(item => item.endedAt === null), [controlled]);
   const activeWorkspaces = useMemo(() => workspaces.filter(item => !item.archived), [workspaces]);
-  const historyWorkspace = dialog?.type === 'history' ? workspaces.find(item => item.id === dialog.workspaceId) : undefined;
+  const historyWorkspace = dialog?.type === 'history' ? activeWorkspaces.find(item => item.id === dialog.workspaceId) : undefined;
   const requestedSession = requestedTab?.type === 'session' ? controlled.find(item => item.id === requestedTab.id) : undefined;
   const requestedOpenSession = requestedSession?.endedAt === null ? requestedSession : undefined;
   const resume = requestedTab?.type === 'session' ? requestedTab.resume : undefined;
@@ -251,15 +273,22 @@ function AppBody() {
     ? requestedOpenSession.id : showReader && !requestedWorkspace ? null : sessionId;
   const activeSessionId = chatId === sessionId ? sessionId : null;
   const chatSession = openSessions.find(item => item.id === chatId);
-  const links = useMemo(() => controlledLinks(openSessions), [openSessions]);
   // Explicit navigation invalidates the current chat before React commits the next view.
   const visibleChat = useRef({ id: chatId });
-  const pickReader = (id: string | null) => { visibleChat.current = { id: null }; setRequestedTab(null); setShowReader(true); setSelectedId(id); };
+  function pickReader(id: string | null) {
+    if (!showReader || id !== selectedId) external.leave();
+    visibleChat.current = { id: null };
+    setRequestedTab(null);
+    setShowReader(true);
+    setSelectedId(id);
+  }
   function pickWorkspace(id: string) {
+    external.leave();
     if (id !== workspaceId) visibleChat.current = { id: null };
     setRequestedTab({ type: 'workspace', id });
   }
   function pickSession(id: string) {
+    external.leave();
     if (id !== chatId) visibleChat.current = { id: null };
     setRequestedTab({ type: 'session', id });
   }
@@ -269,8 +298,12 @@ function AppBody() {
     [openSessions],
   );
   const pendingCount = pendingAll.length;
-  const closeDialog = () => setDialog(null);
-  const openSettings = () => setDialog({ type: 'settings' });
+  function changeDialog(next: Dialog | null) {
+    external.leave();
+    setDialog(next);
+  }
+  const closeDialog = () => changeDialog(null);
+  const openSettings = () => changeDialog({ type: 'settings' });
   function selectSessionFromDialog(id: string, resumed = false) {
     // The history action retains the controlled state from when Resume was clicked.
     const resume = resumed ? { previousSession: controlled.find(item => item.id === id) } : undefined;
@@ -294,12 +327,44 @@ function AppBody() {
   });
 
   const historyOpen = historyWorkspace !== undefined;
+  // The active list can lose this row while an action from the selected reader is still running.
+  const readerSession = selectedId === null ? undefined : sessionsById.get(selectedId);
+  const terminalSession = dialog?.type === 'session' ? sessionsById.get(dialog.id) : undefined;
+  const visibleExternal = terminalSession ?? (!dialog && !chatId ? readerSession : undefined);
+  const externalSources = new Map<string, ExternalSource>();
+  if (visibleExternal) externalSources.set(visibleExternal.id, readerSource(visibleExternal));
+  if (historyOpen) {
+    for (const entry of historyEntries ?? []) {
+      const id = entry.targetId;
+      if (entry.source === 'external' && id) externalSources.set(id, historySource(id, entry, sessionsById.get(id)));
+    }
+  }
+  const externalView = useMemo(() => ({}), [dialog, selectedId, showReader, requestedTab, historyEntries, visibleExternal?.id]);
+  const external = useExternalActions(composerState, {
+    view: externalView, snapshotEpoch, providers, links, visibleSources: externalSources, openSettings,
+    select(id, resumed) {
+      setSelectedId(null);
+      selectSessionFromDialog(id, resumed);
+    },
+  });
+  const leaveExternalView = external.leave;
+  const updateHistoryEntries = useCallback((entries: WorkspaceHistoryEntry[] | undefined) => {
+    leaveExternalView();
+    setHistoryEntries(entries);
+  }, [leaveExternalView]);
+  function readerActions(session: Session | undefined): ExternalActions | undefined {
+    if (session && !links.has(session.id)) return { ...external.actionsFor(readerSource(session), providers), providers };
+  }
+
   useLayoutEffect(() => {
     const app = background.current;
-    app?.toggleAttribute('inert', historyOpen);
-    if (historyOpen) app?.setAttribute('aria-hidden', 'true');
-    else app?.removeAttribute('aria-hidden');
-  }, [historyOpen]);
+    const history = historyBackground.current;
+    for (const [element, hidden] of [[app, historyOpen || external.confirming], [history, external.confirming]] as const) {
+      element?.toggleAttribute('inert', hidden);
+      if (hidden) element?.setAttribute('aria-hidden', 'true');
+      else element?.removeAttribute('aria-hidden');
+    }
+  }, [historyOpen, external.confirming]);
 
   useEffect(() => {
     if (dialog?.type === 'history' && !historyOpen) setDialog(null);
@@ -374,9 +439,16 @@ function AppBody() {
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (event.isComposing || event.defaultPrevented) return;
+      if (external.confirming) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          external.cancel();
+        }
+        return;
+      }
       if (event.key === 'Escape' && dialog) {
         event.preventDefault();
-        setDialog(null);
+        closeDialog();
         return;
       }
       if (dialog || event.repeat ||
@@ -386,12 +458,12 @@ function AppBody() {
           (target.isContentEditable || target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'))) return;
       if (event.key === ',') {
         event.preventDefault();
-        setDialog({ type: 'settings' });
+        openSettings();
       }
     }
     document.addEventListener('keydown', shortcut);
     return () => document.removeEventListener('keydown', shortcut);
-  }, [dialog]);
+  }, [dialog, external.confirming, external.cancel]);
 
   function updateSound(next: SoundSettings) {
     soundRef.current = next;
@@ -407,8 +479,8 @@ function AppBody() {
         <div className="dashboard-top">
           <WorkspaceBar workspaces={workspaces} controlled={controlled} connected={connected}
             workspaceId={workspaceId} sessionId={activeSessionId} onWorkspace={pickWorkspace}
-            onSession={pickSession} onNew={() => setDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
-            onHistory={() => { if (workspace) setDialog({ type: 'history', workspaceId: workspace.id }); }} />
+            onSession={pickSession} onNew={() => changeDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
+            onHistory={() => { if (workspace) changeDialog({ type: 'history', workspaceId: workspace.id }); }} />
           <LimitCards limits={limits} now={now} threshold={threshold}
             agyIntervalMin={settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin}
             connected={connected} claudeActive={claudeActive} codexActive={codexActive} />
@@ -419,28 +491,35 @@ function AppBody() {
           {chatId && <ComposerStateContext.Provider value={composerState}>
             <ChatView key={chatId} sessionId={chatId} onSettings={openSettings} onNew={() => {
               const sourceWorkspace = workspaces.find(item => item.id === chatSession?.workspaceId);
-              setDialog({ type: 'new', initialCwd: sourceWorkspace?.path ?? chatSession?.cwd ?? '' });
+              changeDialog({ type: 'new', initialCwd: sourceWorkspace?.path ?? chatSession?.cwd ?? '' });
             }} />
           </ComposerStateContext.Provider>}
         </div>
         {!chatId && <>
-          <SessionHeader selected={selected} active={active} onOpen={id => setDialog({ type: 'session', id, tab: 'conv' })} />
+          <SessionHeader selected={selected} active={active} externalActions={readerActions(dialog || selected?.virtual ? undefined : selected?.session)}
+            onOpen={id => changeDialog({ type: 'session', id, tab: 'conv' })} />
           {selected ? <AgentGrid key={selected.session.id} entry={selected} now={now} today={today}
-            onOpen={(id, tab) => setDialog({ type: 'agent', id, tab })} /> :
+            onOpen={(id, tab) => changeDialog({ type: 'agent', id, tab })} /> :
             <SessionGrid entries={active} onPick={pickReader} controlled={links} onPickChat={pickSession} />}
         </>}
       </main>
-      {target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab} onClose={closeDialog} />}
+      {target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab}
+        onClose={closeDialog} externalActions={readerActions(terminalSession)} />}
       {dialog?.type === 'settings' && <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
-        onClose={closeDialog} onUsage={() => setDialog({ type: 'usage' })} />}
+        onClose={closeDialog} onUsage={() => changeDialog({ type: 'usage' })} />}
       {dialog?.type === 'new' && <NewSession connected={connected} providers={providers} initialCwd={dialog.initialCwd}
         onClose={closeDialog} onSettings={openSettings} onCreated={selectSessionFromDialog} />}
       {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
       <PendingBadge count={pendingCount} onOpen={() => { pickSession(pendingAll[0].sessionId); closeDialog(); }} />
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
-    {historyWorkspace && <WorkspaceHistory workspace={historyWorkspace} connected={connected} snapshotEpoch={snapshotEpoch}
-      onClose={closeDialog} onResumed={id => selectSessionFromDialog(id, true)} />}
+    {historyWorkspace && <div ref={historyBackground}>
+      <WorkspaceHistory workspace={historyWorkspace} connected={connected} snapshotEpoch={snapshotEpoch}
+        onClose={closeDialog} onResumed={id => selectSessionFromDialog(id, true)} providers={providers} controlledLinks={links}
+        onEntries={updateHistoryEntries} externalResumePending={external.resuming} hasExternalResume={external.hasExternalResume}
+        externalActions={(id, entry) => external.actionsFor(historySource(id, entry, sessionsById.get(id)), providers)} />
+    </div>}
+    {external.confirming && <ExternalResumeConfirm onCancel={external.cancel} onConfirm={external.confirm} />}
   </>;
 }
 

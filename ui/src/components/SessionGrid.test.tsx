@@ -42,3 +42,13 @@ test('codex reader session shows controlled badge', () => {
   expect(onPickChat).toHaveBeenCalledWith('ctl-codex');
   expect(onPick).not.toHaveBeenCalled();
 });
+
+test('controlled links skip ended sessions and unknown native ids', () => {
+  const links = controlledLinks([
+    controlledSession({ id: 'open', provider: 'codex', nativeId: 'thread-42' }),
+    controlledSession({ id: 'ended', provider: 'codex', nativeId: 'thread-42', endedAt: 2 }),
+    controlledSession({ id: 'other-ended', provider: 'agy', nativeId: 'conv-7', endedAt: 2 }),
+    controlledSession({ id: 'empty', provider: 'codex', nativeId: '' }),
+  ]);
+  expect([...links]).toEqual([['codex:thread-42', 'open']]);
+});

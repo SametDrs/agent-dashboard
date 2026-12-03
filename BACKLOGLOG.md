@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 10: external session UI actions, confirmation and deduplication
+
+- Commit: see git log: feat(ui): resume, hand off and deduplicate external sessions.
+- Writer: Codex Sol high in the main checkout (in parallel with Task 11 in worktree `p4-t11`), 2 rounds. Reviewer: Neon high, 2 rounds. Round 1: 9 findings (concurrent resumes across history rows dropping a confirm-required reply, focus loss in history, missed navigation when the source goes inactive mid-request, stale external errors, missing guardrail tests, whitespace cwd / unprefixed Claude id, disabled-reason accessibility, missing Open Settings, Turkish terminology); round 2: all 9 fixed, no new findings.
+- Tests: vitest 1058 passed, 4 skipped; `tsc -b` clean; `npm run e2e` 24 passed (before the fix round).
+
 ## 2026-12-03 — Phase 4 Task 9: external session liveness, resume and hand-off in core
 
 - Commit: see git log: feat(core): resume and hand off external read-only sessions.

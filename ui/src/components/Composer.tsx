@@ -75,7 +75,7 @@ function ComposerBody({ session, onSettings, providers = [], providersKnown = pr
   const text = state?.draft ?? '';
   const error = state?.failure;
   const ended = status === 'ended' || session.endedAt !== null;
-  const pending = !ended && composer.connected && (handoffPending || state?.pending);
+  const pending = !ended && composer.connected && (handoffPending || state?.pending !== undefined);
   const busy = status === 'running' || status === 'waiting';
   const blocked = ended || pending;
   const tooLong = text.trim().length > maxSend;

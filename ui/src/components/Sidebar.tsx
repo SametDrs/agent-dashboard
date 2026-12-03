@@ -7,6 +7,7 @@ import { activateOnKey, contextColor, formatContext, formatStart, groupSessions,
 import type { SessionEntry } from './SessionGrid';
 
 interface SidebarProps {
+  /** Active reader entries filtered against the open controlled sessions. */
   active: SessionEntry[];
   selected: string | null;
   connected: boolean;

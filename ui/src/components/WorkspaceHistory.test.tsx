@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { Workspace, WorkspaceHistoryEntry } from '@shared/types';
 import { App } from '../App';
-import { initialDashState, request, useCore } from '../coreStore';
+import { initialDashState, onHandoffDone, request, useCore } from '../coreStore';
 import type { CtlReply } from '../coreStore';
 import { LanguageContext } from '../i18n';
 import { controlledSession } from './testSession';
@@ -12,6 +12,7 @@ vi.mock('../coreStore', async importOriginal => ({
   ...await importOriginal<typeof import('../coreStore')>(),
   request: vi.fn(),
   useCore: vi.fn(),
+  onHandoffDone: vi.fn(),
 }));
 
 const workspace: Workspace = { id: 'w1', name: 'First workspace', path: '/work/first', createdAt: 1, lastUsedAt: 1, archived: false };
@@ -43,6 +44,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.mocked(request).mockReset();
   vi.mocked(useCore).mockReset();
+  vi.mocked(onHandoffDone).mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -331,6 +333,144 @@ function openHistory() {
   fireEvent.click(opener);
   return opener;
 }
+
+const externalHistory = {
+  ...entry, sessionId: 'codex:history-1', targetId: 'codex:history-1', source: 'external', liveness: 'uncertain',
+} satisfies WorkspaceHistoryEntry;
+const historyTarget = controlledSession({ id: 'handoff-target', title: 'Converted history', workspaceId: workspace.id });
+const externalHistorySnapshot = {
+  ...appSnapshot, providers: [{ provider: 'codex' as const, available: true, efforts: [], capabilities: historyTarget.capabilities }],
+};
+const stoppedHistory = { ...externalHistory, liveness: 'stopped' as const };
+
+test.each(['controlled', 'external'] as const)('history blocks a second %s resume and completes the first after confirmation', async second => {
+  const other = second === 'controlled' ? entry : {
+    ...externalHistory, sessionId: 'codex:other', targetId: 'codex:other', title: 'Other external session',
+  };
+  vi.mocked(useCore).mockReturnValue(externalHistorySnapshot);
+  vi.mocked(request).mockResolvedValueOnce({ ...ok, history: [{ ...stoppedHistory, title: 'Stopped session' }, other] });
+  const finish = deferReply();
+  vi.mocked(request).mockResolvedValueOnce({ ...ok, sessionId: historyTarget.id });
+  const { rerender } = render(<App />);
+  openHistory();
+  await searchDelay();
+  const firstResume = screen.getByRole('button', { name: 'Resume in app', description: 'Stopped session' });
+  const otherResume = second === 'controlled' ? resumeButton() : screen.getByRole<HTMLButtonElement>(
+    'button', { name: 'Resume in app', description: other.title },
+  );
+  act(() => {
+    fireEvent.click(firstResume);
+    fireEvent.click(otherResume);
+  });
+  expect(otherResume.disabled).toBe(true);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenLastCalledWith({ type: 'ctlExternalResume', targetId: stoppedHistory.targetId });
+
+  await finish({ ...ok, ok: false, error: 'confirm-required' });
+  const confirm = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Resume anyway' });
+  await act(async () => { fireEvent.click(confirm); });
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenLastCalledWith({ type: 'ctlExternalResume', targetId: stoppedHistory.targetId, confirm: true });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  vi.mocked(useCore).mockReturnValue({ ...externalHistorySnapshot, controlled: [historyTarget] });
+  rerender(<App />);
+  expect(screen.getByRole('tab', { name: /Converted history/, selected: true })).toBeTruthy();
+});
+
+test.each(['Resume in app', 'Hand off to Codex'])('history keeps keyboard focus in the dialog during %s', async action => {
+  vi.mocked(useCore).mockReturnValue(externalHistorySnapshot);
+  vi.mocked(request).mockResolvedValueOnce(history(stoppedHistory));
+  const finish = deferReply();
+  render(<App />);
+  openHistory();
+  await searchDelay();
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: action });
+  const search = screen.getByRole('searchbox');
+  button.focus();
+  fireEvent.click(button);
+  expect(button.disabled).toBe(true);
+  expect(document.activeElement).toBe(search);
+
+  if (action === 'Resume in app') {
+    await finish({ ...ok, ok: false, error: 'confirm-required' });
+    const cancel = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.keyDown(cancel, { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(document.activeElement).toBe(search);
+  } else {
+    await finish({ ...ok, ok: false, error: 'busy' });
+    expect(document.activeElement).toBe(search);
+  }
+});
+
+test.each(['search', 'close', 'late reply'] as const)('history clears external failures after %s', async exit => {
+  vi.mocked(useCore).mockReturnValue({
+    ...externalHistorySnapshot,
+    sessions: [{
+      id: stoppedHistory.targetId, provider: 'codex', liveness: 'stopped', model: null, project: 'History',
+      workspace: workspace.path, cwd: workspace.path, startedAt: 1, active: false, endedAt: 2,
+      contextPct: null, tokens: null, agentIds: [],
+    }],
+  });
+  vi.mocked(request).mockResolvedValueOnce(history(stoppedHistory));
+  const finish = deferReply();
+  vi.mocked(request).mockResolvedValueOnce(history(stoppedHistory));
+  render(<App />);
+  openHistory();
+  await searchDelay();
+  fireEvent.click(screen.getByRole('button', { name: 'Resume in app' }));
+
+  if (exit === 'late reply') fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  await finish({ ...ok, ok: false, error: 'busy' });
+  if (exit !== 'late reply') {
+    expect(screen.getByRole('alert').textContent).toMatch(/busy/i);
+    if (exit === 'search') fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'new' } });
+    else fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  }
+  if (exit !== 'search') openHistory();
+  await searchDelay();
+  expect(screen.getByRole('button', { name: 'Resume in app' })).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+test('external hand-off in history issues ctlExternalHandoff and selects the target on handoffDone', async () => {
+  vi.mocked(useCore).mockReturnValue(externalHistorySnapshot);
+  vi.mocked(request).mockResolvedValueOnce(history(externalHistory)).mockResolvedValueOnce({ ...ok, requestId: 2 });
+  let complete!: Parameters<typeof onHandoffDone>[0];
+  vi.mocked(onHandoffDone).mockImplementation(listener => { complete = listener; return () => {}; });
+  const { rerender } = render(<App />);
+  openHistory();
+  await searchDelay();
+  expect(screen.getByText('External')).toBeTruthy();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Hand off to Codex' })); });
+  expect(request).toHaveBeenLastCalledWith({ type: 'ctlExternalHandoff', targetId: externalHistory.targetId, provider: 'codex' });
+  vi.mocked(useCore).mockReturnValue({ ...externalHistorySnapshot, controlled: [historyTarget] });
+  rerender(<App />);
+  await act(async () => { complete({
+    type: 'handoffDone', requestId: 2, sourceSessionId: externalHistory.targetId, targetSessionId: historyTarget.id, error: null,
+  }); });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('tab', { name: /Converted history/, selected: true })).toBeTruthy();
+});
+
+test('changing history search prevents a pending external resume from reopening confirmation', async () => {
+  vi.mocked(useCore).mockReturnValue(externalHistorySnapshot);
+  vi.mocked(request).mockResolvedValueOnce(history({ ...externalHistory, liveness: 'stopped' }));
+  const finish = deferReply();
+  vi.mocked(request).mockResolvedValueOnce({ ...ok, history: [] });
+  render(<App />);
+  openHistory();
+  await searchDelay();
+  fireEvent.click(screen.getByRole('button', { name: 'Resume in app' }));
+  expect(request).toHaveBeenLastCalledWith({ type: 'ctlExternalResume', targetId: externalHistory.targetId });
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'different' } });
+  await searchDelay();
+  await finish({ ...ok, ok: false, error: 'confirm-required' });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.getByRole('dialog')).toBeTruthy();
+});
 
 test.each(['close button', 'backdrop', 'Escape'])('closes history via %s and restores focus', async method => {
   vi.mocked(useCore).mockReturnValue(appSnapshot);
