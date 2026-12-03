@@ -170,21 +170,22 @@ test('git diff uses unstaged stat on an unborn branch and lists at most 40 untra
   expect(diff).not.toContain('new-40.txt');
 });
 
-test('git diff aborts on timeout and never starts another command afterward', async () => {
+test.each([false, true])('git diff resolves null on timeout with rejectOnAbort=%s', async rejectOnAbort => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   try {
     const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
     let finishDiff!: (stat: string) => void;
     const run = vi.fn((_args: string[], _cwd: string, _timeoutMs: number, _signal: AbortSignal) =>
       new Promise<string>(resolve => { finishDiff = resolve; }));
-    const result = readWorkspaceDiffSummary('workspace', { timeoutMs: 50, run });
+    const controller = new AbortController();
+    const result = readWorkspaceDiffSummary('workspace', { timeoutMs: 50, run, signal: controller.signal, rejectOnAbort });
     expect(run).toHaveBeenCalledWith(DIFF, 'workspace', 50, expect.any(AbortSignal));
     const signal = run.mock.calls[0][3];
     expect(signal.aborted).toBe(false);
     clock.mockReturnValue(49.5);
-    await vi.advanceTimersByTimeAsync(50);
-    expect(await result).toBeNull();
+    await Promise.all([expect(result).resolves.toBeNull(), vi.advanceTimersByTimeAsync(50)]);
     expect(signal.aborted).toBe(true);
+    expect(controller.signal.aborted).toBe(false);
     finishDiff('a.ts | 1 +');
     await vi.advanceTimersByTimeAsync(0);
     expect(run).toHaveBeenCalledTimes(1);
@@ -209,16 +210,17 @@ test('git diff preserves either half when the other command fails', async () => 
   })).toBe('Untracked files:\nnew.txt');
 });
 
-test('caller cancellation forwards the abort to git and prevents later commands', async () => {
+test.each([false, true])('caller cancellation forwards the abort to git with rejectOnAbort=%s', async rejectOnAbort => {
   const controller = new AbortController();
   let finish!: (output: string) => void;
   const run = vi.fn((_args: string[], _cwd: string, _timeout: number, _signal: AbortSignal) =>
     new Promise<string>(resolve => { finish = resolve; }));
-  const pending = readWorkspaceDiffSummary('workspace', { run, signal: controller.signal });
+  const pending = readWorkspaceDiffSummary('workspace', { run, signal: controller.signal, rejectOnAbort });
   expect(run).toHaveBeenCalledTimes(1);
   controller.abort();
   expect(run.mock.calls[0][3].aborted).toBe(true);
-  expect(await pending).toBeNull();
+  if (rejectOnAbort) await expect(pending).rejects.toBe(controller.signal.reason);
+  else expect(await pending).toBeNull();
   finish('ignored late stat');
   await Promise.resolve();
   expect(run).toHaveBeenCalledTimes(1);

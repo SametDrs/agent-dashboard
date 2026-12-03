@@ -861,3 +861,129 @@ describe('claude adapter: phase 3', () => {
     await r.next('turn.end')
   })
 })
+
+describe('claude adapter: native resume failure', () => {
+  it.each([[true, 'No conversation found', true], [true, 'generic crash', false],
+    [true, 'MCP session not found', false], [false, 'No conversation found', false]])(
+    'classifies a failed exit with resume=%s and stderr=%s', { timeout: T }, async (resume, detail, classified) => {
+      const r = run(synthetic([{ dir: 'err', raw: detail }, { dir: 'exit', code: 3 }]), { resume })
+      await r.session.close()
+      expect(await r.exited).toMatchObject({ code: 3 })
+      expect(r.events.filter(e => e.type === 'notice')).toEqual(classified
+        ? [{ type: 'notice', code: 'resumeFailed', cause: 'resume', detail: expect.stringContaining('No conversation found') }]
+        : [])
+      expect(r.events.at(-1)?.type).toBe('exit')
+    },
+  )
+
+  it.each([true, false])('classifies an error result with resume=%s', { timeout: T }, async resume => {
+    const r = run(synthetic([{ dir: 'out', msg: {
+      type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['Cannot resume this conversation'], session_id: SID,
+    } }]), { resume })
+    await r.next('turn.end')
+    expect(r.events.filter(e => e.type === 'notice')).toEqual(resume
+      ? [{ type: 'notice', code: 'resumeFailed', cause: 'resume', detail: expect.stringContaining('Cannot resume') }]
+      : [])
+    if (resume) {
+      expect(await r.exited).toMatchObject({ type: 'exit' })
+      expect(r.events.map(e => e.type)).toEqual(['turn.end', 'notice', 'exit'])
+    }
+  })
+
+  it('classifies an error result without a session ID', { timeout: T }, async () => {
+    const r = run(synthetic([{ dir: 'out', msg: {
+      type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['No conversation found'],
+    } }, { dir: 'exit', code: 3 }]), { resume: true })
+    expect(await r.next('turn.end')).toMatchObject({ ok: false })
+    expect(await r.next('notice')).toMatchObject({ code: 'resumeFailed', cause: 'resume' })
+    await r.exited
+  })
+
+  it('does not classify a missing executable as a failed native resume', { timeout: T }, async () => {
+    const adapter = createClaudeAdapter({ command: join(tmp(), 'no-such-claude.exe'), prefixArgs: [] }, { log: () => {} })
+    const events: AdapterEvent[] = []
+    await new Promise<void>(resolve => {
+      sessions.push(adapter.start({ cwd: tmp(), model: null, effort: null, permissionMode: 'ask', sessionId: SID, resume: true }, e => {
+        events.push(e)
+        if (e.type === 'exit') resolve()
+      }))
+    })
+    expect(events).toEqual([expect.objectContaining({ type: 'exit', code: null })])
+  })
+})
+
+it('recognizes an initialize RPC error that identifies a missing conversation', { timeout: T }, async () => {
+  const r = run(synthetic([
+    { dir: 'in', msg: { type: 'control_request', request_id: 'init', request: { subtype: 'initialize' } } },
+    { dir: 'out', msg: { type: 'control_response', response: {
+      subtype: 'error', request_id: 'init', error: 'No conversation found',
+    } } },
+  ]), { resume: true })
+  expect(await r.next('notice')).toEqual({
+    type: 'notice', code: 'resumeFailed', cause: 'resume', detail: 'No conversation found',
+  })
+  expect(await r.exited).toMatchObject({ type: 'exit' })
+})
+
+it('does not emit a stale initialize event when the same stdout chunk rejects resume', { timeout: T }, async () => {
+  const r = run(synthetic([
+    { dir: 'in', msg: { type: 'control_request', request_id: 'ad-1', request: { subtype: 'initialize' } } },
+    { dir: 'out', raw: [
+      { type: 'control_response', response: { subtype: 'success', request_id: 'ad-1', response: {} } },
+      { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['No conversation found'], session_id: SID },
+    ].map(row => JSON.stringify(row)).join('\n') },
+  ]), { resume: true })
+  await r.next('notice')
+  await r.exited
+  expect(r.events.map(e => e.type)).toEqual(['turn.end', 'notice', 'exit'])
+})
+
+it.each(['result', 'exit'] as const)('keeps resume detection pending after initialize on first prompt failure (%s)', { timeout: T }, async failure => {
+  const r = run(synthetic([
+    INIT_REQ,
+    INIT_RESP,
+    { dir: 'in', msg: { type: 'user' } },
+    ...(failure === 'result' ? [{ dir: 'out', msg: {
+      type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['No conversation found'], session_id: SID,
+    } }] : [{ dir: 'err', raw: 'No conversation found' }, { dir: 'exit', code: 1 }]),
+  ]), { resume: true })
+  expect((await r.next('init')).resumePending).toBe(true)
+  expect(r.session.send('Run')).toBe(true)
+  if (failure === 'result') expect(await r.next('turn.end')).toMatchObject({ ok: false })
+  else {
+    await vi.waitFor(() => expect(r.report().stdin.some(msg => msg.type === 'user')).toBe(true))
+    await r.session.close()
+    expect(await r.exited).toMatchObject({ code: 1, stderrTail: expect.stringContaining('No conversation found') })
+  }
+  await r.exited
+  expect(r.events.filter(e => e.type === 'notice')).toEqual([
+    { type: 'notice', code: 'resumeFailed', cause: 'resume', detail: expect.stringContaining('No conversation found') },
+  ])
+  expect(r.events.at(-1)?.type).toBe('exit')
+})
+
+it('clears resume detection after a successful turn.end', { timeout: T }, async () => {
+  const r = run(synthetic([
+    { dir: 'out', msg: { type: 'result', subtype: 'success', is_error: false, session_id: SID } },
+    { dir: 'in', msg: { type: 'user' } },
+    { dir: 'err', raw: 'No conversation found' },
+    { dir: 'exit', code: 3 },
+  ]), { resume: true })
+  expect((await r.next('turn.end')).ok).toBe(true)
+  expect(r.session.send('Run')).toBe(true)
+  await vi.waitFor(() => expect(r.report().stdin.some(msg => msg.type === 'user')).toBe(true))
+  await r.session.close()
+  expect(await r.exited).toMatchObject({ code: 3, stderrTail: expect.stringContaining('No conversation found') })
+  expect(r.events.filter(e => e.type === 'notice')).toEqual([])
+})
+
+it('does not classify a matching stderr exit after Claude confirmed the resumed conversation', { timeout: T }, async () => {
+  const r = run(synthetic([
+    { dir: 'out', msg: { type: 'system', subtype: 'init', session_id: SID, model: 'model', permissionMode: 'default', cwd: '/work', tools: [] } },
+    { dir: 'err', raw: 'No conversation found' },
+    { dir: 'exit', code: 3 },
+  ]), { resume: true })
+  expect((await r.next('init')).resumePending).toBeUndefined()
+  await r.session.close()
+  expect(r.events.filter(e => e.type === 'notice')).toEqual([])
+})

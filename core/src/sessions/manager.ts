@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import path from 'node:path';
+import { SELF_HANDOFF_REQUEST_ID } from '../../../shared/types';
 import type {
   ApprovalAnswer, ChatItem, ControlledSession, CtlError, CtlStatus, HandoffDoneMsg, PendingApproval, PermissionMode, Provider, ProviderCapabilities,
   Question, WorkspaceHistoryEntry,
@@ -13,7 +14,7 @@ import { lineDiff } from '../readers/claude';
 import { existingWorkspacePath, normalizeWorkspacePath } from '../workspaces/path';
 import type { WorkspaceRepo } from '../workspaces/repo';
 import { hasForeignSessionProcess, type ExternalSessionMetadata, type ExternalSessionSnapshot } from './external';
-import { appendHandoffDiff, buildExternalHandoffFallback, buildHandoffFallback, capHandoffText, GIT_DIFF_TIMEOUT_MS, readWorkspaceDiffSummary } from './handoffSummary';
+import { appendHandoffDiff, buildExternalHandoffFallback, buildHandoffFallback, capHandoffText, GIT_DIFF_TIMEOUT_MS, handoffSummaryBudget, readWorkspaceDiffSummary } from './handoffSummary';
 import type { SessionPatch, SessionRecord, SessionRepo, SessionRuntimeData } from './repo';
 
 /** Persisted text fields and approval details are capped at this many UTF-16 units. */
@@ -97,6 +98,8 @@ interface Handoff {
   summary: string | null;
   diff: string | null | undefined;
   abort: AbortController;
+  /** Prompts that could not reach the resuming process. Present only for automatic recovery. */
+  droppedPrompts?: string[];
 }
 
 interface Runtime {
@@ -110,6 +113,10 @@ interface Runtime {
   /** Bumped on every attach and detach: events of an older process are ignored. */
   gen: number;
   initSeen: boolean;
+  resuming: boolean;
+  resumeForPrompt: boolean;
+  selfHandoffInFlight: boolean;
+  selfHandoffTargetSessionId?: string;
   /** Messages sent while a deferred start waits; written (and recorded) once the process exists. */
   outbox: string[];
   /** Commands behind an idle live setting whose adapter may still request a restart. */
@@ -343,7 +350,7 @@ export class SessionManager {
   }
 
   /**
-   * Open records → status 'idle', live false; they resume lazily (`--resume`) on send or restart. A record that
+   * Open records resume lazily (`--resume`) on send or restart, retaining an unresolved resume error. A record that
    * never got a native id (the process died before `init`) cannot be resumed: it is ended with a `spawnFailed`
    * notice and not listed.
    */
@@ -377,6 +384,10 @@ export class SessionManager {
         });
         continue;
       }
+      this.safe('restore resume error', () => {
+        const last = this.latestItem(rec.id, item => item.kind !== 'user' || !item.undelivered);
+        if (last?.kind === 'notice' && last.code === 'resumeFailed') rt.status = 'error';
+      });
       this.sessions.set(rec.id, rt);
     }
   }
@@ -400,6 +411,7 @@ export class SessionManager {
 
   private async startNew(req: CreateRequest, handoff?: { claim: Handoff; text: string }): Promise<CreateResult> {
     if (this.closed) return { ok: false, error: 'spawn-failed' };
+    const source = handoff?.claim.droppedPrompts ? handoff.claim.source : undefined;
     const cancelled = () => this.closed || (handoff && !this.isHandoffCurrent(handoff.claim));
     const folder = existingWorkspacePath(req.cwd);
     if (!folder) return { ok: false, error: 'invalid-cwd' };
@@ -416,17 +428,18 @@ export class SessionManager {
     const nativeId = caps.chooseSessionId ? id : '';
     const rec: SessionRecord = {
       id, provider: req.provider, nativeId, cwd: folder.path, model: req.model, effort: req.effort,
-      permissionMode: req.permissionMode, parentId: null, title: defaultTitle(folder.path),
+      permissionMode: req.permissionMode, parentId: null, title: source?.rec.title ?? defaultTitle(folder.path),
       createdAt: now, updatedAt: now, endedAt: null,
       workspaceId: null, handoffSourceSessionId: handoff?.claim.sourceId ?? null,
     };
+    const rt = this.runtime(rec, 'starting');
+    if (source) rt.titled = true;
     try {
       this.opts.repo.insert(rec);
     } catch (error) {
       this.log(`create persistence failed: ${message(error)}`);
       return { ok: false, error: 'spawn-failed' };
     }
-    const rt = this.runtime(rec, 'starting');
     rt.efforts = [...adapter.efforts];
     rt.capabilities = copyCapabilities(caps);
     rt.conversation = false; // nothing reached the CLI yet
@@ -456,13 +469,14 @@ export class SessionManager {
         },
       );
       if (handoff) {
+        const needsInit = !!source || !nativeId;
         if (startupFailed || cancelled() || !this.write(rt, proc, handoff.text, { staged: true })) {
           throw new Error('Hand-off target refused its first prompt');
         }
         if (startupFailed || cancelled()) throw new Error('Hand-off target failed during the first write');
         rt.status = 'running';
         this.recordPromptActivity(rt, handoff.text);
-        if (!nativeId && !assignedNativeId && !startupFailed && !cancelled()) {
+        if (needsInit && !assignedNativeId && !startupFailed && !cancelled()) {
           const { signal } = handoff.claim.abort;
           const ready = new Promise<void>(resolve => { wakeStartup = resolve; });
           const wake = wakeStartup!;
@@ -475,22 +489,42 @@ export class SessionManager {
             wakeStartup = undefined;
           }
         }
-        if (startupFailed || cancelled() || (!nativeId && !assignedNativeId)) {
+        if (startupFailed || cancelled() || (needsInit && !assignedNativeId)) {
           throw new Error('Hand-off target failed to initialize');
         }
-        if (!nativeId) {
+        if (!nativeId || (source && assignedNativeId !== nativeId)) {
           this.opts.repo.update(id, { nativeId: assignedNativeId });
           rec.nativeId = assignedNativeId;
         }
       }
       if (cancelled()) throw new Error('Session startup cancelled');
-      rec.workspaceId = this.opts.workspaces.attachSession(id, folder, now);
-      if (handoff) {
-        // The workspace update is reentrant. Keep the target private until the source still owns the claim.
-        this.safe('publish workspaces', this.opts.workspaceChanged);
-        if (cancelled() || startupFailed) throw new Error('Hand-off target cancelled or failed before publication');
-      } else if (cancelled()) {
-        throw new Error('Session startup cancelled');
+      if (source) {
+        const endedAt = this.now();
+        const sourceRuntime = { ...this.runtimeData(source), selfHandoff: true } as const;
+        const targetRuntime = { ...this.runtimeData(rt), selfHandoff: true } as const;
+        // Commit workspace membership, the notice and source retirement together.
+        const workspaceId = this.opts.workspaces.attachSession(id, folder, now, workspaceId => {
+          if (cancelled() || startupFailed || workspaceId !== source.rec.workspaceId) return false;
+          this.append(rt, { kind: 'notice', code: 'selfHandoff' }, false);
+          this.opts.repo.update(id, { runtime: targetRuntime });
+          this.opts.repo.update(source.rec.id, { endedAt, updatedAt: endedAt, runtime: sourceRuntime });
+          return true;
+        });
+        if (!workspaceId) throw new Error('Self hand-off was cancelled or changed workspaces');
+        rec.workspaceId = workspaceId;
+        rec.runtime = targetRuntime;
+        source.rec.runtime = sourceRuntime;
+        source.selfHandoffTargetSessionId = id;
+        this.markEnded(source, endedAt);
+      } else {
+        rec.workspaceId = this.opts.workspaces.attachSession(id, folder, now);
+        if (handoff) {
+          // The workspace update is reentrant. Keep the target private until the source still owns the claim.
+          this.safe('publish workspaces', this.opts.workspaceChanged);
+          if (cancelled() || startupFailed) throw new Error('Hand-off target cancelled or failed before publication');
+        } else if (cancelled()) {
+          throw new Error('Session startup cancelled');
+        }
       }
     } catch (error) {
       rt.gen++;
@@ -510,6 +544,10 @@ export class SessionManager {
     } else this.safe('publish workspaces', this.opts.workspaceChanged);
     const created = { ok: true, sessionId: id } as const;
     try {
+      if (source) {
+        this.publish(source);
+        if (!this.closed) this.safe('publish workspaces', this.opts.workspaceChanged);
+      }
       for (const event of startupEvents) {
         if (this.closed || rt.gen !== gen) break;
         this.onEvent(rt, gen, event);
@@ -519,7 +557,10 @@ export class SessionManager {
       if (!this.closed && rt.rec.endedAt === null) this.publish(rt);
     } finally {
       startupEvents = null;
-      if (handoff) this.publishHandoffResult(handoff.claim, created);
+      if (handoff) {
+        if (source) this.reportHandoff(handoff.claim, created);
+        else this.publishHandoffResult(handoff.claim, created);
+      }
     }
     if (!handoff && cancelled()) return { ok: false, error: 'ended' };
     return created;
@@ -600,8 +641,10 @@ export class SessionManager {
   }
 
   private clearHandoff(claim: Handoff) {
-    if (claim.source) claim.source.handoff = null;
-    else this.externalHandoffs.delete(claim.sourceId);
+    if (claim.source) {
+      claim.source.handoff = null;
+      claim.source.selfHandoffInFlight = false;
+    } else this.externalHandoffs.delete(claim.sourceId);
   }
 
   private trackHandoffDiff(claim: Handoff, snapshot?: ExternalSessionSnapshot) {
@@ -647,7 +690,7 @@ export class SessionManager {
 
   private settleCapture(rt: Runtime, text?: string) {
     const claim = rt.handoff;
-    if (!claim || claim.summary !== null) return;
+    if (!claim || claim.droppedPrompts || claim.summary !== null) return;
     claim.summary = text?.trim() || claim.fallback;
     if (claim.diff !== undefined) queueMicrotask(() => { void this.completeHandoff(claim); });
   }
@@ -656,9 +699,19 @@ export class SessionManager {
     // Defer work and settlement until the hub has replied.
     await Promise.resolve();
     if (!this.isHandoffCurrent(claim)) return;
-    if (snapshot) {
+    const droppedPrompts = claim.droppedPrompts;
+    if (snapshot || droppedPrompts) {
       try {
-        claim.summary = buildExternalHandoffFallback(snapshot.lines, snapshot.diffs);
+        if (snapshot) claim.summary = buildExternalHandoffFallback(snapshot.lines, snapshot.diffs);
+        else if (droppedPrompts) {
+          const failure = this.validateSelfHandoff(claim);
+          if (!this.isHandoffCurrent(claim)) return;
+          if (failure) {
+            this.clearHandoff(claim);
+            this.publishHandoffResult(claim, failure);
+            return;
+          }
+        }
       } catch (error) {
         this.log(`hand-off transcript failed: ${message(error)}`);
         if (this.isHandoffCurrent(claim)) {
@@ -673,24 +726,35 @@ export class SessionManager {
       const { signal } = claim.abort;
       diff = this.opts.readDiff
         ? await this.readInjectedDiff(claim.cwd, signal, this.opts.readDiff)
-        : await readWorkspaceDiffSummary(claim.cwd, { signal });
-    } catch {
+        : await readWorkspaceDiffSummary(claim.cwd, { signal, rejectOnAbort: !!droppedPrompts });
+    } catch (error) {
+      if (droppedPrompts && error instanceof Error && error.name === 'AbortError') {
+        if (this.isHandoffCurrent(claim)) {
+          this.clearHandoff(claim);
+          this.publishHandoffResult(claim, { ok: false, error: 'spawn-failed' });
+        }
+        return;
+      }
       diff = null;
     }
     if (!this.isHandoffCurrent(claim)) return;
     claim.diff = diff;
-    if (claim.summary !== null) void this.completeHandoff(claim);
+    if (claim.summary !== null || droppedPrompts) void this.completeHandoff(claim);
   }
 
   private async readInjectedDiff(cwd: string, parentSignal: AbortSignal, read: NonNullable<SessionManagerOptions['readDiff']>) {
+    parentSignal.throwIfAborted();
     const timeout = new AbortController();
     const signal = AbortSignal.any([parentSignal, timeout.signal]);
-    if (signal.aborted) return null;
     let abort!: () => void;
     const cancelled = new Promise<null>(resolve => { abort = () => resolve(null); });
     signal.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(() => timeout.abort(), GIT_DIFF_TIMEOUT_MS);
-    try { return await Promise.race([cancelled, read(cwd, signal)]); }
+    try {
+      const diff = await Promise.race([cancelled, read(cwd, signal)]);
+      parentSignal.throwIfAborted();
+      return diff;
+    }
     finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
@@ -698,11 +762,17 @@ export class SessionManager {
   }
 
   private async completeHandoff(claim: Handoff) {
-    if (!this.isHandoffCurrent(claim) || claim.summary === null || claim.diff === undefined) return;
+    if (!this.isHandoffCurrent(claim) || claim.diff === undefined) return;
     let result: CreateResult;
     try {
-      const start = this.startNew({ provider: claim.provider, cwd: claim.cwd, model: null, effort: null, permissionMode: 'ask' }, {
-        claim, text: appendHandoffDiff(claim.summary, claim.diff),
+      const source = claim.droppedPrompts ? claim.source?.rec : undefined;
+      const summary = claim.droppedPrompts ? this.selfHandoffSummary(claim, claim.droppedPrompts, claim.diff) : claim.summary;
+      if (summary === null) return;
+      const start = this.startNew({
+        provider: claim.provider, cwd: claim.cwd, model: source?.model ?? null, effort: source?.effort ?? null,
+        permissionMode: source?.permissionMode ?? 'ask',
+      }, {
+        claim, text: appendHandoffDiff(summary, claim.diff),
       });
       this.handoffStarts.add(start);
       try { result = await start; }
@@ -899,6 +969,7 @@ export class SessionManager {
     }
     rt.rec = rec;
     rt.status = 'idle';
+    delete rt.selfHandoffTargetSessionId;
     this.sessions.set(sessionId, rt);
     if (ended) {
       const workspaceId = rec.workspaceId;
@@ -918,7 +989,11 @@ export class SessionManager {
   private sendPrompt(rt: Runtime, text: string, queued = false): CtlError | null {
     if (rt.status === 'ended') return 'ended';
     if (this.closed) return 'spawn-failed';
-    if (!queued && rt.handoff) return 'busy';
+    if (rt.handoff) {
+      if (!queued) return 'busy';
+      if (this.keepSelfHandoffPrompt(rt, text)) return null;
+    }
+    if (rt.resuming || (rt.live && !rt.proc)) rt.resumeForPrompt = true;
     if (rt.controls.length || this.awaitingIdleSet(rt)) {
       rt.controls.push({ text });
       this.publish(rt);
@@ -926,28 +1001,38 @@ export class SessionManager {
     }
     // While a turn runs the message is still written: the CLI queues it.
     if (!rt.live) {
-      const error = this.resume(rt);
+      const error = this.resume(rt, true);
       if (error) {
         this.publish(rt);
         return error;
       }
     }
     try {
+      if (this.keepSelfHandoffPrompt(rt, text)) return null;
       let proc = rt.proc;
+      const writeGen = rt.gen;
       if (proc && !this.write(rt, proc, text)) {
+        if (this.keepSelfHandoffPrompt(rt, text)) return null;
+        // A callback may have cancelled the recovery and reopened the source before send() returned.
+        if (this.closed || rt.rec.endedAt !== null || rt.gen !== writeGen) return 'spawn-failed';
         // The process exited but its exit event is still pending: replace it, the prompt waits in the outbox.
         // A failure records nothing: the client keeps the text for a retry (as when the first resume fails).
         this.detach(rt);
-        const error = this.resume(rt);
+        const detachedGen = rt.gen;
+        const error = this.resume(rt, true);
         if (error) {
-          rt.status = 'error';
+          if (!this.closed && rt.gen === detachedGen && rt.rec.endedAt === null) rt.status = 'error';
           return error;
         }
+        if (this.keepSelfHandoffPrompt(rt, text)) return null;
         proc = rt.proc;
         if (proc && !this.write(rt, proc, text)) {
+          if (this.keepSelfHandoffPrompt(rt, text)) return null;
           // The replacement is gone as well.
-          this.detach(rt);
-          rt.status = 'error';
+          if (rt.proc === proc) {
+            this.detach(rt);
+            rt.status = 'error';
+          }
           return 'spawn-failed';
         }
       }
@@ -978,7 +1063,12 @@ export class SessionManager {
   /** Writes a prompt to the CLI; on success counts the turn and records the user item. */
   private write(rt: Runtime, proc: ProviderSession, text: string, { staged = false, handoff = false } = {}): boolean {
     const gen = rt.gen;
-    if (!(handoff ? proc.send(text, { handoff: true }) : proc.send(text))) return false;
+    try {
+      if (!(handoff ? proc.send(text, { handoff: true }) : proc.send(text))) return false;
+    } catch (error) {
+      if (rt.selfHandoffInFlight) return false;
+      throw error;
+    }
     if (rt.gen === gen) {
       rt.turns++;
       rt.sentCount++;
@@ -1181,7 +1271,7 @@ export class SessionManager {
 
   private setRuntime(rt: Runtime, req: SetRequest, queued = false): { error: CtlError } | { wait: Promise<CtlFailure | null> } {
     if (rt.status === 'ended' || this.closed) return { error: 'ended' };
-    if (!queued && rt.handoff) return { error: 'busy' };
+    if (rt.handoff && (!queued || rt.selfHandoffInFlight)) return { error: 'busy' };
     const caps = rt.capabilities;
     const effortChange = req.effort !== undefined && req.effort !== rt.rec.effort;
     const modelChange = req.model !== undefined && req.model !== rt.rec.model;
@@ -1400,13 +1490,11 @@ export class SessionManager {
     const rt = this.sessions.get(sessionId);
     if (!rt) return 'unknown-session';
     if (rt.status === 'ended' || this.closed) return 'ended';
-    const now = this.now();
-    this.opts.repo.update(rt.rec.id, { endedAt: now, updatedAt: now }); // throws: nothing changed
-    rt.status = 'ended';
+    const endedAt = this.now();
+    this.opts.repo.update(rt.rec.id, { endedAt, updatedAt: endedAt });
+    this.markEnded(rt, endedAt);
     const cancelled = this.cancelHandoff(rt);
     rt.finishClose?.();
-    rt.rec.endedAt = now;
-    rt.rec.updatedAt = now;
     try {
       if (rt.live) this.detach(rt);
     } finally {
@@ -1414,6 +1502,12 @@ export class SessionManager {
       if (cancelled) this.reportHandoff(cancelled, { ok: false, error: 'ended' });
     }
     return null;
+  }
+
+  private markEnded(rt: Runtime, endedAt: number) {
+    rt.status = 'ended';
+    rt.rec.endedAt = endedAt;
+    rt.rec.updatedAt = endedAt;
   }
 
   /** Closes the process if any and resumes with `--resume` (the recovery path after an error). */
@@ -1490,7 +1584,7 @@ export class SessionManager {
       tokens: stored?.tokens ?? null, contextWindow: stored?.contextWindow ?? null,
       usageTimer: null, costUsd: stored?.costUsd ?? null, lastSeq: -1,
       titled: rec.title !== defaultTitle(rec.cwd), deltaText: '', deltaTimer: null,
-      handoff: null, handoffTurn: null, captureStop: null,
+      resuming: false, resumeForPrompt: false, selfHandoffInFlight: false, handoff: null, handoffTurn: null, captureStop: null,
     };
   }
 
@@ -1516,6 +1610,7 @@ export class SessionManager {
     return {
       id: r.id, provider: r.provider, nativeId: r.nativeId, cwd: r.cwd, title: r.title, model: r.model,
       workspaceId: r.workspaceId, handoffSourceSessionId: r.handoffSourceSessionId, handoffPending: !!rt.handoff,
+      ...(rt.selfHandoffTargetSessionId && { selfHandoffTargetSessionId: rt.selfHandoffTargetSessionId }),
       resolvedModel: r.model === rt.confirmed.model ? rt.resolvedModel : null, effort: r.effort,
       permissionMode: r.permissionMode, status: (rt.status === 'idle' || rt.status === 'starting') && rt.controls.some(c => 'text' in c)
         ? 'running' : rt.status, live: rt.live,
@@ -1531,6 +1626,7 @@ export class SessionManager {
       ...(rt.effortsDiscovered && { efforts: rt.efforts }),
       tokens: rt.tokens, contextWindow: rt.contextWindow, costUsd: rt.costUsd,
       ...(rt.rec.runtime?.external && { external: true }),
+      ...(rt.rec.runtime?.selfHandoff && { selfHandoff: true }),
     };
   }
 
@@ -1593,6 +1689,8 @@ export class SessionManager {
   /** Detaches the current process (its later events are ignored) and closes it. Status is the caller's. */
   private detach(rt: Runtime, retiring?: SetRetirement) {
     this.finishCapture(rt);
+    rt.resuming = false;
+    rt.resumeForPrompt = false;
     rt.gen++;
     const proc = rt.proc;
     rt.proc = null;
@@ -1702,7 +1800,9 @@ export class SessionManager {
    * Starts the adapter after the previous process exited: `--resume` once the CLI has a conversation,
    * otherwise a fresh start: with the same id (chooseSessionId), else with none (the new id is adopted at init).
    */
-  private resume(rt: Runtime): CtlError | null {
+  private resume(rt: Runtime, forPrompt = false): CtlError | null {
+    if (rt.status === 'ended') return 'ended';
+    if (rt.selfHandoffInFlight) return 'busy';
     if (this.closed) return 'spawn-failed';
     if (!isDirectory(rt.rec.cwd)) return 'invalid-cwd';
     const adapter = this.adapter(rt.rec.provider);
@@ -1712,6 +1812,7 @@ export class SessionManager {
     rt.live = true;
     rt.status = 'starting';
     rt.initSeen = false;
+    rt.resumeForPrompt = forPrompt;
     rt.outbox = [];
     rt.turns = 0;
     const gen = ++rt.gen;
@@ -1721,6 +1822,7 @@ export class SessionManager {
       const choose = rt.capabilities.chooseSessionId;
       const resume = (choose || r.nativeId !== '') && this.conversationStarted(rt);
       const sessionId = choose || resume ? r.nativeId : null;
+      rt.resuming = resume;
       let proc: ProviderSession;
       try {
         if (sessionId === null) {
@@ -1736,11 +1838,12 @@ export class SessionManager {
           e => this.onEvent(rt, gen, e),
         );
       } catch (error) {
-        this.failStart(rt, message(error));
+        if (rt.selfHandoffInFlight) return null;
+        if (rt.gen === gen) this.failStart(rt, message(error));
         return 'spawn-failed';
       }
       // Exited inside start(): the exit handler already recorded it.
-      if (!this.adopt(rt, gen, proc)) return 'spawn-failed';
+      if (!this.adopt(rt, gen, proc)) return rt.selfHandoffInFlight ? null : 'spawn-failed';
       if (resume) this.safe('resumed notice', () => this.append(rt, { kind: 'notice', code: 'resumed' }));
       const queued = rt.outbox;
       rt.outbox = [];
@@ -1751,7 +1854,9 @@ export class SessionManager {
         } catch (error) {
           detail = message(error);
         }
-        for (const dropped of queued.slice(k)) this.undelivered(rt, dropped);
+        for (const dropped of queued.slice(k)) {
+          if (!this.keepSelfHandoffPrompt(rt, dropped)) this.undelivered(rt, dropped);
+        }
         if (rt.gen === gen) {
           this.detach(rt);
           rt.status = 'error';
@@ -1772,7 +1877,57 @@ export class SessionManager {
     return null;
   }
 
+  private handleResumeFailure(rt: Runtime, event: Extract<AdapterEvent, { type: 'notice' }>) {
+    if (event.cause === 'resume' && rt.resuming && rt.resumeForPrompt && !rt.handoff && !rt.selfHandoffInFlight &&
+        !rt.rec.runtime?.selfHandoff && rt.status !== 'ended' && !this.closed) {
+      const claim: Handoff = {
+        source: rt, sourceId: rt.rec.id, requestId: SELF_HANDOFF_REQUEST_ID, cwd: rt.rec.cwd, provider: rt.rec.provider,
+        fallback: '', summary: null, diff: undefined, abort: new AbortController(),
+        droppedPrompts: [...rt.outbox, ...rt.controls.flatMap(command => 'text' in command ? [command.text] : [])],
+      };
+      rt.selfHandoffInFlight = true;
+      rt.handoff = claim;
+      // A synchronous failure inside start/send still has to unwind and record the triggering prompt.
+      this.trackHandoffDiff(claim);
+    }
+    rt.status = 'error';
+    try {
+      this.detach(rt);
+      this.safe('notice', () => this.append(rt, { kind: 'notice', code: 'resumeFailed', detail: clip(event.detail, NOTICE_CAP) }));
+    } finally {
+      this.publish(rt);
+    }
+  }
+
+  private keepSelfHandoffPrompt(rt: Runtime, text: string): boolean {
+    const dropped = rt.handoff?.droppedPrompts;
+    if (!dropped) return false;
+    dropped.push(text);
+    this.undelivered(rt, text);
+    this.recordPromptActivity(rt, text);
+    return true;
+  }
+
+  private validateSelfHandoff(claim: Handoff): Extract<CreateResult, { ok: false }> | null {
+    if (!this.opts.repo.handoffItems) return { ok: false, error: 'unsupported' };
+    if (!existingWorkspacePath(claim.cwd)) return { ok: false, error: 'invalid-cwd' };
+    if (!this.adapter(claim.provider)) return { ok: false, error: 'cli-not-found', detail: claim.provider };
+    return null;
+  }
+
+  private selfHandoffSummary(claim: Handoff, dropped: string[], diff: string | null): string {
+    function* handoffItems(items: Iterable<ChatItem>) {
+      for (let index = dropped.length - 1; index >= 0; index--) {
+        yield { kind: 'user', text: dropped[index], seq: 0, ts: 0 } as const;
+      }
+      yield* items;
+    }
+    const history = this.opts.repo.handoffItems!(claim.sourceId);
+    return buildHandoffFallback(handoffItems(history), handoffSummaryBudget(diff));
+  }
+
   private failStart(rt: Runtime, detail: string) {
+    rt.resuming = false;
     rt.gen++;
     rt.proc = null;
     rt.live = false;
@@ -1829,6 +1984,7 @@ export class SessionManager {
       case 'init': {
         const firstInit = !rt.initSeen;
         rt.initSeen = true;
+        if (!e.resumePending) rt.resuming = false;
         if (e.model !== null) rt.resolvedModel = e.model;
         if (e.models.length > 0) rt.models = e.models.map(m => ({ ...m }));
         if (rt.status === 'starting') rt.status = 'idle';
@@ -1928,6 +2084,7 @@ export class SessionManager {
       case 'turn.end': {
         // One `result` per prompt: queued prompts keep the session running.
         rt.turns = Math.max(0, rt.turns - 1);
+        if (e.ok) rt.resuming = false;
         rt.endedCount++;
         if (e.interrupted) rt.abortedCount++;
         rt.status = rt.turns > 0 ? 'running' : 'idle';
@@ -1952,6 +2109,7 @@ export class SessionManager {
       case 'exit': {
         const inTurn = rt.status === 'running' || rt.status === 'waiting';
         const spawnFailed = !rt.initSeen && e.code === null;
+        rt.resuming = false;
         rt.gen++;
         rt.proc = null;
         rt.live = false;
@@ -2008,16 +2166,8 @@ export class SessionManager {
         return;
       }
       case 'notice': {
-        const { code, detail } = e;
-        this.safe('notice', () => this.append(rt, { kind: 'notice', code, detail: clip(detail, NOTICE_CAP) }));
-        if (code !== 'resumeFailed') return;
-        // The CLI cannot continue this session: the process is closed, a restart tries again.
-        try {
-          this.detach(rt);
-          rt.status = 'error';
-        } finally {
-          this.publish(rt);
-        }
+        if (e.code === 'resumeFailed') this.handleResumeFailure(rt, e);
+        else this.safe('notice', () => this.append(rt, { kind: 'notice', code: e.code, detail: clip(e.detail, NOTICE_CAP) }));
         return;
       }
       case 'mode': {

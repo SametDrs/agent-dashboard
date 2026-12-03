@@ -567,7 +567,7 @@ describe('agy adapter: plan tests', () => {
     ])
     const r = run(fix, { resume: true, sessionId: SID })
     const notice = await r.next('notice')
-    expect(notice).toEqual({ type: 'notice', code: 'resumeFailed', detail: `Session not found: ${SID}` })
+    expect(notice).toEqual({ type: 'notice', code: 'resumeFailed', cause: 'resume', detail: `Session not found: ${SID}` })
     expect(r.events.some((e) => e.type === 'init')).toBe(false)
     await r.exited
   })
@@ -976,6 +976,7 @@ describe('agy adapter: review round 1 regressions', () => {
     rMode.session.send('queued-before-mode-fail')
     const modeNotice = await rMode.next('notice')
     expect(modeNotice.code).toBe('resumeFailed')
+    expect(modeNotice).toMatchObject({ cause: 'startup' })
     expect(modeNotice.detail).toContain('mode plan rejected')
     expect(rMode.events.some((e) => e.type === 'init')).toBe(false)
     expect(rMode.events.filter((e) => e.type === 'turn.end')).toEqual([
@@ -1846,4 +1847,76 @@ it('agy retains diff paths from the call and progress updates until successful c
   expect(result.editedFiles).toEqual(['call.ts', 'a.ts', 'b.ts', 'c.ts'])
   expect(failed.editedFiles).toBeUndefined()
   await r.session.close()
+})
+
+it.each(['session/resume', 'session/load'])('does not classify transport exit during %s as a resume rejection', { timeout: T }, async method => {
+  const fix = writeSyntheticFixture(tmp(), 'transport.ndjson', [
+    { dir: 'in', msg: { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} } },
+    initOut(),
+    { dir: 'in', msg: { jsonrpc: '2.0', id: 2, method: 'session/resume', params: {} } },
+    ...(method === 'session/load' ? [
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 2, error: { code: -32603, message: 'Retry using session/load' } } },
+      { dir: 'in', msg: { jsonrpc: '2.0', id: 3, method: 'session/load', params: {} } },
+    ] : []),
+    { dir: 'out', msg: { jsonrpc: '2.0', method: 'fixture/transport-closing' } },
+  ])
+  const r = run(fix, { resume: true }, ['--exit-after', method === 'session/load' ? '3' : '2'])
+  await r.exited
+  expect(r.events.filter(e => e.type === 'notice' && e.code === 'resumeFailed')).toEqual([])
+})
+
+it.each([
+  ['session/resume', -32603, 'Internal error'],
+  ['session/load', -32000, 'Authentication required'],
+  ['session/load', -32000, 'Invalid session token'],
+] as const)(
+  'does not classify a generic %s rejection as missing history', { timeout: T }, async (method, code, message) => {
+    const fix = writeSyntheticFixture(tmp(), 'generic-resume-error.ndjson', [
+      { dir: 'in', msg: { id: 1, method: 'initialize' } },
+      initOut(method === 'session/resume' ? { sessionCapabilities: { resume: {} } } : undefined),
+      { dir: 'in', msg: { id: 2, method: 'session/resume' } },
+      ...(method === 'session/load' ? [
+        { dir: 'out', msg: { jsonrpc: '2.0', id: 2, error: { code: -32603, message: 'Retry using session/load' } } },
+        { dir: 'in', msg: { id: 3, method: 'session/load' } },
+      ] : []),
+      { dir: 'out', msg: { jsonrpc: '2.0', id: method === 'session/load' ? 3 : 2, error: { code, message } } },
+    ])
+    const r = run(fix, { resume: true })
+    await r.exited
+    expect(r.logs.join('\n')).toContain(message)
+    expect(r.events.filter(e => e.type === 'notice' && e.code === 'resumeFailed')).toEqual([])
+  },
+)
+
+it.each(['resumeFailed', 'versionMismatch'] as const)('emits %s when exit is observed during stdout drain', { timeout: T }, async code => {
+  const resume = code === 'resumeFailed'
+  const reply = resume
+    ? { jsonrpc: '2.0', id: 3, error: { code: -32002, message: `Session not found: ${SID}` } }
+    : { jsonrpc: '2.0', id: 1, result: { protocolVersion: 99 } }
+  const fix = writeSyntheticFixture(tmp(), 'reply-before-close.ndjson', [
+    { dir: 'in', msg: { id: 1, method: 'initialize' } },
+    ...(resume ? [
+      initOut(),
+      { dir: 'in', msg: { id: 2, method: 'session/resume' } },
+      { dir: 'out', msg: { jsonrpc: '2.0', id: 2, error: { code: -32603, message: 'Retry using session/load' } } },
+      { dir: 'in', msg: { id: 3, method: 'session/load' } },
+    ] : []),
+    { dir: 'out', msg: reply },
+    { dir: 'exit', code: 3 },
+  ])
+  const originalOn = ChildProcess.prototype.on
+  const spy = vi.spyOn(ChildProcess.prototype, 'on').mockImplementation(function (this: ChildProcess, event, listener) {
+    if (event === 'exit') {
+      this.stdout?.prependListener('data', (chunk: Buffer) => {
+        if (chunk.includes(resume ? 'Session not found' : '"protocolVersion":99')) this.emit('exit', 3, null)
+      })
+    }
+    return originalOn.call(this, event, listener)
+  })
+  const r = (() => {
+    try { return run(fix, { resume }, [], { rawFake: true }) }
+    finally { spy.mockRestore() }
+  })()
+  await r.exited
+  expect(r.events.map(e => e.type === 'notice' ? e.code : e.type)).toEqual([code, 'exit'])
 })

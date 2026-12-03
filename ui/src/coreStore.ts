@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type {
   Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
   HandoffDoneMsg, Workspace,
@@ -182,8 +183,10 @@ export function createCoreStore(transport: Transport) {
       return;
     }
     if (message.type === 'handoffDone') {
-      if (acceptedHandoffs.get(message.requestId) !== message.sourceSessionId) return;
-      acceptedHandoffs.delete(message.requestId);
+      if (message.requestId !== SELF_HANDOFF_REQUEST_ID) {
+        if (acceptedHandoffs.get(message.requestId) !== message.sourceSessionId) return;
+        acceptedHandoffs.delete(message.requestId);
+      }
       handoffs.forEach(notify => notify(message));
       return;
     }

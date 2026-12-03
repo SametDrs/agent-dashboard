@@ -13,6 +13,7 @@ const runtimeData = z.object({
   contextWindow: z.number().nullable(),
   costUsd: z.number().nullable(),
   external: z.literal(true).optional(),
+  selfHandoff: z.literal(true).optional(),
 });
 
 export type SessionRuntimeData = z.infer<typeof runtimeData>;
@@ -36,7 +37,7 @@ const storedChatItem = z.union([
   }),
   chatBase.extend({
     kind: z.literal('notice'), detail: z.string().optional(),
-    code: z.enum(['exited', 'resumed', 'forked', 'spawnFailed', 'resumeFailed', 'versionMismatch', 'warning']),
+    code: z.enum(['exited', 'resumed', 'forked', 'spawnFailed', 'resumeFailed', 'selfHandoff', 'versionMismatch', 'warning']),
   }),
   chatBase.extend({
     kind: z.literal('notice'), code: z.literal('sendFailed'), detail: z.string().optional(),

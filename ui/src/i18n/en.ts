@@ -264,6 +264,7 @@ export const en = {
   'chat.notice.spawnFailed': '{provider} could not be started',
   'chat.notice.resumeFailed': 'The session could not be resumed',
   'chat.notice.versionMismatch': 'The CLI version differs from the tested one',
+  'chat.notice.selfHandoff': 'Could not resume the original session. Continued in a new session.',
   'chat.exitCode': 'exit code {code}',
   'chat.stderr': 'Error output',
   'chat.approvals': 'Pending approvals',

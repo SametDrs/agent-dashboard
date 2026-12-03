@@ -52,6 +52,8 @@ export type AdapterEvent =
    */
   | {
       type: 'init'; nativeId: string; model: string | null; models: { value: string; label: string }[]
+      /** Claude has reported metadata before confirming the resumed conversation. */
+      resumePending?: true
       /** Efforts of the current model when the CLI reports a per-model list (replaces the session's list). */
       efforts?: string[]
       /** Effective settings to persist when the CLI reports a correction. */
@@ -68,7 +70,7 @@ export type AdapterEvent =
   /** Context usage of the session as the CLI reports it. */
   | { type: 'usage'; totalTokens: number | null; contextWindow: number | null }
   /** `resumeFailed` closes the process. `warning` reports a logged provider error. */
-  | { type: 'notice'; code: 'versionMismatch' | 'resumeFailed' | 'warning'; detail: string }
+  | { type: 'notice'; code: 'versionMismatch' | 'resumeFailed' | 'warning'; detail: string; cause?: 'resume' | 'startup' }
   /** Start boundary for a live hand-off prompt, emitted after any trailing output from the previous turn. */
   | { type: 'turn.start' }
   | { type: 'turn.end'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null; handoff?: true }

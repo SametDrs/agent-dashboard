@@ -383,13 +383,22 @@ function startSession(
     emitDroppedTurns(queued, true)
   }
 
-  const failStartup = (detail: string, noticeCode?: 'versionMismatch' | 'resumeFailed'): void => {
+  const failStartup = (detail: string, notice?: { code: 'versionMismatch' } | { code: 'resumeFailed'; cause: 'resume' | 'startup' }): void => {
     if (exitEmitted) return
     settleReadyError(new Error(detail))
     // Emit turn completions before a resumeFailed notice detaches the process.
     endOutstandingPrompts()
-    if (noticeCode && closing === null) emit({ type: 'notice', code: noticeCode, detail })
+    if (notice && closing === null) emit({ type: 'notice', ...notice, detail })
     void closeSession()
+  }
+
+  const failResume = (error: unknown) => {
+    if (!(error instanceof RpcError)) throw error
+    const detail = error.message.trim()
+    if (!/^no session found\b/i.test(detail) &&
+        !/^session(?:\s+id)?(?:\s+[^\s:]+)?\s+(?:(?:was\s+)?not found|does not exist)\b/i.test(detail) &&
+        !/^(?:invalid|unknown|missing) session(?:\s+id\b|\s*:|[.!]?$)/i.test(detail)) throw error
+    failStartup(error.message, { code: 'resumeFailed', cause: 'resume' })
   }
 
   // ---- spawn ----
@@ -831,7 +840,7 @@ function startSession(
     const initRes = parseInitializeResult(rawInit)
     if (!initRes) throw new Error('agy adapter: invalid initialize response')
     if (initRes.protocolVersion !== 1) {
-      failStartup(`unsupported ACP protocolVersion: ${initRes.protocolVersion}`, 'versionMismatch')
+      failStartup(`unsupported ACP protocolVersion: ${initRes.protocolVersion}`, { code: 'versionMismatch' })
       return
     }
 
@@ -844,7 +853,7 @@ function startSession(
       const canResume = supportsResume(initRes)
       const canLoad = supportsLoad(initRes)
       if (!canResume && !canLoad) {
-        failStartup('agent does not support resuming sessions', 'resumeFailed')
+        failStartup('agent does not support resuming sessions', { code: 'resumeFailed', cause: 'resume' })
         return
       }
       let resumed = false
@@ -855,8 +864,9 @@ function startSession(
           resumed = true
         } catch (err) {
           if (exitEmitted || closing !== null) return
-          if (!(err instanceof RpcError) || !canLoad) {
-            failStartup(err instanceof Error ? err.message : String(err), 'resumeFailed')
+          if (!(err instanceof RpcError)) throw err
+          if (!canLoad) {
+            failResume(err)
             return
           }
           log(`session/resume failed (${err.code}); falling back to session/load`)
@@ -868,13 +878,13 @@ function startSession(
           const req: LoadSessionRequest = { sessionId: wantedId, cwd: opts.cwd, mcpServers: [] }
           rawSess = await peer.request('session/load', req, { timeoutMs: INITIALIZE_TIMEOUT_MS })
         } catch (err) {
-          droppingReplay = false
           if (exitEmitted || closing !== null) return
-          failStartup(err instanceof Error ? err.message : String(err), 'resumeFailed')
+          failResume(err)
           return
+        } finally {
+          // Clear before any further await (RpcPeer pauses dispatch until next setImmediate).
+          droppingReplay = false
         }
-        // Clear synchronously before any further await (RpcPeer pauses dispatch until next setImmediate).
-        droppingReplay = false
       }
     }
 
@@ -882,11 +892,11 @@ function startSession(
     const sessRes = parseSessionResult(rawSess)
     if (opts.resume) {
       if (!sessRes) {
-        failStartup('malformed session resume response', 'resumeFailed')
+        failStartup('malformed session resume response', { code: 'resumeFailed', cause: 'resume' })
         return
       }
       if (sessRes.sessionId !== undefined && sessRes.sessionId !== opts.sessionId) {
-        failStartup(`session id mismatch: expected ${opts.sessionId}, got ${sessRes.sessionId}`, 'resumeFailed')
+        failStartup(`session id mismatch: expected ${opts.sessionId}, got ${sessRes.sessionId}`, { code: 'resumeFailed', cause: 'resume' })
         return
       }
       sessionId = opts.sessionId!
@@ -942,7 +952,7 @@ function startSession(
           if (exitEmitted || closing !== null) return
           const msg = err instanceof Error ? err.message : String(err)
           log(`initial set_mode failed: ${msg}`)
-          failStartup(`initial set_mode failed: ${msg}`, 'resumeFailed')
+          failStartup(`initial set_mode failed: ${msg}`, { code: 'resumeFailed', cause: 'startup' })
           return
         }
       }

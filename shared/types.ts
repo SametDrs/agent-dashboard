@@ -71,6 +71,9 @@ export type ServerMsg =
   | HandoffDoneMsg
   | { type: 'ctlReply'; requestId: number; ok: boolean; sessionId?: string; error?: CtlError; detail?: string;
       workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[]; history?: WorkspaceHistoryEntry[] };
+/** Server-initiated recovery has no client request ID (client IDs are non-negative). */
+export const SELF_HANDOFF_REQUEST_ID = -1;
+
 export interface HandoffDoneMsg {
   type: 'handoffDone'; requestId: number; sourceSessionId: string; targetSessionId: string | null; error: CtlError | null; detail?: string;
 }
@@ -145,6 +148,8 @@ export interface ControlledSession {
   workspaceId: string | null;
   handoffSourceSessionId: string | null;
   handoffPending: boolean;
+  /** The replacement that retired this source in the current core session. */
+  selfHandoffTargetSessionId?: string;
   model: string | null;
   /** Model the CLI reported at init (display only); null until known or after a model change. */
   resolvedModel: string | null;
@@ -174,6 +179,6 @@ export type ChatItem = { seq: number; ts: number } & (
   | { kind: 'toolResult'; toolUseId: string; ok: boolean; text: string; truncated?: true; editedFiles?: string[] }
   | { kind: 'approval'; approvalId: string; tool: string; summary: string; decision: 'allow' | 'allowSession' | 'deny' | 'answer' | 'cancelled' }
   | { kind: 'turn'; ok: boolean; interrupted: boolean; durationMs: number | null; costUsd: number | null }
-  | { kind: 'notice'; code: 'exited' | 'resumed' | 'forked' | 'spawnFailed' | 'resumeFailed' | 'versionMismatch' | 'warning'; detail?: string }
+  | { kind: 'notice'; code: 'exited' | 'resumed' | 'forked' | 'spawnFailed' | 'resumeFailed' | 'selfHandoff' | 'versionMismatch' | 'warning'; detail?: string }
   | { kind: 'notice'; code: 'sendFailed'; error?: CtlError; detail?: string }
 );

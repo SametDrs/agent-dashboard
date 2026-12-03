@@ -20,6 +20,7 @@ function parseNotice(detail: string | undefined): { code: number | null; stderr:
 
 function Notice({ item, provider }: { item: Extract<ChatItem, { kind: 'notice' }>; provider: Provider }) {
   const t = useT();
+  if (item.code === 'selfHandoff') return <div className="cline chat-notice">{t('chat.notice.selfHandoff')}</div>;
   if (item.code === 'sendFailed' || item.code === 'warning') {
     const reason = item.code === 'sendFailed'
       ? item.error === 'cli-not-found'

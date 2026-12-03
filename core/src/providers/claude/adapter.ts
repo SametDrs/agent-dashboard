@@ -27,6 +27,12 @@ const STDERR_TAIL = 2048
 /** After the process exits, wait at most this long for stdout/stderr to close before emitting `exit`. */
 const CLOSE_GRACE_MS = 1000
 const MAX_NON_JSON_LOGS = 20
+const RESUME_FAILURE_MESSAGES = [
+  /^no (?:conversation|session) found\b/i,
+  /^(?:conversation|session)(?:\s+id)?(?:\s+[\w-]+)?\s+(?:was\s+)?not found\b/i,
+  /^invalid (?:conversation|session)(?:\s+id\b|\s*:|[.!]?$)/i,
+  /^(?:cannot|failed to) resume (?:this |the )?(?:conversation|session)\b/i,
+]
 
 /** Our mode -> `--permission-mode` / `set_permission_mode` value. Ask = `manual` (the CLI reports it as `default`). */
 export const PERMISSION_MODE_WIRE: Record<PermissionMode, string> = {
@@ -177,6 +183,7 @@ function isStringRecord(v: unknown): v is Record<string, string> {
 }
 
 interface PendingControl {
+  subtype: string
   resolve: (response: unknown) => void
   reject: (err: Error) => void
   timer: NodeJS.Timeout
@@ -243,6 +250,8 @@ function startSession(
 
   // init state (see AdapterEvent 'init')
   let initEmitted = false
+  let resumePending = opts.resume
+  let resumeFailed = false
   let curId = opts.sessionId as string // validated: a UUID
   let curModel: string | null = opts.model
   let curModels: { value: string; label: string }[] = []
@@ -258,7 +267,19 @@ function startSession(
 
   const emitInit = (): void => {
     initEmitted = true
-    emit({ type: 'init', nativeId: curId, model: curModel, models: curModels })
+    emit({ type: 'init', nativeId: curId, model: curModel, models: curModels, ...(resumePending && { resumePending: true }) })
+  }
+
+  function reportResumeFailure(detail: string): void {
+    if (!resumePending || resumeFailed) return
+    const matches = detail.split(/\r?\n/).some(line => {
+      const message = line.trim().replace(/^error:\s*/i, '')
+      return RESUME_FAILURE_MESSAGES.some(pattern => pattern.test(message))
+    })
+    if (!matches) return
+    resumeFailed = true
+    emit({ type: 'notice', code: 'resumeFailed', cause: 'resume', detail })
+    if (!exited) void closeSession()
   }
 
   // ---- spawn ----
@@ -333,6 +354,7 @@ function startSession(
     }
     controls.clear()
     approvals.clear()
+    if (typeof code === 'number' && code !== 0) reportResumeFailure(stderrTail)
     const e: AdapterEvent = { type: 'exit', code, stderrTail }
     // Set before the listener runs: anything it triggers re-entrantly is a no-op.
     exitEmitted = true
@@ -388,7 +410,7 @@ function startSession(
   }
 
   function write(line: string): boolean {
-    if (exited || !child) return false
+    if (exited || resumeFailed || !child) return false
     const stdin = child.stdin
     if (stdin.destroyed || stdin.writableEnded) return false
     try {
@@ -405,13 +427,13 @@ function startSession(
     timeoutMs = controlTimeoutMs,
     onSuccess?: (response: unknown) => void,
   ): Promise<unknown> {
-    if (exited || !child) return Promise.reject(new Error('claude process exited'))
+    if (exited || resumeFailed || !child) return Promise.reject(new Error('claude process exited'))
     const id = `ad-${++controlCounter}`
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (controls.delete(id)) reject(new Error(`claude control request ${request.subtype} timed out`))
       }, timeoutMs)
-      controls.set(id, { resolve, reject, timer, onSuccess })
+      controls.set(id, { subtype: request.subtype, resolve, reject, timer, onSuccess })
       if (!write(encodeControlRequest(id, request))) {
         clearTimeout(timer)
         controls.delete(id)
@@ -430,7 +452,7 @@ function startSession(
   }
 
   function handleLine(line: string): void {
-    if (exitEmitted) return
+    if (exitEmitted || resumeFailed) return
     let r: ClaudeLine
     try {
       r = parseClaudeLine(line)
@@ -474,7 +496,9 @@ function startSession(
             log('ignored forked session id: not a UUID')
             id = curId
           }
-          if (!initEmitted || id !== curId || model !== curModel) {
+          const confirmedResume = resumePending
+          resumePending = false
+          if (confirmedResume || !initEmitted || id !== curId || model !== curModel) {
             curId = id
             curModel = model
             emitInit()
@@ -521,6 +545,7 @@ function startSession(
         const interrupted = (typeof terminal === 'string' && terminal.startsWith('aborted')) || (interruptCount > 0 && msg.is_error)
         interruptCount = 0
         resultEpoch++
+        if (!msg.is_error) resumePending = false
         // Approvals still pending when the turn ends can no longer be answered. They are dropped without an
         // event; the session manager cancels its open approval items on turn.end.
         approvals.clear()
@@ -531,6 +556,11 @@ function startSession(
           durationMs: typeof msg.duration_ms === 'number' ? msg.duration_ms : null,
           costUsd: typeof msg.total_cost_usd === 'number' ? msg.total_cost_usd : null,
         })
+        if (msg.is_error) {
+          const errors = Array.isArray(msg.errors) ? msg.errors : []
+          const detail = [...errors, msg.error, msg.result].filter(text => typeof text === 'string').join('\n')
+          reportResumeFailure(detail)
+        }
         return
       }
       case 'control_request': {
@@ -580,7 +610,11 @@ function startSession(
             }
           }
           pending.resolve(r.response)
-        } else pending.reject(new Error(r.error ?? 'claude control request failed'))
+        } else {
+          const detail = r.error ?? 'claude control request failed'
+          if (pending.subtype === 'initialize') reportResumeFailure(detail)
+          pending.reject(new Error(detail))
+        }
         return
       }
       default:
@@ -613,11 +647,12 @@ function startSession(
   if (child) {
     control({ subtype: 'initialize' }, INITIALIZE_TIMEOUT_MS).then(
       (response) => {
+        if (exited || resumeFailed) return
         curModels = parseModels(response)
         emitInit()
       },
       (err: Error) => {
-        if (exited) return
+        if (exited || resumeFailed) return
         log(`initialize failed: ${err.message}`)
         if (!initEmitted) emitInit()
       },
@@ -664,45 +699,47 @@ function startSession(
         emit({ type: 'mode', permissionMode: reported })
       })
     },
-    close() {
-      if (closing) return closing
-      closing = new Promise<void>((resolve) => {
-        if (exitEmitted) return resolve()
-        exitWaiters.push(resolve)
-        if (child && !exited) {
-          const c = child
-          const kill = () => {
-            killTimer = null
+    close: closeSession,
+  }
+
+  function closeSession(): Promise<void> {
+    if (closing) return closing
+    closing = new Promise<void>((resolve) => {
+      if (exitEmitted) return resolve()
+      exitWaiters.push(resolve)
+      if (child && !exited) {
+        const c = child
+        const kill = () => {
+          killTimer = null
+          if (exited) return
+          killRequested = true
+          killProcessTree(c, (error, delivered) => {
             if (exited) return
-            killRequested = true
-            killProcessTree(c, (error, delivered) => {
-              if (exited) return
-              if (error) {
-                const code = (error as NodeJS.ErrnoException).code
-                log(`kill failed: ${code ?? error.message}`)
-                if (code !== 'ESRCH') {
-                  finish(null, error.message)
-                  return
-                }
-              } else if (!delivered) {
-                log('kill failed: signal not delivered')
+            if (error) {
+              const code = (error as NodeJS.ErrnoException).code
+              log(`kill failed: ${code ?? error.message}`)
+              if (code !== 'ESRCH') {
+                finish(null, error.message)
+                return
               }
-              fallbackTimer = setTimeout(() => {
-                fallbackTimer = null
-                if (delivered || error) log('no exit after kill; forcing exit')
-                finish(exitCode, delivered || error ? undefined : 'kill failed')
-              }, killFallbackMs)
-            })
-          }
-          killTimer = setTimeout(kill, killDelayMs)
-          try {
-            c.stdin.end()
-          } catch (err) {
-            log(`stdin end failed: ${err instanceof Error ? err.message : String(err)}`)
-          }
+            } else if (!delivered) {
+              log('kill failed: signal not delivered')
+            }
+            fallbackTimer = setTimeout(() => {
+              fallbackTimer = null
+              if (delivered || error) log('no exit after kill; forcing exit')
+              finish(exitCode, delivered || error ? undefined : 'kill failed')
+            }, killFallbackMs)
+          })
         }
-      })
-      return closing
-    },
+        killTimer = setTimeout(kill, killDelayMs)
+        try {
+          c.stdin.end()
+        } catch (err) {
+          log(`stdin end failed: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+    })
+    return closing
   }
 }

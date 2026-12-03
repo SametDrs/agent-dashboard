@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 Task 11: automatic self hand-off on native resume failure
+
+- Commit: see git log: feat(core): auto self hand-off when native resume fails.
+- Writer: Codex Sol high in worktree `p4-t11` (in parallel with Task 10), 3 rounds; squashed into `v2` (one `ui/src/App.tsx` conflict with Task 10 resolved by hand: `external.leave()` and the `endedChat` reset both kept). Reviewers: Neon high + Claude reviewer-critical, 2 rounds each plus a final narrow check. Round 1: 8 + 6 findings (agy failure dropped when the process exits during stdout drain, transient RPC errors treated as resume failures, loop guard persisted before commit, self hand-off on prompt-less restart, reversed summary order, Claude child not closed, broad Claude regex, stale tab jump). Round 2: 3 left (Claude initialize success cleared resume detection, git diff timeout aborted recovery, prompt queued in controls dropped); fixed in the final round and verified.
+- Tests: vitest 1118 passed, 4 skipped (merged with Task 10); `tsc -b` clean; `npm run e2e` 24 passed.
+
 ## 2026-12-03 — Phase 4 Task 10: external session UI actions, confirmation and deduplication
 
 - Commit: see git log: feat(ui): resume, hand off and deduplicate external sessions.

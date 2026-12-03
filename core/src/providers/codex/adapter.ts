@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
+import { ZodError } from 'zod'
 import { APP_NAME } from '../../../../shared/appInfo'
 import { version } from '../../../../package.json'
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../capabilities'
@@ -388,27 +389,34 @@ function startSession(
     if (!writable()) return
     const { approvalPolicy, sandbox } = policies[mode]
     const params = { cwd: opts.cwd, model, approvalPolicy, sandbox } satisfies ThreadStartParams
+    let result: ReturnType<typeof threadResult.parse>
     try {
-      const result = threadResult.parse(opts.resume
+      result = threadResult.parse(opts.resume
         ? await peer.request('thread/resume', { ...params, threadId: opts.sessionId!, excludeTurns: true } satisfies ThreadResumeParams)
         : await peer.request('thread/start', params))
-      if (!writable()) return
-      threadId = result.thread.id
-      const waitingTurn = turn
-      const clearedEffort = clearUnsupportedEffort(model ?? result.model)
-      emit({
-        type: 'init', nativeId: threadId, model: result.model, efforts,
-        ...(clearedEffort && { effort: null }),
-        models: [...models].map(([value, label]) => ({ value, label })),
-      })
-      if (waitingTurn && turn === waitingTurn && writable()) void startTurn(threadId, waitingTurn)
     } catch (error) {
-      if (!opts.resume) throw error
-      if (!writable()) return
       const detail = message(error)
+      const missingThread = error instanceof RpcError && (
+        /^no (?:thread|rollout) found\b/i.test(detail.trim()) ||
+        /^(?:thread|rollout)(?:\s+id)?(?:\s+[^\s:]+)?\s+(?:(?:was\s+)?not found|does not exist)\b/i.test(detail.trim()) ||
+        /^(?:invalid|unknown|missing) (?:thread|rollout)(?:\s+id\b|\s*:|[.!]?$)/i.test(detail.trim())
+      )
+      if (!opts.resume || !(missingThread || error instanceof ZodError)) throw error
+      if (!writable()) return
       endProcess(new Error(detail))
-      deliver({ type: 'notice', code: 'resumeFailed', detail })
+      deliver({ type: 'notice', code: 'resumeFailed', cause: 'resume', detail })
+      return
     }
+    if (!writable()) return
+    threadId = result.thread.id
+    const waitingTurn = turn
+    const clearedEffort = clearUnsupportedEffort(model ?? result.model)
+    emit({
+      type: 'init', nativeId: threadId, model: result.model, efforts,
+      ...(clearedEffort && { effort: null }),
+      models: [...models].map(([value, label]) => ({ value, label })),
+    })
+    if (waitingTurn && turn === waitingTurn && writable()) void startTurn(threadId, waitingTurn)
   }
 
   function clearUnsupportedEffort(modelId: string): boolean {

@@ -58,15 +58,17 @@ const StreamEvent = loose({
   event: loose({ type: z.string() }),
   parent_tool_use_id: z.string().nullable().optional(),
 })
-const Result = loose({
+const ResultFields = {
   type: z.literal('result'),
   subtype: z.string(),
-  is_error: z.boolean(),
   duration_ms: z.number().optional(),
   total_cost_usd: z.number().optional(),
   usage: z.unknown().optional(),
-  session_id: z.string(),
-})
+}
+const Result = z.discriminatedUnion('is_error', [
+  loose({ ...ResultFields, is_error: z.literal(false), session_id: z.string() }),
+  loose({ ...ResultFields, is_error: z.literal(true), session_id: z.string().optional() }),
+])
 const ControlRequest = loose({
   type: z.literal('control_request'),
   request_id: z.string(),

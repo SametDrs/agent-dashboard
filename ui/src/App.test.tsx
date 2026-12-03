@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
-import type { Agent, ControlledSession, HandoffDoneMsg, Session, Workspace } from '@shared/types';
+import type { Agent, ControlledSession, HandoffDoneMsg, ServerMsg, Session, Workspace } from '@shared/types';
 import { App } from './App';
 import { controlledSession } from './components/testSession';
-import { initialDashState, onHandoffDone, request, useCore } from './coreStore';
+import { createCoreStore, initialDashState, onHandoffDone, request, useCore } from './coreStore';
 import type { CtlReply } from './coreStore';
 
 vi.mock('./coreStore', async importOriginal => ({
@@ -657,7 +657,7 @@ test('disconnect clears all hand-off listeners and unlocks the composer before a
   fireEvent.click(screen.getByRole('tab', { name: /^Other ·/ }));
   vi.mocked(request).mockResolvedValueOnce({ ...flow.ok, requestId: 5 });
   await act(async () => { handoffFromComposer(); });
-  expect(flow.listeners.size).toBe(2);
+  expect(flow.listeners.size).toBe(3);
   const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
   fireEvent.change(box, { target: { value: 'Offline draft' } });
   expect(within(screen.getByRole('region', { name: 'Other' })).getByRole('status').textContent).toBe('Hand-off in progress…');
@@ -708,7 +708,7 @@ test('ending the source clears its accepted hand-off without a completion', asyn
   const { rerender } = render(<App />);
   handoffFromComposer();
   await flow.reply();
-  expect(flow.listeners.size).toBe(1);
+  expect(flow.listeners.size).toBe(2);
   vi.mocked(request).mockResolvedValueOnce(flow.ok);
   fireEvent.click(screen.getByLabelText('Session menu'));
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'End session' })); });
@@ -717,7 +717,7 @@ test('ending the source clears its accepted hand-off without a completion', asyn
     ...flow.snapshot, controlled: [{ ...flow.source, status: 'ended', endedAt: 2 }, flow.other],
   });
   rerender(<App />);
-  expect(flow.listeners.size).toBe(0);
+  expect(flow.listeners.size).toBe(1);
 
   vi.mocked(useCore).mockReturnValue(flow.snapshot);
   rerender(<App />);
@@ -1075,4 +1075,66 @@ test('the expanded Rename workspace button closes the form', () => {
   fireEvent.click(rename);
   expect(rename.getAttribute('aria-expanded')).toBe('false');
   expect(screen.queryByRole('form', { name: 'Rename workspace' })).toBeNull();
+});
+
+test.each([true, false])('automatic hand-off follows the source only while visible (%s)', async visible => {
+  const flow = handoffFixture();
+  const { rerender } = render(<App />);
+  const title = visible ? 'Source' : 'Other';
+  fireEvent.click(screen.getByRole('tab', { name: new RegExp('^' + title + ' ·') }));
+
+  // React can render the ended source before the completion message reaches this view.
+  vi.mocked(useCore).mockReturnValue({
+    ...flow.snapshot,
+    controlled: [{ ...flow.source, endedAt: 1, status: 'ended', selfHandoffTargetSessionId: flow.target.id }, flow.other, flow.target],
+  });
+  rerender(<App />);
+  await flow.complete({ requestId: -1 });
+  expect(screen.getByRole('tab', { name: visible ? /^Hand-off target ·/ : /^Other ·/, selected: true })).toBeTruthy();
+});
+
+test.each(['ordinary end', 'cancelled hand-off'])('a later automatic hand-off stays in the background after %s', async reason => {
+  const flow = handoffFixture();
+  const { rerender } = render(<App />);
+  fireEvent.click(screen.getByRole('tab', { name: /^Source ·/ }));
+  if (reason === 'cancelled hand-off') {
+    vi.mocked(useCore).mockReturnValue({ ...flow.snapshot, controlled: [{ ...flow.source, handoffPending: true }, flow.other] });
+    rerender(<App />);
+  }
+  const ended = { ...flow.source, endedAt: 1, status: 'ended' } as const;
+  vi.mocked(useCore).mockReturnValue({ ...flow.snapshot, controlled: [ended, flow.other] });
+  rerender(<App />);
+  expect(screen.getByRole('tab', { name: /^Other ·/, selected: true })).toBeTruthy();
+  if (reason === 'cancelled hand-off') await flow.complete({ requestId: -1, targetSessionId: null, error: 'ended' });
+  vi.mocked(useCore).mockReturnValue(flow.snapshot);
+  rerender(<App />);
+  vi.mocked(useCore).mockReturnValue({
+    ...flow.snapshot, controlled: [{ ...ended, endedAt: 2, selfHandoffTargetSessionId: flow.target.id }, flow.other, flow.target],
+  });
+  rerender(<App />);
+  await flow.complete({ requestId: -1 });
+  expect(screen.getByRole('tab', { name: /^Other ·/, selected: true })).toBeTruthy();
+});
+
+test('the renderer store forwards automatic completions without accepting unclaimed manual completions', () => {
+  let receive!: (message: ServerMsg) => void;
+  const store = createCoreStore({
+    send: vi.fn(),
+    onMessage(callback) { receive = callback; return () => {}; },
+    onConnection() { return () => {}; },
+  });
+  const unsubscribe = store.subscribe(() => {});
+  const observed = vi.fn();
+  const stop = store.onHandoffDone(observed);
+  const snapshot = {
+    type: 'snapshot', agents: [], sessions: [], limits: initialDashState.limits, daily: [],
+    settings, providers: [], workspaces: [], controlled: [],
+  } satisfies ServerMsg;
+  receive(snapshot);
+  const done: HandoffDoneMsg = { type: 'handoffDone', requestId: -1, sourceSessionId: 'src', targetSessionId: 'new', error: null };
+  receive({ ...done, requestId: 17 });
+  receive(done);
+  expect(observed).toHaveBeenCalledExactlyOnceWith(done);
+  stop();
+  unsubscribe();
 });

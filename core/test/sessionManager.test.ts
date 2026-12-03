@@ -6,7 +6,7 @@ import type { ChatItem, ControlledSession, HandoffDoneMsg, Provider, ProviderCap
 import { openAppDb, type AppDb } from '../src/db';
 import { NeedsRestartError, type AdapterEvent, type ApprovalAnswer, type PermissionMode, type ProviderAdapter, type ProviderSession, type StartOptions } from '../src/providers/types';
 import type { ExternalSessionSnapshot } from '../src/sessions/external';
-import { appendHandoffDiff, buildHandoffFallback, HANDOFF_TEXT_CAP } from '../src/sessions/handoffSummary';
+import { appendHandoffDiff, buildHandoffFallback, GIT_DIFF_TIMEOUT_MS, HANDOFF_TEXT_CAP } from '../src/sessions/handoffSummary';
 import { approvalSummary, HANDOFF_CAPTURE_MS, SessionManager, TEXT_CAP, type CreateRequest, type SessionManagerOptions } from '../src/sessions/manager';
 import { createSessionRepo, type SessionRepo } from '../src/sessions/repo';
 import { existingWorkspacePath } from '../src/workspaces/path';
@@ -3245,4 +3245,337 @@ test('a stopped Claude session passes validation and resumes without confirmatio
   });
   expect(await missing.resumeExternal(snapshot.targetId)).toEqual({ ok: false, error: 'cli-not-found', detail: 'claude' });
   expect(await manager.resumeExternal(snapshot.targetId)).toEqual({ ok: true, sessionId: expect.any(String) });
+});
+
+const nativeFailure = { type: 'notice', code: 'resumeFailed', cause: 'resume', detail: 'No conversation found' } as const;
+
+async function selfHandoffSetup(readDiff: NonNullable<SessionManagerOptions['readDiff']> = async () => null,
+  options: Partial<SessionManagerOptions> = {}) {
+  const source = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const first = makeManagerWith({ codex: source.adapter });
+  const id = await created(first, { provider: 'codex', model: 'model', effort: 'high', permissionMode: 'bypass' });
+  source.last().init('saved-thread');
+  expect(first.send(id, 'Original task title')).toBeNull();
+  source.last().emit(result);
+  await first.closeAll();
+
+  const fake = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const done = vi.fn<(msg: HandoffDoneMsg) => void>();
+  const manager = makeManagerWith({ codex: fake.adapter }, undefined, undefined, { readDiff, handoffDone: done, ...options });
+  manager.load();
+  return { id, fake, manager, done };
+}
+
+test.each(['async', 'start', 'send', 'throw', 'outbox'] as const)('self hand-off keeps the triggering prompt when resume fails in %s', async timing => {
+  const { id, fake, manager, done } = await selfHandoffSetup(async () => 'demo.ts | 1 +');
+  const original = repo.get(id)!;
+  const prompt = 'Please keep this triggering prompt';
+  let closePrevious: (() => void) | undefined;
+  const start = fake.adapter.start;
+  fake.adapter.start = (opts, emit) => {
+    const proc = start(opts, emit) as FakeSession;
+    if (opts.resume && timing === 'start') proc.emit(nativeFailure);
+    if (opts.resume && (timing === 'send' || timing === 'throw')) {
+      proc.send = () => {
+        proc.emit(nativeFailure);
+        if (timing === 'throw') throw new Error('Resume failed while writing');
+        return false;
+      };
+    }
+    return proc;
+  };
+  if (timing === 'outbox') {
+    expect(manager.restart(id)).toBeNull();
+    closePrevious = holdClose(fake.last());
+    expect(manager.restart(id)).toBeNull();
+    fake.adapter.start = (opts, emit) => {
+      const proc = start(opts, emit) as FakeSession;
+      if (opts.resume) proc.emit(nativeFailure);
+      return proc;
+    };
+  }
+  expect(manager.send(id, prompt)).toBeNull();
+  if (closePrevious) closePrevious();
+  if (timing === 'async') {
+    fake.last().emit(nativeFailure);
+    fake.last().emit(nativeFailure);
+  }
+
+  const startCount = timing === 'outbox' ? 3 : 2;
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(startCount));
+  const replacement = fake.last();
+  expect(manager.list().map(s => s.id)).toEqual([id]);
+  expect(repo.get(id)?.endedAt).toBeNull();
+  expect(repo.get(id)?.runtime?.selfHandoff).toBeUndefined();
+  expect(fake.starts.at(-1)?.opts).toMatchObject({ resume: false, model: 'model', effort: 'high', permissionMode: 'bypass' });
+  expect(replacement.sent).toHaveLength(1);
+  expect(replacement.sent[0]).toContain('Original task title');
+  expect(replacement.sent[0]).toContain(prompt);
+  expect(replacement.sent[0].indexOf('Original task title')).toBeLessThan(replacement.sent[0].indexOf(prompt));
+  expect(replacement.sent[0]).toContain('demo.ts | 1 +');
+  replacement.init('new-thread');
+
+  await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+  const target = repo.open()[0];
+  expect(repo.get(id)?.endedAt).not.toBeNull();
+  expect(lastState(id).selfHandoffTargetSessionId).toBe(target.id);
+  expect(target).toMatchObject({
+    provider: original.provider, workspaceId: original.workspaceId, handoffSourceSessionId: id,
+    title: original.title, runtime: { selfHandoff: true },
+  });
+  expect(items(target.id).filter(item => item.kind === 'notice')).toEqual([
+    expect.objectContaining({ kind: 'notice', code: 'selfHandoff' }),
+  ]);
+  expect(done).toHaveBeenCalledWith({ type: 'handoffDone', requestId: -1, sourceSessionId: id, targetSessionId: target.id, error: null });
+
+  await manager.closeAll();
+  const after = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const restored = makeManagerWith({ codex: after.adapter }, undefined, undefined, { readDiff: async () => null });
+  restored.load();
+  expect(restored.send(target.id, 'Try after restart')).toBeNull();
+  after.last().emit(nativeFailure);
+  await restored.closeAll();
+  expect(after.starts).toHaveLength(1);
+  expect(repo.get(target.id)?.endedAt).toBeNull();
+});
+
+test('self hand-off continues without the diff when the injected reader times out', async () => {
+  vi.useFakeTimers();
+  const readDiff = vi.fn((_cwd: string, signal: AbortSignal) => new Promise<string>((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  const { id, fake, manager, done } = await selfHandoffSetup(readDiff);
+  expect(manager.send(id, 'Continue after the diff timeout')).toBeNull();
+  fake.last().emit(nativeFailure);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(readDiff).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(GIT_DIFF_TIMEOUT_MS);
+  expect(readDiff.mock.calls[0][1].aborted).toBe(true);
+  expect(fake.starts).toHaveLength(2);
+  expect(fake.last().sent).toEqual(['User: Original task title\n\nUser: Continue after the diff timeout']);
+  fake.last().init('replacement-thread');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    sourceSessionId: id, targetSessionId: repo.open()[0].id, error: null,
+  }));
+});
+
+test('self hand-off carries each prompt queued behind a control during restart exactly once', async () => {
+  const { id, fake, manager, done } = await selfHandoffSetup();
+  expect(manager.restart(id)).toBeNull();
+  expect(fake.starts[0].opts.resume).toBe(true);
+  const resumed = fake.last();
+  let finishSet!: () => void;
+  resumed.setModel = () => new Promise<void>(resolve => { finishSet = resolve; });
+  const changed = manager.setConfirmed(id, { model: 'next-model' });
+  expect(manager.send(id, 'First queued prompt')).toBeNull();
+  expect(manager.send(id, 'Second queued prompt')).toBeNull();
+  expect(resumed.sent).toEqual([]);
+  resumed.emit(nativeFailure);
+  finishSet();
+  await changed;
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(2));
+  expect(fake.last().sent).toEqual(['User: Original task title\n\nUser: First queued prompt\n\nUser: Second queued prompt']);
+  fake.last().init('replacement-thread');
+  await vi.waitFor(() => expect(done).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    sourceSessionId: id, targetSessionId: repo.open()[0].id, error: null,
+  })));
+});
+
+test.each(['end', 'closeAll'] as const)('self hand-off aborts the diff and cannot publish after %s', async action => {
+  let finish!: (value: string | null) => void;
+  const readDiff = vi.fn((_cwd: string, _signal: AbortSignal) => new Promise<string | null>(resolve => { finish = resolve; }));
+  const { id, fake, manager, done } = await selfHandoffSetup(readDiff);
+  expect(manager.send(id, 'Continue')).toBeNull();
+  fake.last().emit(nativeFailure);
+  await vi.waitFor(() => expect(readDiff).toHaveBeenCalledOnce());
+  expect(manager.restart(id)).toBe('busy');
+  if (action === 'end') expect(manager.end(id)).toBeNull();
+  else await manager.closeAll();
+  expect(readDiff.mock.calls[0][1].aborted).toBe(true);
+  finish('late result');
+  await manager.closeAll();
+  expect(fake.starts).toHaveLength(1);
+  expect(done.mock.calls.some(([event]) => event.targetSessionId !== null)).toBe(false);
+  expect(repo.get(id)?.runtime?.selfHandoff).toBeUndefined();
+  if (action === 'closeAll') {
+    const retry = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+    const restored = makeManagerWith({ codex: retry.adapter }, undefined, undefined, { readDiff: async () => null });
+    restored.load();
+    expect(restored.list()[0]).toMatchObject({ id, status: 'error', live: false });
+    expect(restored.send(id, 'Retry after shutdown')).toBeNull();
+    retry.last().emit(nativeFailure);
+    await vi.waitFor(() => expect(retry.starts).toHaveLength(2));
+    retry.last().init('retry-thread');
+    await vi.waitFor(() => expect(repo.get(id)?.endedAt).not.toBeNull());
+  }
+});
+
+test.each(['startup', 'cli-not-found', 'invalid-cwd', 'replacement'] as const)('self hand-off keeps the source open on %s failure', async failure => {
+  const readDiff = vi.fn(async () => null);
+  const { id, fake, manager, done } = await selfHandoffSetup(readDiff);
+  const prompt = 'Continue the original task';
+  const start = fake.adapter.start;
+  if (failure === 'replacement') {
+    fake.adapter.start = (opts, emit) => {
+      if (!opts.resume) throw new Error('Could not spawn replacement');
+      return start(opts, emit);
+    };
+  }
+  if (failure === 'cli-not-found') {
+    const missing = makeManagerWith({}, undefined, undefined, { readDiff });
+    missing.load();
+    expect(missing.send(id, prompt)).toBe('cli-not-found');
+  } else if (failure === 'invalid-cwd') {
+    repo.update(id, { cwd: join(dir, 'missing') });
+    const missing = makeManagerWith({ codex: fake.adapter }, undefined, undefined, { readDiff });
+    missing.load();
+    expect(missing.send(id, prompt)).toBe('invalid-cwd');
+  } else {
+    expect(manager.send(id, prompt)).toBeNull();
+    fake.last().emit(failure === 'startup' ? { ...nativeFailure, cause: 'startup' } : nativeFailure);
+  }
+  if (failure === 'replacement') {
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith(expect.objectContaining({ error: 'spawn-failed' })));
+    expect(repo.get(id)?.runtime?.selfHandoff).toBeUndefined();
+    expect(lastState(id)).toMatchObject({ status: 'error', live: false, handoffPending: false });
+    expect(manager.restart(id)).toBeNull();
+    await vi.waitFor(() => expect(fake.starts).toHaveLength(2));
+    fake.last().emit(nativeFailure);
+  }
+  await manager.closeAll();
+  expect(repo.open().map(record => record.id)).toEqual([id]);
+  expect(readDiff).toHaveBeenCalledTimes(failure === 'replacement' ? 1 : 0);
+  if (failure === 'replacement') {
+    const restored = makeManagerWith({ codex: { ...fake.adapter, start } }, undefined, undefined, { readDiff });
+    restored.load();
+    expect(restored.send(id, 'Retry after spawn failure')).toBeNull();
+    fake.last().emit(nativeFailure);
+    await vi.waitFor(() => expect(fake.starts).toHaveLength(4));
+    fake.last().init('retry-thread');
+    await vi.waitFor(() => expect(repo.get(id)?.endedAt).not.toBeNull());
+  }
+});
+
+test('an aborted diff leaves the source in error and lets the next send recover', async () => {
+  const readDiff = vi.fn<NonNullable<SessionManagerOptions['readDiff']>>()
+    .mockRejectedValueOnce(new DOMException('Diff was cancelled', 'AbortError'))
+    .mockResolvedValue(null);
+  const { id, fake, manager, done } = await selfHandoffSetup(readDiff);
+  expect(manager.send(id, 'Continue')).toBeNull();
+  fake.last().emit(nativeFailure);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledWith(expect.objectContaining({ targetSessionId: null, error: 'spawn-failed' })));
+  expect(fake.starts).toHaveLength(1);
+  expect(repo.open().map(record => record.id)).toEqual([id]);
+  expect(lastState(id)).toMatchObject({ status: 'error', handoffPending: false });
+  expect(manager.send(id, 'Retry')).toBeNull();
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(2));
+  fake.last().emit(nativeFailure);
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(3));
+  fake.last().init('retry-thread');
+  await vi.waitFor(() => expect(repo.get(id)?.endedAt).not.toBeNull());
+});
+
+test('a prompt-less restart reports a resume error and leaves hand-off available to the next send', async () => {
+  const readDiff = vi.fn(async () => null);
+  const { id, fake, manager, done } = await selfHandoffSetup(readDiff);
+  expect(manager.restart(id)).toBeNull();
+  fake.last().emit(nativeFailure);
+  expect(lastState(id)).toMatchObject({ status: 'error', live: false, handoffPending: false });
+  expect(items(id)).toContainEqual(expect.objectContaining({ kind: 'notice', code: 'resumeFailed' }));
+  expect(manager.send(id, 'Continue explicitly')).toBeNull();
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(2));
+  fake.last().emit(nativeFailure);
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(3));
+  expect(fake.last().sent[0]).toContain('Continue explicitly');
+  expect(readDiff).toHaveBeenCalledOnce();
+  fake.last().init('new-thread');
+  await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+});
+
+test.each(['end', 'reopen'] as const)('a failed fallback resume preserves a synchronous %s', async action => {
+  let onPublish: (state: ControlledSession) => void = () => {};
+  const { id, fake, manager } = await selfHandoffSetup(undefined, { publish: state => onPublish(state) });
+  const workspaceId = repo.get(id)!.workspaceId!;
+  expect(manager.restart(id)).toBeNull();
+  fake.last().dead = true;
+  fake.last().close = () => { throw new Error('Process already closed'); };
+  const start = fake.adapter.start;
+  fake.adapter.start = (opts, emit) => {
+    const proc = start(opts, emit) as FakeSession;
+    proc.emit(nativeFailure);
+    return proc;
+  };
+  onPublish = state => {
+    if (!state.handoffPending) return;
+    onPublish = () => {};
+    expect(manager.end(id)).toBeNull();
+    if (action === 'reopen') expect(manager.reopen(workspaceId, id)).toEqual({ ok: true, sessionId: id });
+  };
+  expect(manager.send(id, 'Retry text')).toBe('spawn-failed');
+  expect(manager.list().find(state => state.id === id)).toMatchObject({
+    status: action === 'end' ? 'ended' : 'idle', endedAt: action === 'end' ? expect.any(Number) : null,
+  });
+});
+
+test('ending and reopening the source inside a failed send prevents an implicit second resume', async () => {
+  const { id, fake, manager, done } = await selfHandoffSetup();
+  const workspaceId = repo.get(id)!.workspaceId!;
+  const start = fake.adapter.start;
+  fake.adapter.start = (opts, emit) => {
+    const proc = start(opts, emit) as FakeSession;
+    proc.send = () => {
+      proc.emit(nativeFailure);
+      if (manager.list().find(s => s.id === id)?.handoffPending) {
+        expect(manager.end(id)).toBeNull();
+        expect(manager.reopen(workspaceId, id)).toMatchObject({ ok: true, sessionId: id });
+      }
+      return false;
+    };
+    return proc;
+  };
+  expect(manager.send(id, 'Prompt remains available to retry')).not.toBeNull();
+  await manager.closeAll();
+  expect(fake.starts).toHaveLength(1);
+  expect(done.mock.calls.map(([event]) => event.targetSessionId)).toEqual([null]);
+});
+
+test('self hand-off retains the latest prompt and edited files under both summary caps', async () => {
+  const { id, fake, done } = await selfHandoffSetup();
+  const seq = repo.lastSeq(id);
+  // Reopen the manager's view of the source history after supplying older large context.
+  repo.appendItem(id, { kind: 'tool', toolUseId: 'edit', name: 'edit', summary: 'demo.ts', seq: seq + 1, ts: 0 });
+  repo.appendItem(id, { kind: 'toolResult', toolUseId: 'edit', ok: true, text: '', seq: seq + 2, ts: 0 });
+  repo.appendItem(id, { kind: 'assistant', text: 'a'.repeat(15_000), seq: seq + 3, ts: 0 });
+  const restored = makeManagerWith({ codex: fake.adapter }, undefined, undefined, {
+    readDiff: async () => 'd'.repeat(3000), handoffDone: done,
+  });
+  restored.load();
+  const prompt = 'Please retain this prompt';
+  expect(restored.send(id, prompt)).toBeNull();
+  fake.last().emit(nativeFailure);
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(2));
+  const [handoff] = fake.last().sent;
+  expect(handoff).toContain(prompt);
+  expect(handoff.indexOf('Assistant: a')).toBeGreaterThanOrEqual(0);
+  expect(handoff.indexOf('Assistant: a')).toBeLessThan(handoff.indexOf('User: ' + prompt));
+  expect(handoff).toContain('Edited files:\n- demo.ts');
+  expect(handoff).toHaveLength(HANDOFF_TEXT_CAP);
+  expect(handoff.split('Workspace diff:\n')[1]).toHaveLength(2000);
+  fake.last().init('new-thread');
+  await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+});
+
+test.each(['end', 'closeAll'] as const)('self hand-off rolls back a private replacement if %s interrupts its startup', async action => {
+  const { id, fake, manager, done } = await selfHandoffSetup();
+  expect(manager.send(id, 'Continue')).toBeNull();
+  fake.last().emit(nativeFailure);
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(2));
+  expect(published.some(s => s.handoffSourceSessionId === id)).toBe(false);
+  if (action === 'end') expect(manager.end(id)).toBeNull();
+  await manager.closeAll();
+  fake.last().init('late-thread');
+  expect(fake.last().closed).toBe(1);
+  expect(repo.open().map(record => record.id)).toEqual(action === 'end' ? [] : [id]);
+  expect(done.mock.calls.map(([event]) => event.targetSessionId)).toEqual([null]);
 });

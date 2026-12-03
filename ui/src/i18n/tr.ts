@@ -266,6 +266,7 @@ export const tr: Record<MessageKey, string> = {
   'chat.notice.spawnFailed': '{provider} başlatılamadı',
   'chat.notice.resumeFailed': 'Oturum devam ettirilemedi',
   'chat.notice.versionMismatch': 'CLI sürümü test edilenden farklı',
+  'chat.notice.selfHandoff': 'Önceki oturum devam ettirilemedi. Yeni bir oturumda devam ediliyor.',
   'chat.exitCode': 'çıkış kodu {code}',
   'chat.stderr': 'Hata çıktısı',
   'chat.approvals': 'Bekleyen onaylar',

@@ -1234,3 +1234,39 @@ test('workspace history lists external metadata and a valid ctlExternalResume re
   client.send({ type: 'ctlWorkspaceHistory', requestId: 63, workspaceId, query: '' });
   expect(await client.next('ctlReply')).toMatchObject({ ok: true, requestId: 63, history: [] });
 });
+
+test('broadcasts a request-less automatic hand-off after publishing the ended source and replacement', async () => {
+  vi.spyOn(handoffSummary, 'readWorkspaceDiffSummary').mockResolvedValue(null);
+  const cli = [
+    "const args = process.argv.slice(1);",
+    "if (args.includes('--resume')) { console.error('No conversation found'); process.exitCode = 1; }",
+    "else { const session_id = args[args.indexOf('--session-id') + 1];",
+    "console.log(JSON.stringify({type:'system', subtype:'init', session_id, model:'model', permissionMode:'default', cwd:process.cwd(), tools:[]})); process.stdin.resume(); }",
+  ].join(' ');
+  const start = async () => {
+    hub = new CoreHub({ home, dataDir, claudeCommand: [process.execPath, '-e', cli, '--'] });
+    await hub.start();
+  };
+  await start();
+  const initial = await connect();
+  const id = await createSession(initial);
+  await waitCtl(initial, s => s.id === id && s.status === 'idle');
+  initial.send({ type: 'ctlSend', requestId: 2, sessionId: id, text: 'Original request' });
+  expect(await initial.next('ctlReply')).toMatchObject({ requestId: 2, ok: true });
+  await hub!.stop();
+  await start();
+  const client = await connect();
+  const observer = await connect();
+  await client.next('snapshot');
+  await observer.next('snapshot');
+  client.send({ type: 'ctlSend', requestId: 3, sessionId: id, text: 'Keep this prompt' });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 3, ok: true });
+  const done = await client.next('handoffDone', 5000);
+  expect(done).toMatchObject({ requestId: -1, sourceSessionId: id, targetSessionId: expect.any(String), error: null });
+  const observed = await observer.next('handoffDone');
+  expect(observed).toEqual(done);
+  expect(observer.inbox.find(msg => msg.type === 'ctl' && msg.session.id === id && msg.session.endedAt !== null)).toBeDefined();
+  expect(observer.inbox.find(msg => msg.type === 'ctl' && msg.session.id === done.targetSessionId)).toBeDefined();
+  const manager = (hub as unknown as { manager: SessionManager }).manager;
+  expect(manager.page(done.targetSessionId!, null).items).toContainEqual(expect.objectContaining({ kind: 'user', text: expect.stringContaining('Keep this prompt') }));
+}, 15_000);

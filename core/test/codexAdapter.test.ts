@@ -682,7 +682,7 @@ it('reports an unknown resume and closes', async () => {
   const r = harness({ resume: true, sessionId: scope.threadId })
   await r.handshake()
   r.out({ id: 3, error: { code: -32600, message: 'no rollout found for thread id thread' } })
-  expect(await r.next('notice')).toEqual({ type: 'notice', code: 'resumeFailed', detail: 'no rollout found for thread id thread' })
+  expect(await r.next('notice')).toEqual({ type: 'notice', code: 'resumeFailed', cause: 'resume', detail: 'no rollout found for thread id thread' })
   await r.next('exit')
   expect(r.events.map(event => event.type)).toEqual(['notice', 'exit'])
 })
@@ -1180,6 +1180,52 @@ it('stops prompts queued during the server completion wait', async () => {
     expect(r.events.filter(event => event.type === 'turn.end')).toMatchObject([
       { interrupted: true }, { interrupted: true },
     ])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['initialize', 'model/list', 'transport', 'malformed resume'] as const)('only classifies failures at thread/resume: %s', async failure => {
+  const r = harness({ resume: true, sessionId: scope.threadId })
+  const rpcError = (id: number) => ({ id, error: { code: -32603, message: 'server failure' } })
+  if (failure === 'initialize') r.out(rpcError(1))
+  if (failure === 'model/list') {
+    r.out(r.reply(1, { userAgent: 'codex/0.172.0' }))
+    await setImmediate()
+    r.out(rpcError(2))
+  }
+  if (failure === 'transport' || failure === 'malformed resume') {
+    await r.handshake()
+    if (failure === 'transport') {
+      r.child.emit('exit', 3, null)
+      r.child.emit('close', 3, null)
+    }
+    else r.out(r.reply(3, { thread: {} }))
+  }
+  await r.next('exit')
+  expect(r.events.filter(e => e.type === 'notice' && e.code === 'resumeFailed')).toEqual(failure === 'malformed resume'
+    ? [expect.objectContaining({ cause: 'resume' })] : [])
+})
+
+it.each([[-32603, 'Internal error'], [-32001, 'Authentication required'], [-32600, 'Invalid request']])(
+  'does not classify a generic thread/resume error (%s %s) as missing history', async (code, message) => {
+    const r = harness({ resume: true, sessionId: scope.threadId })
+    await r.handshake()
+    r.out({ id: 3, error: { code, message } })
+    expect(await r.next('exit')).toMatchObject({ stderrTail: expect.stringContaining(message) })
+    expect(r.events.filter(event => event.type === 'notice' && event.code === 'resumeFailed')).toEqual([])
+  },
+)
+
+it('does not classify a thread/resume timeout as missing history', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const r = harness({ resume: true, sessionId: scope.threadId })
+    await r.handshake()
+    expect(r.wire().at(-1)?.method).toBe('thread/resume')
+    await vi.advanceTimersByTimeAsync(30_001)
+    expect(await r.next('exit')).toMatchObject({ stderrTail: expect.stringContaining('RPC timeout: thread/resume') })
+    expect(r.events.filter(event => event.type === 'notice' && event.code === 'resumeFailed')).toEqual([])
   } finally {
     vi.useRealTimers()
   }

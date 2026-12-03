@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_SETTINGS } from '@shared/types';
+import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type { Agent, ControlledSession, Session, Workspace, WorkspaceHistoryEntry } from '@shared/types';
 import { AgentGrid } from './components/AgentGrid';
 import { formatDuration, isLive } from './components/AgentCard';
@@ -19,7 +19,7 @@ import { WorkspaceBar } from './components/WorkspaceBar';
 import { WorkspaceHistory } from './components/WorkspaceHistory';
 import { Mascot } from './mascots';
 import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
-import { onEvent, useCore } from './coreStore';
+import { onEvent, onHandoffDone, useCore } from './coreStore';
 import { LanguageContext, useT } from './i18n';
 import type { T } from './i18n';
 import { eventMessage } from './i18n/eventText';
@@ -275,8 +275,10 @@ function AppBody() {
   const chatSession = openSessions.find(item => item.id === chatId);
   // Explicit navigation invalidates the current chat before React commits the next view.
   const visibleChat = useRef({ id: chatId });
+  const endedChat = useRef<{ sourceId: string; targetId: string } | null>(null);
   function pickReader(id: string | null) {
     if (!showReader || id !== selectedId) external.leave();
+    endedChat.current = null;
     visibleChat.current = { id: null };
     setRequestedTab(null);
     setShowReader(true);
@@ -284,11 +286,13 @@ function AppBody() {
   }
   function pickWorkspace(id: string) {
     external.leave();
+    endedChat.current = null;
     if (id !== workspaceId) visibleChat.current = { id: null };
     setRequestedTab({ type: 'workspace', id });
   }
   function pickSession(id: string) {
     external.leave();
+    endedChat.current = null;
     if (id !== chatId) visibleChat.current = { id: null };
     setRequestedTab({ type: 'session', id });
   }
@@ -305,6 +309,7 @@ function AppBody() {
   const closeDialog = () => changeDialog(null);
   const openSettings = () => changeDialog({ type: 'settings' });
   function selectSessionFromDialog(id: string, resumed = false) {
+    endedChat.current = null;
     // The history action retains the controlled state from when Resume was clicked.
     const resume = resumed ? { previousSession: controlled.find(item => item.id === id) } : undefined;
     if (id !== chatId) visibleChat.current = { id: null };
@@ -312,10 +317,35 @@ function AppBody() {
     closeDialog();
   }
 
+  useLayoutEffect(() => { endedChat.current = null; }, [snapshotEpoch, connected]);
   useLayoutEffect(() => {
     const id = awaitingOpenSession ? null : chatId;
-    if (visibleChat.current.id !== id) visibleChat.current = { id };
-  }, [chatId, awaitingOpenSession, requestedTab, showReader]);
+    const previous = visibleChat.current.id;
+    if (previous !== id) {
+      // The source can disappear from the tab bar before its hand-off completion reaches React.
+      const source = connected && controlled.find(item => item.id === previous && item.endedAt !== null);
+      endedChat.current = source && source.selfHandoffTargetSessionId
+        ? { sourceId: source.id, targetId: source.selfHandoffTargetSessionId } : null;
+      visibleChat.current = { id };
+    }
+    const ended = endedChat.current;
+    if (ended && !controlled.some(item => item.id === ended.sourceId && item.selfHandoffTargetSessionId === ended.targetId)) {
+      endedChat.current = null;
+    }
+  }, [chatId, awaitingOpenSession, requestedTab, showReader, controlled, connected]);
+
+  useEffect(() => {
+    if (!connected) return;
+    return onHandoffDone(({ requestId, sourceSessionId, targetSessionId, error }) => {
+      if (requestId !== SELF_HANDOFF_REQUEST_ID) return;
+      const ended = endedChat.current;
+      const followedSource = ended?.sourceId === sourceSessionId && ended.targetId === targetSessionId;
+      if (ended?.sourceId === sourceSessionId && (error || followedSource)) endedChat.current = null;
+      if (error || !targetSessionId || (!followedSource && visibleChat.current.id !== sourceSessionId)) return;
+      visibleChat.current = { id: null };
+      setRequestedTab({ type: 'session', id: targetSessionId });
+    });
+  }, [connected]);
 
   const composerState = useComposerState({
     connected, snapshotEpoch, controlled,

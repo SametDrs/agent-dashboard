@@ -31,7 +31,7 @@ function callPaths(item: Extract<ChatItem, { kind: 'tool' }>): string[] {
 }
 
 /** Consumes stored items newest first. */
-export function buildHandoffFallback(items: Iterable<ChatItem>): string {
+export function buildHandoffFallback(items: Iterable<ChatItem>, budget = HANDOFF_TEXT_CAP): string {
   const dialogue: Dialogue[] = [];
   const results = new Map<string, string[] | null>();
   const paths = new Set<string>();
@@ -66,7 +66,7 @@ export function buildHandoffFallback(items: Iterable<ChatItem>): string {
     }
   }
 
-  return formatFallback(dialogue, [...paths]);
+  return formatFallback(dialogue, [...paths], budget);
 }
 
 export function buildExternalHandoffFallback(lines: readonly ConvLine[], diffs: readonly FileDiff[]): string {
@@ -80,7 +80,7 @@ export function buildExternalHandoffFallback(lines: readonly ConvLine[], diffs: 
   return formatFallback(dialogue, boundedEditedFiles(diffs.map(file => file.path)));
 }
 
-function formatFallback(dialogue: Dialogue[], paths: string[]): string {
+function formatFallback(dialogue: Dialogue[], paths: string[], budget = HANDOFF_TEXT_CAP): string {
   let fileList = '\n\nEdited files:';
   for (const path of paths) {
     const line = '\n- ' + path;
@@ -88,7 +88,7 @@ function formatFallback(dialogue: Dialogue[], paths: string[]): string {
   }
   if (paths.length === 0) fileList = '';
 
-  let remaining = HANDOFF_TEXT_CAP - fileList.length;
+  let remaining = budget - fileList.length;
   const messages: string[] = [];
   for (const { label, text } of dialogue) {
     const separator = messages.length > 0 ? 2 : 0;
@@ -166,8 +166,8 @@ function untrackedSection(stdout: string, limit: number): string {
 
 export async function readWorkspaceDiffSummary(
   cwd: string,
-  { timeoutMs = GIT_DIFF_TIMEOUT_MS, cap = GIT_DIFF_CAP, run = runGit, signal: parentSignal }: {
-    timeoutMs?: number; cap?: number; run?: RunGit; signal?: AbortSignal;
+  { timeoutMs = GIT_DIFF_TIMEOUT_MS, cap = GIT_DIFF_CAP, run = runGit, signal: parentSignal, rejectOnAbort = false }: {
+    timeoutMs?: number; cap?: number; run?: RunGit; signal?: AbortSignal; rejectOnAbort?: boolean;
   } = {},
 ): Promise<string | null> {
   const limit = Math.min(GIT_DIFF_CAP, Math.floor(cap));
@@ -175,6 +175,7 @@ export async function readWorkspaceDiffSummary(
 
   const controller = new AbortController();
   const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal;
+  if (rejectOnAbort) parentSignal?.throwIfAborted();
   if (signal.aborted) return null;
   const deadline = performance.now() + timeoutMs;
   const runNext = async (args: string[]) => {
@@ -227,7 +228,9 @@ export async function readWorkspaceDiffSummary(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const collecting = collect().catch(() => null);
   try {
-    return await Promise.race([aborted, collecting]);
+    const diff = await Promise.race([aborted, collecting]);
+    if (rejectOnAbort) parentSignal?.throwIfAborted();
+    return diff;
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', abort);
@@ -235,10 +238,19 @@ export async function readWorkspaceDiffSummary(
   }
 }
 
-export function appendHandoffDiff(summary: string, diffSummary: string | null): string {
+function handoffDiffBlock(diffSummary: string | null): string {
   const diff = clip(diffSummary?.trim() ?? '', GIT_DIFF_CAP);
-  if (!diff) return capHandoffText(summary);
-  const block = 'Workspace diff:\n' + diff;
+  return diff ? 'Workspace diff:\n' + diff : '';
+}
+
+export function handoffSummaryBudget(diffSummary: string | null): number {
+  const block = handoffDiffBlock(diffSummary);
+  return block ? HANDOFF_TEXT_CAP - block.length - 2 : HANDOFF_TEXT_CAP;
+}
+
+export function appendHandoffDiff(summary: string, diffSummary: string | null): string {
+  const block = handoffDiffBlock(diffSummary);
+  if (!block) return capHandoffText(summary);
   const budget = HANDOFF_TEXT_CAP - block.length - 2;
   const files = /\n\nEdited files:(?:\n- [^\r\n]+)+$/u.exec(summary);
   const context = files && files[0].length <= FILE_LIST_CAP
