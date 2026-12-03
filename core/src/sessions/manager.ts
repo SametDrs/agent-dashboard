@@ -148,6 +148,7 @@ interface Runtime {
   agentWriteEvents?: AdapterEvent[];
   claimingChildSlot?: true;
   startingChild?: true;
+  disabledDuringChildStart?: Provider;
   /** Messages sent while a deferred start waits; written (and recorded) once the process exists. */
   outbox: string[];
   /** Commands behind an idle live setting whose adapter may still request a restart. */
@@ -419,16 +420,24 @@ export class SessionManager {
         try {
           this.sessionTransaction(() => {
             this.opts.repo.update(rec.id, { endedAt: now, updatedAt: now });
-            this.updateAgent(rt, 'failed', 'spawn-failed', null, now);
+            if (missingConversation) this.updateAgent(rt, 'failed', 'spawn-failed', undefined, now);
+            else if (orphaned) {
+              const state = this.currentAgent(rec)?.state;
+              if (state === 'starting' || state === 'running' || state === 'waiting') {
+                this.updateAgent(rt, 'failed', 'interrupted', undefined, now);
+              } else this.updateAgent(rt, 'ended', null, undefined, now);
+            }
           });
         } catch (error) {
-          this.log(`end without native id failed: ${message(error)}`);
+          this.log(`end unrecoverable session failed: ${message(error)}`);
           continue;
         }
         this.safe('notice', () => {
           const last = this.latestItem(rec.id, i => i.kind !== 'user' || !i.undelivered);
-          if (last?.kind !== 'notice' || last.code !== 'spawnFailed') {
-            this.append(rt, { kind: 'notice', code: 'spawnFailed', ...(orphaned && { detail: 'parent-unavailable' }) });
+          const code = missingConversation ? 'spawnFailed' : 'warning';
+          if (last?.kind !== 'notice' || last.code !== code) {
+            const detail = orphaned ? 'parent-unavailable' : missingRun ? 'agent-session-unavailable' : undefined;
+            this.append(rt, { kind: 'notice', code, ...(detail && { detail }) });
           }
         });
         continue;
@@ -445,7 +454,7 @@ export class SessionManager {
 
   private openRoot(parentId: string, workspaceId: string | null): Runtime | undefined {
     const root = this.sessions.get(parentId);
-    return root?.rec.parentId === null && root.rec.agentId == null && root.rec.endedAt === null &&
+    return workspaceId !== null && root?.rec.parentId === null && root.rec.agentId == null && root.rec.endedAt === null &&
       root.rec.workspaceId === workspaceId ? root : undefined;
   }
 
@@ -480,6 +489,13 @@ export class SessionManager {
     const state = this.currentAgent(rt.rec)?.state;
     if (state === 'starting' || state === 'running' || state === 'waiting') this.agentState(rt, 'failed', error);
     delete rt.agentReply;
+  }
+
+  private agentStartFailure(error: CtlError, run: AgentRun | null | undefined, providerDisabled = false): AgentFailure {
+    if (error === 'cli-not-found') return providerDisabled ? 'provider-disabled' : 'cli-not-found';
+    if (error === 'unsupported') return 'unsupported-role-policy';
+    if (error === 'invalid-cwd' && run?.role.workingFolder === 'worktree') return 'worktree-unavailable';
+    return 'spawn-failed';
   }
 
   private settleUnstarted(parentId?: string, disabled?: Provider, updatedAt?: number) {
@@ -524,6 +540,18 @@ export class SessionManager {
     }
     for (const rt of this.sessions.values()) {
       const provider = rt.rec.provider;
+      if (rt.startingChild) {
+        const parentProvider = rt.rec.parentId && this.providerOf(rt.rec.parentId);
+        const disabledProvider = parentProvider && this.disabledProviders.has(parentProvider) ? parentProvider
+          : this.disabledProviders.has(provider) ? provider : null;
+        if (disabledProvider) {
+          rt.disabledDuringChildStart = disabledProvider;
+          if (rt.rec.endedAt === null && rt.sentCount === 0) {
+            this.safe('end unprompted child', () => this.endChildStartup(rt, 'provider-disabled'));
+            continue;
+          }
+        }
+      }
       const suspended = this.disabledProviders.has(provider) && rt.rec.endedAt === null;
       const target = rt.handoff?.provider;
       const cancel = target !== undefined && (suspended || this.disabledProviders.has(target));
@@ -531,7 +559,7 @@ export class SessionManager {
       if (cancel && !suspended && rt.handoffTurn) void this.stopCapture(rt, rt.handoffTurn);
       const claim = cancel ? this.cancelHandoff(rt) : null;
       if (suspended) {
-        this.reopenChecks.get(rt)?.abort.abort();
+        this.cancelReopenCheck(rt, { error: 'cli-not-found', detail: provider });
         rt.finishClose?.();
         this.settleStoppedAgent(rt, 'provider-disabled');
         if (rt.live) this.safe('suspend provider', () => this.detach(rt));
@@ -811,14 +839,14 @@ export class SessionManager {
     if (spawn && (spawn.approval || spawn.abort.signal !== signal || !this.spawnIsCurrent(spawn))) {
       return { ok: false, error: 'busy' };
     }
-    if (child.role.permissionMode === 'bypass' && !spawn) return { ok: false, error: 'unsupported' };
     if (child.state !== 'starting' || child.sessionId !== null || this.launchingAgents.has(id)) return { ok: false, error: 'busy' };
     const parent = this.openRoot(child.parentId, child.workspaceId);
     const workspace = this.opts.workspaces.get(child.workspaceId);
     const fail = (error: CtlError, failure: AgentFailure, detail?: string): CreateResult => {
       const current = agents?.get(id);
       if (current?.state === 'starting' && current.sessionId === null) {
-        agents!.update(id, { state: failure === 'cancelled' ? 'cancelled' : 'failed', error: failure, updatedAt: this.now() });
+        agents!.update(id, { state: failure === 'cancelled' || failure === 'provider-disabled' ? 'cancelled' : 'failed',
+          error: failure, updatedAt: this.now() });
         this.publishAgentRun(current.parentId, id);
       }
       return { ok: false, error, ...(detail && { detail }) };
@@ -827,6 +855,7 @@ export class SessionManager {
     if (this.disabledProviders.has(parent.rec.provider) || this.disabledProviders.has(child.role.provider)) {
       return fail('cli-not-found', 'provider-disabled', this.disabledProviders.has(parent.rec.provider) ? parent.rec.provider : child.role.provider);
     }
+    if (child.role.permissionMode === 'bypass' && !spawn) return fail('unsupported', 'unsupported-role-policy');
     if (!workspace || workspace.archived) return fail('unknown-workspace', 'spawn-failed');
     const cwd = child.role.workingFolder === 'worktree' ? child.worktreePath : workspace.path;
     if (!cwd) return fail('invalid-cwd', 'worktree-unavailable');
@@ -840,10 +869,8 @@ export class SessionManager {
     }
     if (result.ok) return result;
     if (result.error === 'ended') return fail('ended', 'cancelled');
-    if (result.error === 'cli-not-found') return fail(result.error, 'cli-not-found', result.detail);
-    if (result.error === 'unsupported') return fail(result.error, 'unsupported-role-policy');
-    if (result.error === 'invalid-cwd' && child.role.workingFolder === 'worktree') return fail(result.error, 'worktree-unavailable');
-    return fail(result.error, 'spawn-failed', result.detail);
+    const providerDisabled = this.disabledProviders.has(parent.rec.provider) || this.disabledProviders.has(provider);
+    return fail(result.error, this.agentStartFailure(result.error, child, providerDisabled), result.detail);
   }
 
   private childOptions(run: AgentRun, adapter: ProviderAdapter): Partial<StartOptions> | null {
@@ -859,23 +886,29 @@ export class SessionManager {
     const agents = this.opts.agents;
     const run = child?.run ?? (source && this.currentAgent(source.rec));
     if (source?.rec.agentId && !run) return { ok: false, error: 'spawn-failed' };
-    const cancelled = () => {
-      if (this.closed || this.disabledProviders.has(req.provider) || (handoff && !this.isHandoffCurrent(handoff.claim))) return true;
-      if (!child) return false;
-      const root = this.openRoot(child.run.parentId, child.run.workspaceId);
-      return child.signal.aborted || !root || this.disabledProviders.has(root.rec.provider);
+    const startupCancellation = (): Extract<CreateResult, { ok: false }> | null => {
+      const root = child && this.openRoot(child.run.parentId, child.run.workspaceId);
+      const disabled = root && this.disabledProviders.has(root.rec.provider) ? root.rec.provider
+        : this.disabledProviders.has(req.provider) ? req.provider : null;
+      if (disabled) return { ok: false, error: 'cli-not-found', detail: disabled };
+      if (this.closed || (handoff && !this.isHandoffCurrent(handoff.claim)) || (child && (child.signal.aborted || !root))) {
+        return { ok: false, error: 'ended' };
+      }
+      return null;
     };
+    const cancelled = () => startupCancellation() !== null;
     const folder = existingWorkspacePath(req.cwd);
     if (!folder) return { ok: false, error: 'invalid-cwd' };
     const adapter = this.adapter(req.provider);
-    if (!adapter) return { ok: false, error: 'cli-not-found', detail: req.provider };
+    if (!adapter) return startupCancellation() ?? { ok: false, error: 'cli-not-found', detail: req.provider };
     const caps = adapter.capabilities;
     const roleOptions = run && this.childOptions(run, adapter);
     if (run && !roleOptions) return { ok: false, error: 'unsupported' };
     if (!caps.permissionModes.includes(req.permissionMode)) return { ok: false, error: 'unsupported' };
     const effortError = validateEffort(req.effort, adapter.efforts);
     if (effortError) return { ok: false, error: effortError };
-    if (cancelled()) return { ok: false, error: 'ended' };
+    const cancellation = startupCancellation();
+    if (cancellation) return cancellation;
     const id = randomUUID();
     const now = this.now();
     // Without chooseSessionId the CLI picks the id: '' until the first `init` reports it.
@@ -962,11 +995,13 @@ export class SessionManager {
         const targetRuntime = { ...this.runtimeData(rt), selfHandoff: true } as const;
         const commit = (workspaceId: string) => {
           if (cancelled() || startupFailed || workspaceId !== source.rec.workspaceId) return false;
+          if (run && this.currentAgent(source.rec)?.id !== run.id) return false;
           this.append(rt, { kind: 'notice', code: 'selfHandoff' }, false);
           this.opts.repo.update(id, { parentId: source.rec.parentId, workspaceId, runtime: targetRuntime });
           this.opts.repo.update(source.rec.id, { endedAt, updatedAt: endedAt, runtime: sourceRuntime });
           if (run) agents!.update(run.id, { sessionId: id, state: 'running', result: null, error: null, updatedAt: endedAt });
           if (source.rec.parentId === null) {
+            if (agents && !this.opts.repo.moveChildren) throw new Error('Agent sessions require moving child session records');
             this.settleUnstarted(source.rec.id, undefined, endedAt);
             this.opts.repo.moveChildren?.(source.rec.id, id);
             agents?.moveChildren(source.rec.id, id, endedAt);
@@ -1018,7 +1053,8 @@ export class SessionManager {
         this.log(`create failed: ${message(error)}`);
       }
       if (!child) this.safe('remove failed create', () => this.opts.repo.remove(id));
-      if (child && cancelled()) return { ok: false, error: 'ended' };
+      const cancellation = child && startupCancellation();
+      if (cancellation) return cancellation;
       return proc ? { ok: false, error: 'spawn-failed' } : { ok: false, error: 'spawn-failed', detail: message(error) };
     }
     this.sessions.set(id, rt);
@@ -1059,29 +1095,41 @@ export class SessionManager {
       }
     }
     if (child) {
-      if (cancelled() || rt.gen !== gen) {
-        delete rt.startingChild;
-        if (rt.gen === gen) this.end(id);
-        return { ok: false, error: cancelled() || rt.rec.endedAt !== null ? 'ended' : 'spawn-failed' };
-      }
       try {
+        const cancellation = rt.disabledDuringChildStart
+          ? { ok: false, error: 'cli-not-found', detail: rt.disabledDuringChildStart } as const : startupCancellation();
+        if (cancellation) {
+          this.endChildStartup(rt, cancellation.error === 'cli-not-found' ? 'provider-disabled' : 'cancelled');
+          return cancellation;
+        }
+        if (rt.rec.endedAt !== null) return { ok: false, error: 'ended' };
+        if (rt.gen !== gen) throw new Error('Child exited before receiving its initial task');
+        const endedCount = rt.endedCount;
         if (!this.write(rt, proc, child.run.task)) throw new Error('Child refused its initial task');
-        if (rt.gen !== gen) return { ok: false, error: 'spawn-failed' };
         this.recordPromptActivity(rt, child.run.task);
+        if (rt.gen !== gen && rt.endedCount === endedCount) return { ok: false, error: 'spawn-failed' };
         this.publish(rt);
       } catch (error) {
-        if (rt.gen === gen) this.detach(rt);
-        if (!this.closed && rt.rec.endedAt === null && !this.disabledProviders.has(rt.rec.provider)) {
-          this.failStart(rt, message(error));
-          this.publish(rt);
+        if (rt.rec.endedAt === null) {
+          this.safe('end failed child', () => this.endChildStartup(rt, 'spawn-failed'));
+          this.safe('notice', () => this.append(rt, { kind: 'notice', code: 'spawnFailed', detail: noticeDetail(null, message(error)) }));
         }
         return { ok: false, error: 'spawn-failed' };
       } finally {
         delete rt.startingChild;
+        delete rt.disabledDuringChildStart;
       }
     }
-    if (!handoff && cancelled()) return { ok: false, error: 'ended' };
     return created;
+  }
+
+  private endChildStartup(rt: Runtime, error: 'spawn-failed' | 'provider-disabled' | 'cancelled') {
+    if (rt.rec.endedAt !== null) return;
+    try {
+      this.endRuntime(rt, error);
+    } finally {
+      if (rt.live) this.safe('close unprompted child', () => this.detach(rt));
+    }
   }
 
   /** Claims the source before dispatch. Completion is delivered independently of the request reply. */
@@ -1312,7 +1360,9 @@ export class SessionManager {
     try {
       if (claim.source) {
         if (!result.ok && claim.droppedPrompts) {
-          this.settleStoppedAgent(claim.source, result.error === 'cli-not-found' ? 'cli-not-found' : 'spawn-failed');
+          this.settleStoppedAgent(claim.source, this.agentStartFailure(
+            result.error, this.currentAgent(claim.source.rec), this.disabledProviders.has(claim.provider),
+          ));
         }
         this.publish(claim.source);
       }
@@ -1395,7 +1445,7 @@ export class SessionManager {
     if (this.closed) return { ok: false, error: 'spawn-failed' };
 
     const now = this.now();
-    if (record?.parentId != null) return this.reopen(record.workspaceId ?? '', record.id);
+    if (record?.parentId != null) return this.reopen(record.workspaceId ?? '', record.id, true);
     if (record) {
       const rt = this.reopenedRuntime(record);
       const runtime: SessionRuntimeData = {
@@ -1473,7 +1523,7 @@ export class SessionManager {
     return history.sort((a, b) => b.endedAt - a.endedAt || (a.sessionId < b.sessionId ? -1 : Number(a.sessionId !== b.sessionId)));
   }
 
-  reopen(workspaceId: string, sessionId: string): CreateResult {
+  reopen(workspaceId: string, sessionId: string, livenessChecked = false): CreateResult {
     if (this.closed) return { ok: false, error: 'spawn-failed' };
     const workspace = this.opts.workspaces.get(workspaceId);
     if (!workspace || workspace.archived) return { ok: false, error: 'unknown-workspace' };
@@ -1487,7 +1537,10 @@ export class SessionManager {
     const rt = this.reopenedRuntime(rec);
     if (endedAt !== null) {
       const now = this.now();
-      const runtime = { ...(rec.runtime ?? this.runtimeData(rt)), reopenPending: true, reopenEndedAt: endedAt } as const;
+      const runtime: SessionRuntimeData = {
+        ...(rec.runtime ?? this.runtimeData(rt)),
+        reopenPending: livenessChecked ? undefined : true, reopenEndedAt: livenessChecked ? undefined : endedAt,
+      };
       const reopened = this.sessionTransaction(() => {
         if (!this.opts.repo.reopen(workspaceId, sessionId, now, { cwd: rec.cwd, runtime })) return false;
         this.updateAgent(rt, 'idle', null, undefined, now);
@@ -1561,7 +1614,12 @@ export class SessionManager {
     const { rec } = rt;
     const { provider, nativeId } = rec;
     const abort = new AbortController();
-    const cancelled = () => this.closed ? 'spawn-failed' : abort.signal.aborted || rt.rec !== rec ? 'ended' : null;
+    const cancelled = (): CtlFailure | null => {
+      if (this.closed) return { error: 'spawn-failed' };
+      if (abort.signal.aborted) return abort.signal.reason as CtlFailure;
+      if (rt.rec !== rec) return { error: 'ended' };
+      return null;
+    };
     const lookup = () => {
       const snapshot = this.opts.externalLookup?.(`${provider}:${nativeId}`);
       if (snapshot?.provider !== provider || snapshot.nativeId !== nativeId) return null;
@@ -1576,19 +1634,23 @@ export class SessionManager {
     const pending = Promise.resolve().then(async (): Promise<CtlFailure | null> => {
       await rt.closing;
       const before = cancelled();
-      if (before) return { error: before };
+      if (before) return before;
       const initial = lookup();
+      const afterLookup = cancelled();
+      if (afterLookup) return afterLookup;
       if (initial?.liveness === 'live') return RUNNING_ELSEWHERE;
       const foreign = await this.checkForeignProcess(nativeId, abort.signal);
       const after = cancelled();
-      if (after) return { error: after };
+      if (after) return after;
       const current = lookup();
       const afterRefresh = cancelled();
-      if (afterRefresh) return { error: afterRefresh };
+      if (afterRefresh) return afterRefresh;
       const error = resumeLivenessError(initial, current, foreign, confirmed);
       if (error) return error === 'busy' ? RUNNING_ELSEWHERE : { error };
       const result = run();
-      if (rt.live && !cancelled() && rec.runtime?.reopenPending) {
+      const afterStart = cancelled();
+      if (afterStart) return afterStart;
+      if (rt.live && rec.runtime?.reopenPending) {
         delete rec.runtime.reopenPending;
         delete rec.runtime.reopenEndedAt;
         this.saveRuntime(rt);
@@ -2218,11 +2280,11 @@ export class SessionManager {
     rt.rec.updatedAt = endedAt;
   }
 
-  private cancelReopenCheck(rt: Runtime) {
+  private cancelReopenCheck(rt: Runtime, reason: CtlFailure = { error: 'ended' }) {
     const check = this.reopenChecks.get(rt);
     if (check) {
       this.reopenChecks.delete(rt);
-      check.abort.abort();
+      check.abort.abort(reason);
     }
   }
 
@@ -2327,6 +2389,7 @@ export class SessionManager {
       this.log(`adapter lookup failed: ${message(error)}`);
       return null;
     }
+    if (this.disabledProviders.has(provider)) return null;
     if (adapter && adapter.provider !== provider) {
       this.log(`adapter for ${provider} reports provider ${String(adapter.provider)}`);
       return null;
@@ -2523,7 +2586,7 @@ export class SessionManager {
     if (rt.rec.runtime?.external) return true;
     if (rt.conversation !== null) return rt.conversation;
     // A Claude id differing from ours came from a fork: a conversation exists.
-    if (rt.capabilities.chooseSessionId && rt.rec.nativeId !== rt.rec.id) return (rt.conversation = true);
+    if (rt.rec.parentId === null && rt.capabilities.chooseSessionId && rt.rec.nativeId !== rt.rec.id) return (rt.conversation = true);
     try {
       return (rt.conversation = !!this.latestItem(rt.rec.id, i => i.kind === 'user' && !i.undelivered));
     } catch (error) {
@@ -2545,19 +2608,22 @@ export class SessionManager {
     if (rt.status === 'ended') return 'ended';
     if (rt.selfHandoffInFlight) return 'busy';
     if (this.closed) return 'spawn-failed';
+    const run = this.currentAgent(rt.rec);
     const recovery = this.childRecoveryError(rt.rec);
     if (recovery) {
-      this.agentState(rt, 'failed', 'spawn-failed');
+      this.agentState(rt, 'failed', this.agentStartFailure(recovery.error, run));
       return recovery.error;
     }
     const cwd = this.workingDirectory(rt.rec);
-    if (!cwd || !isDirectory(cwd)) return 'invalid-cwd';
+    if (!cwd || !isDirectory(cwd)) {
+      this.agentState(rt, 'failed', this.agentStartFailure('invalid-cwd', run));
+      return 'invalid-cwd';
+    }
     const adapter = this.adapter(rt.rec.provider);
     if (!adapter) {
-      this.agentState(rt, 'failed', 'cli-not-found');
+      this.agentState(rt, 'failed', this.agentStartFailure('cli-not-found', run, this.disabledProviders.has(rt.rec.provider)));
       return 'cli-not-found';
     }
-    const run = this.currentAgent(rt.rec);
     const roleOptions = run && this.childOptions(run, adapter);
     if (run && !roleOptions) {
       this.agentState(rt, 'failed', 'unsupported-role-policy');
@@ -2753,9 +2819,9 @@ export class SessionManager {
         if (!e.resumePending) rt.resuming = false;
         if (e.model !== null) rt.resolvedModel = e.model;
         if (e.models.length > 0) rt.models = e.models.map(m => ({ ...m }));
-        if (rt.status === 'starting') {
+        if (rt.status === 'starting' && !rt.startingChild) {
           rt.status = 'idle';
-          if (!rt.startingChild && this.currentAgent(rt.rec)?.state === 'starting') this.agentState(rt, 'idle');
+          if (this.currentAgent(rt.rec)?.state === 'starting') this.agentState(rt, 'idle');
         }
         try {
           if (e.efforts) {
@@ -2817,7 +2883,7 @@ export class SessionManager {
         const handoffCapture = rt.handoffTurn?.text != null;
         this.activity(rt);
         if (this.closed || rt.gen !== gen) return;
-        if (rt.rec.agentId && !handoffCapture) rt.agentReply = clip(e.text, AGENT_RESULT_CAP);
+        if (rt.rec.agentId && !capture) rt.agentReply = clip(e.text, AGENT_RESULT_CAP);
         if (rt.deltaTimer) clearTimeout(rt.deltaTimer);
         rt.deltaTimer = null;
         rt.deltaText = '';
@@ -2890,7 +2956,9 @@ export class SessionManager {
         const spawnFailed = !rt.initSeen && e.code === null;
         const incompleteStart = !rt.initSeen || (!!rt.rec.agentId && (rt.startingChild || rt.rec.nativeId === ''));
         if (incompleteStart) this.settleStoppedAgent(rt, 'spawn-failed');
-        else if (inTurn || e.code !== 0) this.settleStoppedAgent(rt, 'turn-failed');
+        else if (inTurn || e.code !== 0 || rt.outbox.length || rt.controls.some(command => 'text' in command)) {
+          this.settleStoppedAgent(rt, 'turn-failed');
+        }
         rt.resuming = false;
         rt.gen++;
         rt.proc = null;

@@ -543,12 +543,14 @@ export class CoreHub {
         case 'ctlExternalHandoff': {
           const { requestId, provider } = msg;
           const sessionId = msg.type === 'ctlHandoff' ? msg.sessionId : msg.targetId;
+          const sourceProvider = msg.type === 'ctlHandoff' ? manager.providerOf(sessionId) : null;
+          const detail = sourceProvider && this.settings?.enabledProviders[sourceProvider] === false ? sourceProvider : provider;
           const error = msg.type === 'ctlHandoff'
             ? manager.handoff(sessionId, provider, requestId)
             : manager.handoffExternal(sessionId, provider, requestId);
           answer(error === null
             ? { type: 'ctlReply', requestId, ok: true, sessionId }
-            : { type: 'ctlReply', requestId, ok: false, error, ...(error === 'cli-not-found' && { detail: provider }) });
+            : { type: 'ctlReply', requestId, ok: false, error, ...(error === 'cli-not-found' && { detail }) });
           return;
         }
         case 'ctlSend':

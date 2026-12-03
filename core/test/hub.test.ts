@@ -1281,6 +1281,8 @@ test('disabled provider suspends live sessions and restores them lazily when ena
   expect(suspended.pending).toEqual([]);
   client.send({ type: 'ctlSend', requestId: 2, sessionId: id, text: 'Must not be delivered' });
   expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: false, error: 'cli-not-found', detail: 'claude' });
+  client.send({ type: 'ctlHandoff', requestId: 4, sessionId: id, provider: 'codex' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: false, error: 'cli-not-found', detail: 'claude' });
 
   client.send({ type: 'settings', settings });
   await client.next('settings');

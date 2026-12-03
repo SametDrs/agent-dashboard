@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -556,6 +556,7 @@ test("child starts inside its parent's workspace without a second workspace row"
   expect(repo.get(child.sessionId)).toMatchObject({ parentId, workspaceId, cwd });
   expect(db.raw().prepare('SELECT id FROM workspaces').all()).toEqual([{ id: workspaceId }]);
   expect(fake.starts[1].opts).toMatchObject({ cwd, permissionMode: 'plan', sessionInstructions: childRole.instructions });
+  expect(items(child.sessionId).filter(item => item.kind === 'user').map(item => item.text)).toEqual(['Original child task']);
   expect(await m.setConfirmed(child.sessionId, { permissionMode: 'bypass' })).toMatchObject({ error: 'unsupported' });
   fake.last().emit({ type: 'assistant', text: `${'x'.repeat(3999)}😀` });
   fake.last().emit(result);
@@ -566,6 +567,297 @@ test("child starts inside its parent's workspace without a second workspace row"
   expect(await m.startRoleChild('restricted', new AbortController().signal)).toEqual({ ok: false, error: 'unsupported' });
   expect(agents.getOwned(parentId, 'restricted')).toMatchObject({ state: 'failed', error: 'unsupported-role-policy' });
   expect(fake.starts).toHaveLength(2);
+});
+
+test.each(['refused', 'threw'] as const)('ends a child whose initial write %s', async failure => {
+  const fake = fakeAdapter();
+  const manager = makeManager(fake.adapter);
+  const parentId = await created(manager);
+  const agents = seedChild(parentId, 'child');
+  const start = fake.adapter.start;
+  fake.adapter.start = (opts, emit) => {
+    const proc = start(opts, emit) as FakeSession;
+    proc.send = () => {
+      if (failure === 'threw') throw new Error('write failed');
+      return false;
+    };
+    return proc;
+  };
+
+  expect(await manager.startRoleChild('child', new AbortController().signal)).toEqual({ ok: false, error: 'spawn-failed' });
+  const run = agents.get('child')!;
+  const id = run.sessionId!;
+  expect(run).toMatchObject({ state: 'failed', error: 'spawn-failed' });
+  expect(repo.get(id)?.endedAt).toEqual(expect.any(Number));
+  expect(lastState(id)).toMatchObject({ status: 'ended', live: false });
+  expect(manager.send(id, 'retry')).toBe('ended');
+  expect(manager.restart(id)).toBe('ended');
+  expect(fake.last().closed).toBe(1);
+  expect(items(id)).toEqual([expect.objectContaining({ kind: 'notice', code: 'spawnFailed' })]);
+});
+
+test('keeps startup pending through sync init and records a task that completes and exits inside the first write', async () => {
+  const fake = fakeAdapter();
+  const manager = makeManager(fake.adapter);
+  const parentId = await created(manager);
+  const agents = seedChild(parentId, 'child');
+  let secondStart: ReturnType<SessionManager['startRoleChild']> | undefined;
+  const start = fake.adapter.start;
+  fake.adapter.start = (opts, emit) => {
+    const proc = start(opts, emit) as FakeSession;
+    proc.init(opts.sessionId!);
+    proc.send = () => {
+      expect(lastState(opts.sessionId!).status).toBe('starting');
+      expect(agents.get('child')?.state).toBe('starting');
+      expect(manager.send(opts.sessionId!, 'early follow-up')).toBe('busy');
+      expect(manager.restart(opts.sessionId!)).toBe('busy');
+      secondStart = manager.startRoleChild('child', new AbortController().signal);
+      proc.emit({ type: 'assistant', text: 'Done.' });
+      proc.emit(result);
+      proc.emit({ type: 'exit', code: 0, stderrTail: '' });
+      return true;
+    };
+    return proc;
+  };
+
+  const child = await manager.startRoleChild('child', new AbortController().signal);
+  if (!child.ok) throw new Error(child.error);
+  expect(await secondStart).toEqual({ ok: false, error: 'busy' });
+  expect(agents.get('child')).toMatchObject({ state: 'completed', result: 'Done.', error: null });
+  expect(lastState(child.sessionId)).toMatchObject({ live: false, title: 'Original child task', endedAt: null });
+  expect(items(child.sessionId).map(item => item.kind)).toEqual(['user', 'assistant', 'turn', 'notice']);
+});
+
+test.each(['abort', 'parent provider', 'child provider'] as const)('settles an unprompted child when publication triggers %s', async cause => {
+  const root = fakeAdapter();
+  const child = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const controller = new AbortController();
+  const enabled = { claude: true, codex: true, agy: true };
+  const disabledProvider = cause === 'parent provider' ? 'claude' : 'codex';
+  let triggered = false;
+  const manager = makeManagerWith({ claude: root.adapter, codex: child.adapter }, undefined, undefined, {
+    publish: session => {
+      published.push(session);
+      if (session.agentId !== 'child' || triggered) return;
+      triggered = true;
+      if (cause === 'abort') controller.abort();
+      else manager.setEnabledProviders({ ...enabled, [disabledProvider]: false });
+    },
+  });
+  const parentId = await created(manager);
+  const agents = seedChild(parentId, 'child', { ...childRole, provider: 'codex', permissionMode: 'ask' });
+
+  expect(await manager.startRoleChild('child', controller.signal)).toEqual(cause === 'abort'
+    ? { ok: false, error: 'ended' } : { ok: false, error: 'cli-not-found', detail: disabledProvider });
+  const run = agents.get('child')!;
+  expect(run).toMatchObject({ state: 'cancelled', error: cause === 'abort' ? 'cancelled' : 'provider-disabled' });
+  expect(repo.get(run.sessionId!)?.endedAt).toEqual(expect.any(Number));
+  expect(child.last().closed).toBe(1);
+  expect(child.last().sent).toEqual([]);
+});
+
+test.each(['aborted', 'missing parent', 'archived workspace', 'missing worktree', 'missing CLI'] as const)(
+  'child startup reports %s before launching a process', async cause => {
+    const root = fakeAdapter();
+    const manager = makeManager(root.adapter);
+    const parentId = await created(manager);
+    const workspaceId = repo.get(parentId)!.workspaceId!;
+    const role = cause === 'missing worktree' ? { ...childRole, workingFolder: 'worktree' as const }
+      : cause === 'missing CLI' ? { ...childRole, provider: 'codex' as const, permissionMode: 'ask' as const } : childRole;
+    const agents = seedChild(parentId, 'child', role);
+    const abort = new AbortController();
+    if (cause === 'aborted') abort.abort();
+    if (cause === 'archived workspace') db.raw().prepare('UPDATE workspaces SET archived = 1 WHERE id = ?').run(workspaceId);
+    const other = cause === 'missing parent' ? makeManager(root.adapter) : manager;
+    const [error, failure] = {
+      aborted: ['ended', 'cancelled'], 'missing parent': ['ended', 'cancelled'],
+      'archived workspace': ['unknown-workspace', 'spawn-failed'], 'missing worktree': ['invalid-cwd', 'worktree-unavailable'],
+      'missing CLI': ['cli-not-found', 'cli-not-found'],
+    }[cause];
+    expect(await other.startRoleChild('child', abort.signal)).toMatchObject({ ok: false, error });
+    expect(agents.get('child')).toMatchObject({ sessionId: null, error: failure });
+    expect(root.starts).toHaveLength(1);
+  },
+);
+
+test('a clean child exit fails a prompt queued behind a live setting change', async () => {
+  const root = fakeAdapter();
+  const child = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const manager = makeManagerWith({ claude: root.adapter, codex: child.adapter });
+  const parentId = await created(manager);
+  const agents = seedChild(parentId, 'child', { ...childRole, provider: 'codex', permissionMode: 'ask' });
+  const started = await manager.startRoleChild('child', new AbortController().signal);
+  if (!started.ok) throw new Error(started.error);
+  const id = started.sessionId;
+  const proc = child.last();
+  proc.init('child-thread');
+  proc.emit(result);
+  let resolveSet!: () => void;
+  proc.setModel = () => new Promise(resolve => { resolveSet = resolve; });
+  const setting = manager.setConfirmed(id, { model: 'new-model' });
+  expect(manager.send(id, 'queued')).toBeNull();
+  expect(agents.get('child')?.state).toBe('running');
+  expect(proc.sent).toEqual(['Original child task']);
+  proc.emit({ type: 'exit', code: 0, stderrTail: '' });
+  resolveSet();
+  await setting;
+  expect(agents.get('child')).toMatchObject({ state: 'failed', error: 'turn-failed' });
+  expect(items(id)).toContainEqual(expect.objectContaining({ kind: 'user', text: 'queued', undelivered: true }));
+});
+
+test('a child tracks approvals, interruption and failed turns independently of its root', async () => {
+  const fake = fakeAdapter();
+  const manager = makeManager(fake.adapter);
+  const parentId = await created(manager);
+  fake.last().init(parentId);
+  const agents = seedChild(parentId, 'child');
+  const child = await manager.startRoleChild('child', new AbortController().signal);
+  if (!child.ok) throw new Error(child.error);
+  const id = child.sessionId;
+  const proc = fake.last();
+  proc.init(id);
+  proc.ask('read', 'Read', {});
+  expect(agents.get('child')?.state).toBe('waiting');
+  expect(manager.approve(id, 'read', { decision: 'allow' })).toBeNull();
+  expect(agents.get('child')?.state).toBe('running');
+  expect(await manager.interruptConfirmed(id)).toBeNull();
+  expect(proc.interrupts).toBe(1);
+  proc.emit({ ...result, ok: false, interrupted: true });
+  expect(agents.get('child')).toMatchObject({ state: 'failed', error: 'interrupted' });
+  expect(manager.send(id, 'retry')).toBeNull();
+  proc.emit({ ...result, ok: false });
+  expect(agents.get('child')).toMatchObject({ state: 'failed', error: 'turn-failed' });
+  expect(lastState(parentId)).toMatchObject({ status: 'idle', live: true });
+});
+
+test('load preserves orphan results and ends children with missing conversations or corrupt runs', async () => {
+  const fake = fakeAdapter();
+  const manager = makeManager(fake.adapter);
+  const parentId = await created(manager);
+  const workspaceId = repo.get(parentId)!.workspaceId!;
+  const agents = createAgentRepo(db);
+  await manager.closeAll();
+  const parent = repo.get(parentId)!;
+  const orphanRoot = 'unattached-root';
+  repo.insert({ ...parent, id: orphanRoot, nativeId: orphanRoot, workspaceId: null });
+  const cases = ['completed-orphan', 'active-orphan', 'taskless', 'corrupt-run', 'healthy'];
+  for (const [index, agentId] of cases.entries()) {
+    const id = `${agentId}-session`;
+    const root = agentId.endsWith('-orphan') ? 'missing-root' : parentId;
+    const nativeId = `00000000-0000-4000-8000-00000000000${index + 1}`;
+    repo.insert({ ...parent, id, nativeId, parentId: root, agentId });
+    agents.insert({ id: agentId, parentId: root, workspaceId, role: childRole,
+      task: 'review', state: 'starting', now: ++clock });
+    agents.update(agentId, { sessionId: id, state: agentId === 'active-orphan' ? 'running' : 'completed',
+      ...(agentId.endsWith('-orphan') && { result: 'Saved reply' }) });
+    repo.appendItem(id, { kind: 'user', text: 'review', seq: 0, ts: ++clock,
+      ...(agentId === 'taskless' && { undelivered: true }) });
+  }
+  repo.insert({ ...parent, id: 'unattached-child', nativeId: parentId, parentId: orphanRoot, workspaceId: null });
+  repo.appendItem('unattached-child', { kind: 'user', text: 'review', seq: 0, ts: ++clock });
+  db.raw().prepare('UPDATE agent_runs SET role_json = ? WHERE id = ?').run('{', 'corrupt-run');
+
+  const restored = makeManager(fake.adapter);
+  restored.load();
+  expect(fake.starts).toHaveLength(1);
+  expect(restored.list().map(session => session.id)).toEqual([parentId, orphanRoot, 'healthy-session']);
+  expect(agents.get('completed-orphan')).toMatchObject({ state: 'ended', error: null, result: 'Saved reply' });
+  expect(agents.get('active-orphan')).toMatchObject({ state: 'failed', error: 'interrupted', result: 'Saved reply' });
+  expect(agents.get('taskless')).toMatchObject({ state: 'failed', error: 'spawn-failed' });
+  expect(agents.get('corrupt-run')).toBeNull();
+  expect(repo.get('corrupt-run-session')?.endedAt).toEqual(expect.any(Number));
+  expect(repo.get('unattached-child')?.endedAt).toEqual(expect.any(Number));
+  expect(items('taskless-session').at(-1)).toMatchObject({ kind: 'notice', code: 'spawnFailed' });
+  expect(items('completed-orphan-session').at(-1)).toMatchObject({ kind: 'notice', code: 'warning', detail: 'parent-unavailable' });
+});
+
+test('provider disable suspends a live child and cancels an unstarted child without replay on enable', async () => {
+  const root = fakeAdapter();
+  const child = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const manager = makeManagerWith({ claude: root.adapter, codex: child.adapter });
+  const parentId = await created(manager);
+  const role = { ...childRole, provider: 'codex' as const, permissionMode: 'ask' as const };
+  const agents = seedChild(parentId, 'live', role);
+  seedChild(parentId, 'unstarted', role);
+  const started = await manager.startRoleChild('live', new AbortController().signal);
+  if (!started.ok) throw new Error(started.error);
+  child.last().init('child-thread');
+  child.last().ask('pending', 'Read', {});
+
+  manager.setEnabledProviders({ claude: true, codex: false, agy: true });
+  expect(agents.get('live')).toMatchObject({ state: 'failed', error: 'provider-disabled' });
+  expect(agents.get('unstarted')).toMatchObject({ state: 'cancelled', error: 'provider-disabled', sessionId: null });
+  expect(lastState(started.sessionId)).toMatchObject({ live: false, pending: [], endedAt: null });
+  expect(child.last().closed).toBe(1);
+  expect(root.last().closed).toBe(0);
+  expect(manager.send(started.sessionId, 'blocked')).toBe('cli-not-found');
+
+  manager.setEnabledProviders({ claude: true, codex: true, agy: true });
+  expect(child.starts).toHaveLength(1);
+  expect(manager.send(started.sessionId, 'continue')).toBeNull();
+  await vi.waitFor(() => expect(child.last().sent).toEqual(['continue']));
+  expect(child.starts[1].opts).toMatchObject({ sessionId: 'child-thread', resume: true });
+});
+
+test('provider re-enable allows a new reopen check before the cancelled check has settled', async () => {
+  const fake = fakeAdapter();
+  const snapshot = claudeExternal({ liveness: 'stopped' });
+  let releaseFirst!: (running: boolean) => void;
+  const checkForeignProcess = vi.fn<NonNullable<SessionManagerOptions['checkForeignProcess']>>()
+    .mockImplementationOnce(() => new Promise(resolve => { releaseFirst = resolve; }))
+    .mockResolvedValue(false);
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined, undefined, {
+    checkForeignProcess, externalLookup: () => snapshot,
+  });
+  const id = await created(manager);
+  fake.last().init(snapshot.nativeId);
+  expect(manager.end(id)).toBeNull();
+  expect(manager.reopen(repo.get(id)!.workspaceId!, id)).toEqual({ ok: true, sessionId: id });
+  const previous = manager.send(id, 'abandoned');
+  await vi.waitFor(() => expect(checkForeignProcess).toHaveBeenCalledOnce());
+
+  manager.setEnabledProviders({ claude: false, codex: true, agy: true });
+  expect(checkForeignProcess.mock.calls[0][1].aborted).toBe(true);
+  manager.setEnabledProviders({ claude: true, codex: true, agy: true });
+  const current = manager.send(id, 'retry');
+  releaseFirst(false);
+  expect(await previous).toEqual({ error: 'cli-not-found', detail: 'claude' });
+  expect(await current).toBeNull();
+  expect(checkForeignProcess).toHaveBeenCalledTimes(2);
+  expect(fake.last().sent).toEqual(['retry']);
+});
+
+test('external resume of an ended child checks liveness once and retains its ownership', async () => {
+  const fake = fakeAdapter();
+  const snapshot = claudeExternal({ liveness: 'uncertain' });
+  const checkForeignProcess = vi.fn().mockResolvedValue(null);
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined, undefined, {
+    checkForeignProcess, externalLookup: () => snapshot,
+  });
+  const parentId = await created(manager);
+  const agents = seedChild(parentId, 'child');
+  const started = await manager.startRoleChild('child', new AbortController().signal);
+  if (!started.ok) throw new Error(started.error);
+  fake.last().init(snapshot.nativeId);
+  fake.last().emit(result);
+  expect(manager.end(started.sessionId)).toBeNull();
+  expect(await manager.resumeExternal(snapshot.targetId)).toEqual({ ok: false, error: 'confirm-required' });
+  expect(await manager.resumeExternal(snapshot.targetId, true)).toEqual(started);
+  expect(agents.get('child')).toMatchObject({ sessionId: started.sessionId, parentId, state: 'idle' });
+  expect(manager.send(started.sessionId, 'continue')).toBeNull();
+  await vi.waitFor(() => expect(fake.last().sent).toEqual(['continue']));
+  expect(fake.starts.at(-1)?.opts).toMatchObject({ sessionId: snapshot.nativeId, resume: true });
+  expect(checkForeignProcess).toHaveBeenCalledTimes(2);
+});
+
+test('root creation succeeds when disabling the provider during workspace publication', async () => {
+  const fake = fakeAdapter();
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined,
+    () => manager.setEnabledProviders({ claude: false, codex: true, agy: true }));
+  const id = await created(manager);
+  expect(repo.get(id)).toMatchObject({ workspaceId: expect.any(String), endedAt: null });
+  expect(lastState(id)).toMatchObject({ live: false, endedAt: null });
+  expect(fake.last().closed).toBe(1);
 });
 
 test('ending a parent settles every direct child', async () => {
@@ -3911,6 +4203,106 @@ test('a root self hand-off moves child ownership and preserves lazy restart', as
   expect(claude.starts).toHaveLength(1);
   expect(restored.end(replacementId)).toBeNull();
   expect(restored.reopen(workspaceId, started.sessionId)).toMatchObject({ ok: false, detail: 'parent-unavailable' });
+});
+
+test('a root self hand-off rolls back when the session repository cannot move children', async () => {
+  const { id, fake, manager, done } = await selfHandoffSetup(undefined, { repo: { ...repo, moveChildren: undefined } });
+  expect(manager.send(id, 'continue')).toBeNull();
+  fake.last().emit(nativeFailure);
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(2));
+  fake.last().init('replacement-thread');
+  await vi.waitFor(() => expect(done).toHaveBeenCalledWith(expect.objectContaining({ error: 'spawn-failed', targetSessionId: null })));
+  expect(repo.open().map(session => session.id)).toEqual([id]);
+  expect(manager.list()).toEqual([expect.objectContaining({ id, endedAt: null, handoffPending: false })]);
+  expect(fake.last().closed).toBe(1);
+});
+
+test.each(['stale run', 'worktree lost', 'unsupported policy', 'provider disabled'] as const)(
+  'child self hand-off preserves ownership on %s', async cause => {
+    const root = fakeAdapter();
+    const fake = fakeAdapter({ provider: 'codex', capabilities: { ...PICKS_ID } });
+    const folder = join(dir, 'child-worktree');
+    mkdirSync(folder);
+    let releaseDiff!: (text: string | null) => void;
+    const readDiff = vi.fn(() => new Promise<string | null>(resolve => { releaseDiff = resolve; }));
+    const done = vi.fn();
+    const manager = makeManagerWith({ claude: root.adapter, codex: fake.adapter }, undefined, undefined, { readDiff, handoffDone: done });
+    const parentId = await created(manager);
+    const agents = seedChild(parentId, 'child', { ...childRole, provider: 'codex', permissionMode: 'ask', workingFolder: 'worktree' });
+    agents.update('child', { worktreePath: folder });
+    const started = await manager.startRoleChild('child', new AbortController().signal);
+    if (!started.ok) throw new Error(started.error);
+    const id = started.sessionId;
+    fake.last().init('child-thread');
+    fake.last().emit(result);
+    fake.last().emit({ type: 'exit', code: 0, stderrTail: '' });
+    expect(manager.send(id, 'continue')).toBeNull();
+    fake.last().emit(nativeFailure);
+    await vi.waitFor(() => expect(readDiff).toHaveBeenCalledOnce());
+    if (cause === 'worktree lost') renameSync(folder, join(dir, 'moved-worktree'));
+    if (cause === 'unsupported policy') fake.adapter.capabilities.permissionModes = ['bypass'];
+    if (cause === 'provider disabled') manager.setEnabledProviders({ claude: true, codex: false, agy: true });
+    if (cause === 'stale run') {
+      const start = fake.adapter.start;
+      fake.adapter.start = (opts, emit) => {
+        const proc = start(opts, emit) as FakeSession;
+        proc.init('replacement-child-thread');
+        agents.update('child', { sessionId: null, state: 'cancelled', error: 'cancelled' });
+        return proc;
+      };
+    }
+    releaseDiff(null);
+    const [error, failure] = {
+      'stale run': ['spawn-failed', 'cancelled'], 'worktree lost': ['invalid-cwd', 'worktree-unavailable'],
+      'unsupported policy': ['unsupported', 'unsupported-role-policy'], 'provider disabled': ['cli-not-found', 'provider-disabled'],
+    }[cause];
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith(expect.objectContaining({ error, targetSessionId: null })));
+    expect(agents.get('child')).toMatchObject({ sessionId: cause === 'stale run' ? null : id, parentId, error: failure });
+    expect(repo.open().map(session => session.id)).toEqual([parentId, id]);
+    if (cause === 'worktree lost') {
+      expect(manager.restart(id)).toBe('invalid-cwd');
+      expect(agents.get('child')?.error).toBe('worktree-unavailable');
+    }
+  },
+);
+
+test('manual child hand-off leaves an independent root and excludes capture text from the next agent result', async () => {
+  const source = fakeAdapter();
+  const target = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const done = vi.fn();
+  const start = target.adapter.start;
+  target.adapter.start = (opts, emit) => {
+    const proc = start(opts, emit) as FakeSession;
+    proc.init('handoff-thread');
+    return proc;
+  };
+  const manager = makeManagerWith({ claude: source.adapter, codex: target.adapter }, undefined, undefined,
+    { readDiff: async () => null, handoffDone: done });
+  const parentId = await created(manager);
+  const agents = seedChild(parentId, 'child', { ...childRole, permissionMode: 'ask' });
+  const started = await manager.startRoleChild('child', new AbortController().signal);
+  if (!started.ok) throw new Error(started.error);
+  const id = started.sessionId;
+  const proc = source.last();
+  proc.init(id);
+  proc.emit({ type: 'assistant', text: 'Completed the child task.' });
+  proc.emit(result);
+  const send = proc.send.bind(proc);
+  proc.send = (text, opts) => {
+    if (opts?.handoff) proc.emit({ type: 'assistant', text: 'Capture prelude' });
+    return send(text, opts);
+  };
+  expect(manager.handoff(id, 'codex')).toBeNull();
+  proc.emit({ type: 'assistant', text: 'Handoff summary' });
+  proc.emit(result);
+  await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+  const targetId = done.mock.calls[0][0].targetSessionId;
+  expect(target.last().sent[0]).toContain('Handoff summary');
+  expect(lastState(targetId)).toMatchObject({ parentId: null, agentId: null, handoffSourceSessionId: id });
+  expect(agents.get('child')).toMatchObject({ parentId, sessionId: id, result: 'Completed the child task.' });
+  expect(manager.send(id, 'next task')).toBeNull();
+  proc.emit(result);
+  expect(agents.get('child')).toMatchObject({ state: 'completed', result: null });
 });
 
 test.each(['async', 'start', 'send', 'throw', 'outbox'] as const)('self hand-off keeps the triggering prompt when resume fails in %s', async timing => {
