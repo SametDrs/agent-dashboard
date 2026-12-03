@@ -1237,6 +1237,38 @@ test('providers re-sent after settings change', async () => {
   expect((await client.next('providers')).providers.find(p => p.provider === 'agy')!.available).toBe(false);
 });
 
+test('disabled provider suspends live sessions and restores them lazily when enabled', async () => {
+  await startClaudeHub('approval-allow.ndjson');
+  const client = await connect();
+  const { settings } = await client.next('snapshot');
+  const id = await createSession(client);
+  await waitCtl(client, session => session.id === id && session.status === 'idle');
+  const original = 'Create a file hello.txt containing hi. Use the Write tool.';
+  client.send({ type: 'ctlSend', sessionId: id, text: original });
+  await waitCtl(client, session => session.id === id && session.status === 'waiting');
+  client.send({ type: 'settings', settings: { ...settings, enabledProviders: { ...settings.enabledProviders, claude: false } } });
+  await client.next('settings');
+  const suspended = await waitCtl(client, session => session.id === id && !session.live && session.endedAt === null);
+  expect(suspended.pending).toEqual([]);
+  client.send({ type: 'ctlSend', requestId: 2, sessionId: id, text: 'Must not be delivered' });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: false, error: 'cli-not-found', detail: 'claude' });
+
+  client.send({ type: 'settings', settings });
+  await client.next('settings');
+  const reattached = await connect();
+  expect((await reattached.next('snapshot')).controlled).toContainEqual(expect.objectContaining({ id, live: false, endedAt: null }));
+  reattached.send({ type: 'chatSubscribe', sessionId: id });
+  const initial = await reattached.next('chat');
+  expect(initial.items.filter(item => item.kind === 'user').map(item => item.text)).toEqual([original]);
+  client.send({ type: 'ctlSend', requestId: 3, sessionId: id, text: 'Make a shell change' });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 3, ok: true });
+  await waitCtl(reattached, session => session.id === id && session.live);
+  await vi.waitFor(() => {
+    const appended = reattached.inbox.flatMap(msg => msg.type === 'chat' ? msg.items : []);
+    expect(appended.filter(item => item.kind === 'user').map(item => item.text)).toEqual(['Make a shell change']);
+  });
+});
+
 test('ctlCreate accepts codex and agy', async () => {
   vi.spyOn(binaries, 'resolveCodexBinary').mockReturnValue(null);
   await startHub();

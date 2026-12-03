@@ -27,6 +27,13 @@ const migrations: (string | ((db: DatabaseSync) => void))[] = [
   'ALTER TABLE controlled_sessions ADD COLUMN runtime_json TEXT',
   migrateWorkspaces,
   migrateRoles,
+  `ALTER TABLE controlled_sessions ADD COLUMN agent_id TEXT;
+  CREATE TABLE agent_runs (
+    id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, session_id TEXT UNIQUE, workspace_id TEXT NOT NULL,
+    role_json TEXT NOT NULL, task TEXT NOT NULL, state TEXT NOT NULL, result TEXT, failure TEXT,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, worktree_path TEXT, worktree_base_commit TEXT);
+  CREATE INDEX agent_runs_parent_id ON agent_runs (parent_id, id);
+  CREATE INDEX controlled_sessions_parent_ended ON controlled_sessions (parent_id, ended_at);`,
 ];
 
 function migrateRoles(db: DatabaseSync): void {

@@ -36,7 +36,7 @@ test('migrates a phase-1 db (user_version 1) without losing settings', () => {
   const repo = createSessionRepo(db);
   repo.insert(rec('a'));
   expect(repo.open()).toEqual([rec('a')]);
-  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(5);
+  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(6);
   expect(db.raw().prepare('SELECT COUNT(*) AS count FROM workspaces').get()).toEqual({ count: 0 });
 });
 
@@ -152,6 +152,7 @@ test('history searches only ended rows in the specified workspace', () => {
   expect(ids('')).toEqual([titleMatch, firstUserMatch, 'later-user', 'no-native-id']);
   expect(repo.history(workspaceId, 'needle')[1]).toEqual({
     sessionId: firstUserMatch, provider: 'claude', title: '', firstUserText: preview, endedAt: 1900, canResume: true,
+    parentId: null, agentId: null,
   });
   expect(repo.history(workspaceId, '').at(-1)).toMatchObject({ firstUserText: null, canResume: false });
 

@@ -43,6 +43,17 @@ export interface RoleView extends Role {
   inactiveReason: 'provider-disabled' | 'cli-not-found' | 'unsupported-role-policy' | null;
 }
 
+export type AgentState = 'pending-approval' | 'starting' | 'running' | 'waiting' | 'idle'
+  | 'completed' | 'failed' | 'cancelled' | 'ended';
+export type AgentFailure = 'approval-denied' | 'approval-expired' | 'cancelled' | 'interrupted'
+  | 'provider-disabled' | 'cli-not-found' | 'unsupported-role-policy' | 'spawn-failed'
+  | 'worktree-unavailable' | 'turn-failed';
+export interface AgentRunView {
+  id: string; parentId: string; sessionId: string | null; workspaceId: string;
+  roleId: string; role: string; provider: Provider; taskPreview: string;
+  state: AgentState; result: string | null; error: AgentFailure | null; updatedAt: number;
+}
+
 export interface ServerSettings {
   stuckMinutes: number; limitPct: number; agyIntervalMin: number; agyOnlyWhenRunning: boolean;
   projectsRoot: string;          // '' = no filter
@@ -169,11 +180,14 @@ export interface Workspace {
 export interface WorkspaceHistoryEntry {
   sessionId: string; provider: Provider; title: string; firstUserText: string | null;
   endedAt: number; canResume: boolean;
+  parentId?: string | null; agentId?: string | null;
   source?: 'controlled' | 'external'; targetId?: string; liveness?: ExternalLiveness;
 }
 export interface ControlledSession {
   id: string; provider: Provider; nativeId: string; cwd: string; title: string;
   workspaceId: string | null;
+  /** Current core versions always send both links, including null for roots. */
+  parentId?: string | null; agentId?: string | null;
   handoffSourceSessionId: string | null;
   handoffPending: boolean;
   /** The replacement that retired this source in the current core session. */

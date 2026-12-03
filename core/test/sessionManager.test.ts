@@ -2,13 +2,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import type { ChatItem, ControlledSession, HandoffDoneMsg, Provider, ProviderCapabilities } from '../../shared/types';
+import type { ChatItem, ControlledSession, HandoffDoneMsg, Provider, ProviderCapabilities, Role } from '../../shared/types';
 import { openAppDb, type AppDb } from '../src/db';
 import { NeedsRestartError, type AdapterEvent, type ApprovalAnswer, type PermissionMode, type ProviderAdapter, type ProviderSession, type StartOptions } from '../src/providers/types';
 import type { ExternalSessionSnapshot } from '../src/sessions/external';
 import { appendHandoffDiff, buildHandoffFallback, GIT_DIFF_TIMEOUT_MS, HANDOFF_TEXT_CAP } from '../src/sessions/handoffSummary';
 import { approvalSummary, HANDOFF_CAPTURE_MS, SessionManager, TEXT_CAP, type CreateRequest, type SessionManagerOptions } from '../src/sessions/manager';
 import { createSessionRepo, type SessionRepo } from '../src/sessions/repo';
+import { createAgentRepo } from '../src/sessions/agentRepo';
 import { existingWorkspacePath } from '../src/workspaces/path';
 import * as workspacePaths from '../src/workspaces/path';
 import { createWorkspaceRepo, type WorkspaceRepo } from '../src/workspaces/repo';
@@ -124,7 +125,7 @@ function makeManagerWith(adapters: Partial<Record<Provider, Source>>, log = (_ms
   handoffOptions: Partial<SessionManagerOptions> = {}) {
   const m = new SessionManager({
     repo, adapters: { claude: null, codex: null, agy: null, ...adapters }, now: () => ++clock,
-    workspaces, workspaceChanged,
+    agents: createAgentRepo(db), workspaces, workspaceChanged,
     publish: s => { published.push(s); },
     chat: (sessionId, items) => { chats.push({ sessionId, items }); },
     delta: (sessionId, text) => { deltas.push({ sessionId, text }); },
@@ -182,6 +183,91 @@ test('create persists and publishes starting→idle', async () => {
 
 const summaryPrompt = 'Summarize this conversation for a developer taking over. Include the goal, decisions, work done, open work, and changed files. Reply with the summary only. Do not use tools.';
 const result = { type: 'turn.end', ok: true, interrupted: false, durationMs: null, costUsd: null } as const;
+
+const childRole: Role = {
+  id: 'role', name: 'reviewer', provider: 'claude', model: null, effort: null, instructions: 'Review changes.',
+  allowedTools: null, permissionMode: 'plan', workingFolder: 'shared', appearanceId: null,
+};
+
+function seedChild(parentId: string, id: string, role = childRole) {
+  const agents = createAgentRepo(db);
+  agents.insert({ id, parentId, workspaceId: repo.get(parentId)!.workspaceId!, role,
+    task: 'Original child task', state: 'starting', now: ++clock });
+  return agents;
+}
+
+test("child starts inside its parent's workspace without a second workspace row", async () => {
+  const fake = fakeAdapter();
+  const m = makeManager(fake.adapter);
+  const parentId = await created(m);
+  const agents = seedChild(parentId, 'agent');
+  const start = fake.adapter.start;
+  fake.adapter.start = (opts, emit) => {
+    const proc = start(opts, emit) as FakeSession;
+    const send = proc.send.bind(proc);
+    proc.send = text => {
+      expect(lastState(opts.sessionId!)).toMatchObject({ parentId, agentId: 'agent' });
+      return send(text);
+    };
+    return proc;
+  };
+  const child = await m.startRoleChild('agent', new AbortController().signal);
+  expect(child).toMatchObject({ ok: true });
+  if (!child.ok) return;
+  const workspaceId = repo.get(parentId)!.workspaceId;
+  expect(repo.get(child.sessionId)).toMatchObject({ parentId, workspaceId, cwd });
+  expect(db.raw().prepare('SELECT id FROM workspaces').all()).toEqual([{ id: workspaceId }]);
+  expect(fake.starts[1].opts).toMatchObject({ cwd, permissionMode: 'plan', sessionInstructions: childRole.instructions });
+  expect(await m.setConfirmed(child.sessionId, { permissionMode: 'bypass' })).toMatchObject({ error: 'unsupported' });
+  fake.last().emit({ type: 'assistant', text: `${'x'.repeat(3999)}😀` });
+  fake.last().emit(result);
+  expect(agents.getOwned(parentId, 'agent')).toMatchObject({ state: 'completed', result: 'x'.repeat(3999) });
+  expect(m.send(child.sessionId, 'Follow-up')).toBeNull();
+  expect(agents.getOwned(parentId, 'agent')).toMatchObject({ state: 'running', result: null });
+  seedChild(parentId, 'restricted', { ...childRole, allowedTools: ['Read'] });
+  expect(await m.startRoleChild('restricted', new AbortController().signal)).toEqual({ ok: false, error: 'unsupported' });
+  expect(agents.getOwned(parentId, 'restricted')).toMatchObject({ state: 'failed', error: 'unsupported-role-policy' });
+  expect(fake.starts).toHaveLength(2);
+});
+
+test('ending a parent settles every direct child', async () => {
+  const fake = fakeAdapter();
+  const m = makeManager(fake.adapter);
+  const parentId = await created(m);
+  const agents = seedChild(parentId, 'first');
+  seedChild(parentId, 'second');
+  seedChild(parentId, 'unstarted');
+  const first = await m.startRoleChild('first', new AbortController().signal);
+  const second = await m.startRoleChild('second', new AbortController().signal);
+  expect(first.ok && second.ok).toBe(true);
+  if (!first.ok || !second.ok) return;
+  fake.last().ask('pending', 'Read', {});
+  const update = repo.update;
+  const failChildUpdate = vi.spyOn(repo, 'update').mockImplementation((id, patch) => {
+    if (id === second.sessionId && patch.endedAt) throw new Error('child update failed');
+    update(id, patch);
+  });
+  try {
+    expect(() => m.end(parentId)).toThrow('child update failed');
+    expect(repo.open()).toHaveLength(3);
+    expect(fake.starts.map(({ session }) => session.closed)).toEqual([0, 0, 0]);
+  } finally {
+    failChildUpdate.mockRestore();
+  }
+  expect(m.end(parentId)).toBeNull();
+  const endedAt = repo.get(parentId)!.endedAt;
+  expect(endedAt).not.toBeNull();
+  expect(repo.get(first.sessionId)?.endedAt).toBe(endedAt);
+  expect(repo.get(second.sessionId)?.endedAt).toBe(endedAt);
+  expect(fake.starts.map(({ session }) => session.closed)).toEqual([1, 1, 1]);
+  fake.last().init('late-id');
+  fake.last().emit(result);
+  expect(repo.get(second.sessionId)?.nativeId).toBe(second.sessionId);
+  expect(m.list().every(session => session.endedAt === endedAt && !session.live)).toBe(true);
+  expect(agents.list().map(({ id, state }) => [id, state])).toEqual([
+    ['first', 'ended'], ['second', 'ended'], ['unstarted', 'cancelled'],
+  ]);
+});
 
 async function handoffSetup(readDiff: NonNullable<SessionManagerOptions['readDiff']> = async () => null, options: {
   permissionMode?: PermissionMode; targetInit?: boolean; workspaceChanged?: () => void; publish?: SessionManagerOptions['publish'];
@@ -3396,6 +3482,98 @@ async function selfHandoffSetup(readDiff: NonNullable<SessionManagerOptions['rea
   manager.load();
   return { id, fake, manager, done };
 }
+
+test('restores child ownership lazily and preserves the agent id on self hand-off', async () => {
+  const root = fakeAdapter();
+  const child = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const first = makeManagerWith({ claude: root.adapter, codex: child.adapter });
+  const parentId = await created(first);
+  const childCwd = join(dir, 'child-worktree');
+  mkdirSync(childCwd);
+  const agents = seedChild(parentId, 'stable', { ...childRole, provider: 'codex', permissionMode: 'ask', workingFolder: 'worktree' });
+  agents.update('stable', { worktreePath: childCwd, worktreeBaseCommit: 'base' });
+  const launched = first.startRoleChild('stable', new AbortController().signal);
+  child.last().init('saved-child-thread');
+  const started = await launched;
+  expect(started.ok).toBe(true);
+  if (!started.ok) return;
+  child.last().emit(result);
+  await first.closeAll();
+
+  const restored = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const done = vi.fn();
+  const m = makeManagerWith({ claude: root.adapter, codex: restored.adapter }, undefined, undefined,
+    { readDiff: async () => null, handoffDone: done });
+  m.load();
+  expect(restored.starts).toHaveLength(0);
+  expect(m.list()).toContainEqual(expect.objectContaining({ id: started.sessionId, parentId, agentId: 'stable', live: false }));
+
+  expect(m.send(started.sessionId, 'Continue this task')).toBeNull();
+  expect(restored.starts[0].opts).toMatchObject({ resume: true, sessionId: 'saved-child-thread', cwd: childCwd,
+    sessionInstructions: childRole.instructions });
+  restored.last().emit(nativeFailure);
+  await vi.waitFor(() => expect(restored.starts).toHaveLength(2));
+  restored.last().init('replacement-child-thread');
+  await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+  const replacement = m.list().find(session => session.agentId === 'stable' && session.endedAt === null)!;
+  expect(replacement.id).not.toBe(started.sessionId);
+  expect(replacement.parentId).toBe(parentId);
+  expect(replacement.cwd).toBe(childCwd);
+  expect(replacement.workspaceId).toBe(repo.get(parentId)?.workspaceId);
+  expect(agents.get('stable')).toMatchObject({ worktreePath: childCwd, worktreeBaseCommit: 'base' });
+  expect(restored.last().sent).toHaveLength(1);
+  expect(restored.last().sent[0]).toContain('Continue this task');
+  expect(agents.getOwned(parentId, 'stable')).toMatchObject({ sessionId: replacement.id, state: 'running' });
+  expect(m.history(replacement.workspaceId!, '')).toContainEqual(expect.objectContaining({
+    sessionId: started.sessionId, parentId, agentId: 'stable', canResume: false,
+  }));
+});
+
+test('a root self hand-off moves child ownership and preserves lazy restart', async () => {
+  const codex = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const claude = fakeAdapter();
+  const done = vi.fn();
+  const m = makeManagerWith({ codex: codex.adapter, claude: claude.adapter }, undefined, undefined,
+    { readDiff: async () => null, handoffDone: done });
+  const parentId = await created(m, { provider: 'codex' });
+  codex.last().init('old-root');
+  expect(m.send(parentId, 'Begin root task')).toBeNull();
+  codex.last().emit(result);
+  const agents = seedChild(parentId, 'child');
+  const started = await m.startRoleChild('child', new AbortController().signal);
+  expect(started).toMatchObject({ ok: true });
+  if (!started.ok) return;
+  claude.last().init(started.sessionId);
+  claude.last().emit({ type: 'assistant', text: 'Review complete.' });
+  claude.last().emit(result);
+  seedChild(parentId, 'unstarted');
+
+  expect(m.restart(parentId)).toBeNull();
+  await vi.waitFor(() => expect(codex.starts).toHaveLength(2));
+  expect(m.send(parentId, 'Continue root task')).toBeNull();
+  codex.last().emit(nativeFailure);
+  await vi.waitFor(() => expect(codex.starts).toHaveLength(3));
+  codex.last().init('new-root');
+  await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+  const replacementId = lastState(parentId).selfHandoffTargetSessionId!;
+  expect(lastState(started.sessionId)).toMatchObject({ parentId: replacementId, agentId: 'child', live: true });
+  expect(agents.getOwned(parentId, 'child')).toBeNull();
+  expect(agents.getOwned(replacementId, 'unstarted')).toMatchObject({ state: 'cancelled' });
+  expect(agents.getOwned(replacementId, 'child')).toMatchObject({ sessionId: started.sessionId, state: 'completed' });
+  await m.closeAll();
+  const restored = makeManagerWith({ claude: claude.adapter, codex: codex.adapter });
+  restored.load();
+  expect(claude.starts).toHaveLength(1);
+  expect(restored.list()).toContainEqual(expect.objectContaining({ id: started.sessionId, parentId: replacementId, live: false }));
+  const workspaceId = repo.get(replacementId)!.workspaceId!;
+  expect(restored.end(started.sessionId)).toBeNull();
+  expect(agents.getOwned(replacementId, 'child')).toMatchObject({ state: 'ended', result: 'Review complete.' });
+  expect(restored.reopen(workspaceId, started.sessionId)).toEqual(started);
+  expect(agents.getOwned(replacementId, 'child')).toMatchObject({ state: 'idle', result: 'Review complete.' });
+  expect(claude.starts).toHaveLength(1);
+  expect(restored.end(replacementId)).toBeNull();
+  expect(restored.reopen(workspaceId, started.sessionId)).toMatchObject({ ok: false, detail: 'parent-unavailable' });
+});
 
 test.each(['async', 'start', 'send', 'throw', 'outbox'] as const)('self hand-off keeps the triggering prompt when resume fails in %s', async timing => {
   const { id, fake, manager, done } = await selfHandoffSetup(async () => 'demo.ts | 1 +');

@@ -57,6 +57,7 @@ export interface SessionRecord {
   effort: string | null;
   permissionMode: PermissionMode;
   parentId: string | null;
+  agentId?: string | null;
   title: string;
   createdAt: number;
   updatedAt: number;
@@ -69,6 +70,7 @@ export interface SessionRecord {
 export type SessionPatch = Partial<Omit<SessionRecord, 'id' | 'provider' | 'createdAt'>>;
 
 export interface SessionRepo {
+  transaction<T>(action: () => T): T;
   insert(rec: SessionRecord, seed?: readonly ChatItem[]): void;
   /** Deletes the session and its chat items (a create whose process never started). */
   remove(id: string): void;
@@ -77,6 +79,8 @@ export interface SessionRepo {
   findByNativeId(provider: Provider, nativeId: string): SessionRecord | null;
   /** Sessions with ended_at IS NULL, oldest first. */
   open(): SessionRecord[];
+  openChildren(parentId: string): SessionRecord[];
+  moveChildren(parentId: string, replacementId: string): void;
   history(workspaceId: string, query: string): WorkspaceHistoryEntry[];
   reopen(workspaceId: string, sessionId: string, now: number, data?: { cwd: string; runtime: SessionRuntimeData }): boolean;
   /** `item.seq` is assigned by the caller (lastSeq + 1). */
@@ -92,13 +96,13 @@ export interface SessionRepo {
 const COLUMNS: Record<keyof SessionPatch, string> = {
   nativeId: 'native_id', cwd: 'cwd', model: 'model', effort: 'effort', permissionMode: 'permission_mode',
   parentId: 'parent_id', title: 'title', updatedAt: 'updated_at', endedAt: 'ended_at', runtime: 'runtime_json',
-  workspaceId: 'workspace_id', handoffSourceSessionId: 'handoff_source_session_id',
+  workspaceId: 'workspace_id', handoffSourceSessionId: 'handoff_source_session_id', agentId: 'agent_id',
 };
 
 interface Row {
   id: string; provider: string; native_id: string; cwd: string; model: string | null; effort: string | null;
   permission_mode: string; parent_id: string | null; title: string; created_at: number; updated_at: number; ended_at: number | null;
-  runtime_json: string | null; workspace_id: string | null; handoff_source_session_id: string | null;
+  runtime_json: string | null; workspace_id: string | null; handoff_source_session_id: string | null; agent_id: string | null;
 }
 
 function readRuntime(json: string | null): SessionRuntimeData | undefined {
@@ -116,6 +120,7 @@ function toRecord(r: Row): SessionRecord {
     permissionMode: r.permission_mode as PermissionMode, parentId: r.parent_id, title: r.title,
     createdAt: r.created_at, updatedAt: r.updated_at, endedAt: r.ended_at,
     workspaceId: r.workspace_id, handoffSourceSessionId: r.handoff_source_session_id,
+    ...(r.agent_id !== null && { agentId: r.agent_id }),
     ...(runtime && { runtime }),
   };
 }
@@ -124,8 +129,8 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
   const db = appDb.raw();
   const ins = db.prepare(
     `INSERT INTO controlled_sessions (id, provider, native_id, cwd, model, effort, permission_mode, parent_id, title,
-      created_at, updated_at, ended_at, runtime_json, workspace_id, handoff_source_session_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      created_at, updated_at, ended_at, runtime_json, workspace_id, handoff_source_session_id, agent_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const delSession = db.prepare('DELETE FROM controlled_sessions WHERE id = ?');
   const delItems = db.prepare('DELETE FROM chat_items WHERE session_id = ?');
@@ -133,7 +138,9 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
   const byNativeId = db.prepare(`SELECT * FROM controlled_sessions WHERE provider = ? AND native_id = ?
     ORDER BY ended_at IS NOT NULL, ended_at DESC, updated_at DESC, id ASC LIMIT 1`);
   const open = db.prepare('SELECT * FROM controlled_sessions WHERE ended_at IS NULL ORDER BY created_at ASC, rowid ASC');
-  const ended = db.prepare(`SELECT id, provider, native_id, title, ended_at FROM controlled_sessions
+  const children = db.prepare('SELECT * FROM controlled_sessions WHERE parent_id = ? AND ended_at IS NULL');
+  const move = db.prepare('UPDATE controlled_sessions SET parent_id = ? WHERE parent_id = ?');
+  const ended = db.prepare(`SELECT id, provider, native_id, title, ended_at, parent_id, agent_id FROM controlled_sessions
     WHERE workspace_id = ? AND ended_at IS NOT NULL ORDER BY ended_at DESC, id ASC`);
   const reopen = db.prepare(`UPDATE controlled_sessions SET ended_at = NULL, updated_at = ?
     WHERE workspace_id = ? AND id = ? AND ended_at IS NOT NULL`);
@@ -159,34 +166,35 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
   function insert(r: SessionRecord) {
     ins.run(
       r.id, r.provider, r.nativeId, r.cwd, r.model, r.effort, r.permissionMode, r.parentId, r.title,
-      r.createdAt, r.updatedAt, r.endedAt, r.runtime ? JSON.stringify(r.runtime) : null, r.workspaceId, r.handoffSourceSessionId,
+      r.createdAt, r.updatedAt, r.endedAt, r.runtime ? JSON.stringify(r.runtime) : null, r.workspaceId, r.handoffSourceSessionId, r.agentId ?? null,
     );
   }
 
+  function transaction<T>(action: () => T): T {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = action();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* preserve the original failure */ }
+      throw error;
+    }
+  }
+
   return {
+    transaction,
     insert: (r, seed) => {
       if (!seed?.length) { insert(r); return; }
-      db.exec('BEGIN IMMEDIATE');
-      try {
+      transaction(() => {
         insert(r);
         for (const item of seed) append.run(r.id, item.seq, item.ts, JSON.stringify(item));
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
+      });
     },
-    remove: id => {
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        delItems.run(id);
-        delSession.run(id);
-        db.exec('COMMIT');
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
-    },
+    remove: id => transaction(() => {
+      delItems.run(id);
+      delSession.run(id);
+    }),
     update: (id, patch) => {
       const keys = (Object.keys(patch) as (keyof SessionPatch)[]).filter(k => Object.hasOwn(COLUMNS, k) && patch[k] !== undefined);
       if (keys.length === 0) return;
@@ -203,16 +211,19 @@ export function createSessionRepo(appDb: AppDb): SessionRepo {
       return row ? toRecord(row) : null;
     },
     open: () => (open.all() as unknown as Row[]).map(toRecord),
+    openChildren: id => (children.all(id) as unknown as Row[]).map(toRecord),
+    moveChildren: (id, replacementId) => { move.run(replacementId, id); },
     history: (workspaceId, query) => {
       const needle = query.trim().toLowerCase();
       const entries: WorkspaceHistoryEntry[] = [];
-      const rows = ended.all(workspaceId) as unknown as (Pick<Row, 'id' | 'provider' | 'native_id' | 'title'> & { ended_at: number })[];
+      const rows = ended.all(workspaceId) as unknown as (Pick<Row, 'id' | 'provider' | 'native_id' | 'title' | 'parent_id' | 'agent_id'> & { ended_at: number })[];
       for (const row of rows) {
         if (!Object.hasOwn(PROVIDER_CAPABILITIES, row.provider)) continue;
         const text = firstUserText(row.id);
         if (!row.title.toLowerCase().includes(needle) && !text?.toLowerCase().includes(needle)) continue;
         entries.push({
           sessionId: row.id, provider: row.provider as Provider, title: row.title, endedAt: row.ended_at,
+          parentId: row.parent_id, agentId: row.agent_id,
           firstUserText: text?.slice(0, 160).replace(/[\uD800-\uDBFF]$/, '') ?? null,
           canResume: row.native_id !== '',
         });

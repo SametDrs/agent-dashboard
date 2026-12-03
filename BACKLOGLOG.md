@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 Task 5: child sessions and v6 agent_runs
+
+- Commit: see git log: feat: add child sessions and agent_runs.
+- Writer: Codex Sol high. Review: Neon high (single, in parallel with the next write); fixes land as a separate commit.
+- Tests: targeted suites 316 passed; `npx tsc -b` clean. Full suite deferred to phase end.
+- Notes: ownership fields optional in shared types only for older fixtures; agy children use ACP resume/load.
+
 ## 2026-12-04 — Phase 5 Task 4: provider MCP injection and role policy
 
 - Commit: see git log: feat: inject session MCP into providers with role policy.

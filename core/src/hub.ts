@@ -15,6 +15,7 @@ import { binarySearchPath, resolveAgyBinary, resolveClaudeBinary, resolveCodexBi
 import type { ProviderAdapter } from './providers/types';
 import { rolePolicy } from './roles/policy';
 import { createRoleRepo, RoleError, type RoleRepo } from './roles/repo';
+import { createAgentRepo } from './sessions/agentRepo';
 import { isCtlType, isRequestId, parseCtlMsg, type CtlClientMsg } from './sessions/clientMsg';
 import { SessionManager, type CtlFailure } from './sessions/manager';
 import { createSessionRepo } from './sessions/repo';
@@ -171,6 +172,7 @@ export class CoreHub {
   private applySettings(next: ServerSettings) {
     saveSettings(this.db!, next);
     this.settings = next;
+    this.manager?.setEnabledProviders(next.enabledProviders);
     this.configureAgyPolling();
     this.store.applySettings(next);
     this.store.tick(Date.now());
@@ -634,6 +636,7 @@ export class CoreHub {
     this.bridgeWanted = this.settings.statuslineBridge;
     this.manager = new SessionManager({
       repo: createSessionRepo(this.db),
+      agents: createAgentRepo(this.db),
       workspaces: this.workspaces,
       workspaceChanged: this.publishWorkspaces,
       adapters: { claude: () => this.adapterFor('claude'), codex: () => this.adapterFor('codex'), agy: () => this.adapterFor('agy') },
@@ -644,6 +647,7 @@ export class CoreHub {
       externalLookup: targetId => this.watcher?.externalSnapshot(targetId) ?? null,
       externalList: workspaceKey => this.watcher?.externalHistory(workspaceKey) ?? [],
     });
+    this.manager.setEnabledProviders(this.settings.enabledProviders);
     this.manager.load();
     this.store.applySettings(this.settings);
     this.daily = new DailyTokens(path.join(this.dataDir, 'daily-tokens.json'));

@@ -31,11 +31,14 @@ function createV3Schema(db: DatabaseSync): void {
   `);
 }
 
-test('openAppDb creates app.db and user_version is 5', () => {
+const v5SessionColumns = `id, provider, native_id, cwd, model, effort, permission_mode, parent_id, title,
+  created_at, updated_at, ended_at, runtime_json, workspace_id, handoff_source_session_id`;
+
+test('openAppDb creates app.db and user_version is 6', () => {
   const nested = join(dir, 'a', 'b');
   openAppDb(nested).close();
   expect(existsSync(join(nested, 'app.db'))).toBe(true);
-  expect(userVersion(join(nested, 'app.db'))).toBe(5);
+  expect(userVersion(join(nested, 'app.db'))).toBe(6);
 });
 
 test('workspace path_key is the only unique path column', () => {
@@ -74,7 +77,7 @@ test('opening twice on the same dir runs migrations once', () => {
   const second = openAppDb(dir);
   first.setSetting('k', '1');
   expect(second.getSetting('k')).toBe('1');
-  expect(userVersion(join(dir, 'app.db'))).toBe(5);
+  expect(userVersion(join(dir, 'app.db'))).toBe(6);
   first.close();
   second.close();
 });
@@ -109,7 +112,7 @@ test('v3 attaches open and ended rows by cwd', () => {
   const db = openAppDb(dir);
   try {
     const version = userVersion(file);
-    expect(version).toBe(5);
+    expect(version).toBe(6);
     const rows = db.raw().prepare(`SELECT id, native_id AS nativeId, cwd, title, ended_at AS endedAt,
       runtime_json AS runtime, workspace_id AS workspaceId, handoff_source_session_id AS handoffSourceSessionId
       FROM controlled_sessions WHERE id IN ('open', 'ended') ORDER BY id DESC`).all();
@@ -137,7 +140,8 @@ test('v3 attaches open and ended rows by cwd', () => {
 test('v4 migration seeds roles once and preserves existing data', () => {
   const file = join(dir, 'app.db');
   const tables = ['settings', 'workspaces', 'controlled_sessions', 'chat_items'];
-  const readRows = (handle: DatabaseSync) => tables.map(table => handle.prepare(`SELECT * FROM ${table}`).all());
+  const readRows = (handle: DatabaseSync) => tables.map(table =>
+    handle.prepare(`SELECT ${table === 'controlled_sessions' ? v5SessionColumns : '*'} FROM ${table}`).all());
   const legacy = new DatabaseSync(file);
   const legacyRows = (() => {
     try {
@@ -164,7 +168,7 @@ test('v4 migration seeds roles once and preserves existing data', () => {
   const names = (handle: DatabaseSync) => handle.prepare('SELECT name FROM roles ORDER BY name').all().map(row => row.name);
   const starters = ['coder', 'coder-critical', 'researcher', 'reviewer', 'reviewer-critical', 'scout'];
   try {
-    expect(userVersion(file)).toBe(5);
+    expect(userVersion(file)).toBe(6);
     expect(readRows(db.raw())).toEqual(legacyRows);
     expect(names(db.raw())).toEqual(starters);
     db.raw().prepare('DELETE FROM roles WHERE name = ?').run('scout');
@@ -214,5 +218,64 @@ test('v4 rolls back after a backfill failure on the second session', () => {
       .toEqual([{ id: 'first' }, { id: 'second' }]);
   } finally {
     restored.close();
+  }
+});
+
+test('v6 upgrades a populated v5 database without changing existing rows', () => {
+  const file = join(dir, 'app.db');
+  const old = new DatabaseSync(file);
+  const tables = ['settings', 'workspaces', 'roles', 'controlled_sessions', 'chat_items'];
+  const rows = (db: DatabaseSync) => tables.map(table =>
+    db.prepare(`SELECT ${table === 'controlled_sessions' ? v5SessionColumns : '*'} FROM ${table} ORDER BY rowid`).all());
+  let before: ReturnType<typeof rows>;
+  try {
+    createV3Schema(old);
+    old.exec(`CREATE TABLE workspaces (
+      id TEXT PRIMARY KEY, path TEXT NOT NULL, path_key TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+      created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, archived INTEGER NOT NULL DEFAULT 0);
+      ALTER TABLE controlled_sessions ADD COLUMN workspace_id TEXT;
+      ALTER TABLE controlled_sessions ADD COLUMN handoff_source_session_id TEXT;
+      CREATE INDEX controlled_sessions_workspace_ended ON controlled_sessions (workspace_id, ended_at);
+      CREATE TABLE roles (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE, provider TEXT NOT NULL,
+        model TEXT, effort TEXT, instructions TEXT NOT NULL, allowed_tools_json TEXT, permission_mode TEXT NOT NULL,
+        working_folder TEXT NOT NULL, appearance_id TEXT);
+      INSERT INTO roles (id, name, name_key, provider, instructions, permission_mode, working_folder)
+        VALUES ('role', 'custom', 'custom', 'claude', 'Review changes', 'ask', 'shared');
+      INSERT INTO settings VALUES ('server', '{"language":"tr"}');
+      INSERT INTO controlled_sessions (id, provider, native_id, cwd, permission_mode, created_at, updated_at,
+        ended_at, parent_id, workspace_id, handoff_source_session_id) VALUES
+        ('parent', 'claude', 'native-parent', 'work', 'ask', 1, 2, NULL, NULL, 'workspace', NULL),
+        ('child', 'claude', 'native-child', 'work', 'ask', 1, 2, 3, 'parent', 'workspace', 'original');
+      INSERT INTO chat_items VALUES ('child', 0, 2, '{"kind":"user","seq":0,"ts":2,"text":"Keep this"}');
+      PRAGMA user_version = 5;`);
+    old.prepare('INSERT INTO workspaces VALUES (?, ?, ?, ?, ?, ?, ?)').run('workspace', dir, dir, 'Work', 1, 2, 0);
+    before = rows(old);
+    old.exec('CREATE INDEX controlled_sessions_parent_ended ON workspaces (id)');
+  } finally {
+    old.close();
+  }
+
+  expect(() => openAppDb(dir).close()).toThrow(/controlled_sessions_parent_ended/);
+  expect(userVersion(file)).toBe(5);
+  const rolledBack = new DatabaseSync(file);
+  try {
+    expect(rows(rolledBack)).toEqual(before);
+    expect(rolledBack.prepare("SELECT name FROM sqlite_schema WHERE name = 'agent_runs'").get()).toBeUndefined();
+    expect(rolledBack.prepare("SELECT name FROM pragma_table_info('controlled_sessions') WHERE name = 'agent_id'").get()).toBeUndefined();
+    rolledBack.exec('DROP INDEX controlled_sessions_parent_ended');
+  } finally {
+    rolledBack.close();
+  }
+  const upgraded = openAppDb(dir);
+  try {
+    expect(userVersion(file)).toBe(6);
+    expect(rows(upgraded.raw())).toEqual(before);
+    expect(upgraded.raw().prepare('SELECT agent_id FROM controlled_sessions').all()).toEqual([{ agent_id: null }, { agent_id: null }]);
+    expect(upgraded.raw().prepare('SELECT * FROM agent_runs').all()).toEqual([]);
+    expect(upgraded.raw().prepare("SELECT name FROM pragma_index_info('controlled_sessions_parent_ended')").all())
+      .toEqual([{ name: 'parent_id' }, { name: 'ended_at' }]);
+  } finally {
+    upgraded.close();
   }
 });
