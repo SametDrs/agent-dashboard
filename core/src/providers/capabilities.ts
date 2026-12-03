@@ -19,6 +19,20 @@ export const PROVIDER_CAPABILITIES: Readonly<Record<Provider, Readonly<ProviderC
   agy: { permissionModes: ALL_MODES, liveModel: true, liveEffort: true, livePermissionMode: true, allowSession: false, chooseSessionId: false },
 }
 
+// Claude denies both spellings of the native agent tool; the other CLIs have no verified equivalent.
+export const CLAUDE_NATIVE_SUBAGENT_TOOLS = ['Task', 'Agent'] as const
+
+/** Exact lists require excluding every unlisted tool, including those the CLI can auto-approve. */
+const EXACT_ROLE_TOOL_LIST: Readonly<Record<Provider, boolean>> = {
+  claude: false, // Built-in tool selection cannot restrict configured MCP tools.
+  codex: false, // Sandbox and approval policies constrain execution, not tool names.
+  agy: false, // ACP modes do not provide exact tool selection.
+}
+
+export function supportsRoleTools(provider: Provider, tools: readonly string[] | undefined): boolean {
+  return Object.hasOwn(EXACT_ROLE_TOOL_LIST, provider) && (tools === undefined || EXACT_ROLE_TOOL_LIST[provider])
+}
+
 /** Efforts known without a resolved adapter. Codex reports them per model at init. agy: `thought_level` values. */
 export const KNOWN_EFFORTS: Readonly<Record<Provider, readonly string[]>> = {
   claude: CLAUDE_EFFORTS,

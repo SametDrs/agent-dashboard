@@ -9,10 +9,11 @@ import { paths, type Paths } from './paths';
 import { bridgeBackupPath } from './process/recoverBridge';
 import { createAgyAdapter } from './providers/agy/adapter';
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from './providers/capabilities';
-import { createClaudeAdapter } from './providers/claude/adapter';
+import { cleanClaudeMcpConfigs, createClaudeAdapter } from './providers/claude/adapter';
 import { createCodexAdapter } from './providers/codex/adapter';
 import { binarySearchPath, resolveAgyBinary, resolveClaudeBinary, resolveCodexBinary } from './providers/resolveBinary';
 import type { ProviderAdapter } from './providers/types';
+import { rolePolicy } from './roles/policy';
 import { createRoleRepo, RoleError, type RoleRepo } from './roles/repo';
 import { isCtlType, isRequestId, parseCtlMsg, type CtlClientMsg } from './sessions/clientMsg';
 import { SessionManager, type CtlFailure } from './sessions/manager';
@@ -68,6 +69,7 @@ export class CoreHub {
   readonly store: Store;
   private readonly home: string;
   private readonly dataDir: string;
+  private readonly claudeMcpTempDir: string;
   private readonly roots: Paths;
   private readonly backup: string;
   private readonly abort = new AbortController();
@@ -109,6 +111,7 @@ export class CoreHub {
   constructor(opts: HubOptions) {
     this.home = path.resolve(opts.home);
     this.dataDir = opts.dataDir;
+    this.claudeMcpTempDir = path.resolve(this.dataDir, 'tmp', 'claude-mcp');
     this.roots = paths(this.home);
     this.backup = bridgeBackupPath(this.dataDir);
     // An empty command means "not fixed": the binary is resolved from settings.
@@ -288,11 +291,12 @@ export class CoreHub {
 
   /** The Claude adapter for a create/resume: the fixed e2e command, else the binary from settings (null = not found). */
   private claudeAdapter(): ProviderAdapter | null {
+    const options = { mcpTempDir: this.claudeMcpTempDir };
     if (this.claudeCommand) {
-      return this.fixedClaude ??= createClaudeAdapter({ command: this.claudeCommand[0], prefixArgs: this.claudeCommand.slice(1) });
+      return this.fixedClaude ??= createClaudeAdapter({ command: this.claudeCommand[0], prefixArgs: this.claudeCommand.slice(1) }, options);
     }
     const binary = this.providerBinary('claude');
-    return binary ? createClaudeAdapter({ command: binary, prefixArgs: [] }) : null;
+    return binary ? createClaudeAdapter({ command: binary, prefixArgs: [] }, options) : null;
   }
 
   private codexAdapter(): ProviderAdapter | null {
@@ -351,7 +355,10 @@ export class CoreHub {
       let inactiveReason: RoleView['inactiveReason'] = null;
       if (provider?.enabled === false) inactiveReason = 'provider-disabled';
       else if (!provider?.available) inactiveReason = 'cli-not-found';
-      else if (!provider.capabilities.permissionModes.includes(role.permissionMode)) inactiveReason = 'unsupported-role-policy';
+      else {
+        const policy = rolePolicy(role, provider);
+        if (!policy.ok) inactiveReason = policy.error;
+      }
       return { ...role, inactiveReason };
     }) ?? [];
   }
@@ -619,6 +626,7 @@ export class CoreHub {
     const signal = external ? AbortSignal.any([external, this.abort.signal]) : this.abort.signal;
     this.signal = signal;
     mkdirSync(this.dataDir, { recursive: true });
+    await cleanClaudeMcpConfigs(this.claudeMcpTempDir);
     this.db = openAppDb(this.dataDir);
     this.workspaces = createWorkspaceRepo(this.db);
     this.roles = createRoleRepo(this.db);

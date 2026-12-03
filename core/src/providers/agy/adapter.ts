@@ -9,7 +9,8 @@ import { killProcessTree, trackProcessTree } from '../processTree'
 import { StringDecoder } from 'node:string_decoder'
 import { clearImmediate, setImmediate } from 'node:timers'
 import { APP_NAME } from '../../../../shared/appInfo'
-import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../capabilities'
+import { prepareSessionPrompt, sessionMcpRedactor, validateSessionMcp } from '../../mcp/orchestration'
+import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES, supportsRoleTools } from '../capabilities'
 import { createRpcPeer, RpcError } from '../jsonrpc'
 import { createLineReader } from '../ndjson'
 import { AssistantOutputBudget, capToolOutput, outputHead, ToolOutputBuffer, TRUNCATION_MARKER } from '../outputLimits'
@@ -88,6 +89,8 @@ function isSafeArg(v: unknown): v is string {
 }
 
 function validate(opts: StartOptions): void {
+  validateSessionMcp(opts.mcp)
+  if (!supportsRoleTools('agy', opts.roleTools)) throw new Error('agy adapter: unsupported role tool policy')
   if (!PERMISSION_MODES.includes(opts.permissionMode)) {
     throw new Error('agy adapter: invalid permission mode')
   }
@@ -163,11 +166,16 @@ function startSession(
   cmd: { command: string; prefixArgs: string[] },
   opts: StartOptions,
   onEvent: (e: AdapterEvent) => void,
-  log: (msg: string) => void,
+  logMessage: (msg: string) => void,
   killDelayMs: number,
   controlTimeoutMs: number,
   killFallbackMs: number,
 ): ProviderSession {
+  const { mcp } = opts
+  const redactor = sessionMcpRedactor(mcp)
+  const log = (message: string) => logMessage(redactor.text(message))
+  const prompt = prepareSessionPrompt(opts.sessionInstructions)
+  let loadedWithoutMcp = false
   const sessionGen = ++nextSessionGen
   // processExited gates outbound writes; exitEmitted gates inbound events after stdout drains.
   let processExited = false
@@ -236,7 +244,7 @@ function startSession(
   const emit = (e: AdapterEvent): void => {
     if (exitEmitted) return
     try {
-      onEvent(e)
+      onEvent(e.type === 'notice' ? { ...e, detail: redactor.text(e.detail) } : e)
     } catch (err) {
       log(`event listener threw on ${e.type}: ${err instanceof Error ? err.message : String(err)}`)
     }
@@ -385,7 +393,7 @@ function startSession(
 
   const failStartup = (detail: string, notice?: { code: 'versionMismatch' } | { code: 'resumeFailed'; cause: 'resume' | 'startup' }): void => {
     if (exitEmitted) return
-    settleReadyError(new Error(detail))
+    settleReadyError(new Error(redactor.text(detail)))
     // Emit turn completions before a resumeFailed notice detaches the process.
     endOutstandingPrompts()
     if (notice && closing === null) emit({ type: 'notice', ...notice, detail })
@@ -436,7 +444,7 @@ function startSession(
   )
 
   const reader = createLineReader(
-    (line) => peer.push(line),
+    (line) => peer.push(redactor.text(line)),
     () => log('dropped oversized stdout line'),
   )
   let readerEnded = false
@@ -461,7 +469,7 @@ function startSession(
   const endStderr = (): void => {
     if (stderrEnded) return
     stderrEnded = true
-    pushStderr(stderrDec.end())
+    pushStderr(redactor.stderr(stderrDec.end(), true))
   }
 
   function finish(code: number | null, extraErr?: string): void {
@@ -482,7 +490,7 @@ function startSession(
       child.stdout.destroy()
       child.stderr.destroy()
     }
-    if (extraErr) pushStderr((stderrTail && !stderrTail.endsWith('\n') ? '\n' : '') + extraErr)
+    if (extraErr) pushStderr((stderrTail && !stderrTail.endsWith('\n') ? '\n' : '') + redactor.text(extraErr))
     settleReadyError(exitErr)
     endOutstandingPrompts()
     for (const w of interruptWaiters.splice(0)) w.reject(exitErr)
@@ -655,15 +663,15 @@ function startSession(
       log('duplicate session/request_permission id ignored')
       return Promise.resolve<RequestPermissionResponse>({ outcome: { outcome: 'cancelled' } })
     }
-    const approvalId = `agy-${sessionGen}-${++nextApprovalSeq}`
     const tc = parsed.toolCall
+    const allowOnce = parsed.options.find((o) => o.kind === 'allow_once')?.optionId ?? null
+    const approvalId = `agy-${sessionGen}-${++nextApprovalSeq}`
     const diffs = extractDiffs(tc.content)
     const input: Record<string, unknown> = {
       title: tc.title ?? null,
       rawInput: tc.rawInput !== undefined ? tc.rawInput : (tc.args ?? null),
       ...(diffs.length > 0 ? { diff: diffs } : {}),
     }
-    const allowOnce = parsed.options.find((o) => o.kind === 'allow_once')?.optionId ?? null
     const allowAlways = parsed.options.find((o) => o.kind === 'allow_always')?.optionId ?? null
     const rejectOption =
       parsed.options.find((o) => o.kind === 'reject_once')?.optionId ??
@@ -718,7 +726,7 @@ function startSession(
         void closeSession()
       }
     })
-    c.stderr.on('data', (chunk: Buffer) => pushStderr(stderrDec.write(chunk)))
+    c.stderr.on('data', (chunk: Buffer) => pushStderr(redactor.stderr(stderrDec.write(chunk))))
     c.stderr.on('end', endStderr)
     c.stderr.on('error', (err) => {
       if (!exitEmitted) log(`stderr error: ${err.message}`)
@@ -772,7 +780,7 @@ function startSession(
     toolOutputBuf.clear()
     toolDiffPaths.clear()
     const startedAt = Date.now()
-    const req: PromptRequest = { sessionId, prompt: [{ type: 'text', text }] }
+    const req: PromptRequest = { sessionId, prompt: [{ type: 'text', text: loadedWithoutMcp ? text : prompt.prepare(text) }] }
     const result = peer.request('session/prompt', req, { timeoutMs: 0 })
     result.then(
       (rawResult) => {
@@ -784,6 +792,7 @@ function startSession(
         cancellingPromptSeq = null
         const parsed = parsePromptResult(rawResult)
         if (!parsed) log('malformed session/prompt response')
+        else prompt.sent()
         const stopReason = parsed?.stopReason ?? null
         const interrupted = stopReason === 'cancelled'
         const ok = stopReason === 'end_turn'
@@ -844,9 +853,13 @@ function startSession(
       return
     }
 
+    const mcpServers: NewSessionRequest['mcpServers'] = mcp ? [{
+      type: 'http', name: mcp.name, url: mcp.url,
+      headers: [{ name: 'Authorization', value: `Bearer ${mcp.bearerToken}` }],
+    }] : []
     let rawSess: unknown
     if (!opts.resume) {
-      const req: NewSessionRequest = { cwd: opts.cwd, mcpServers: [] }
+      const req: NewSessionRequest = { cwd: opts.cwd, mcpServers }
       rawSess = await peer.request('session/new', req, { timeoutMs: INITIALIZE_TIMEOUT_MS })
     } else {
       const wantedId = opts.sessionId!
@@ -859,7 +872,7 @@ function startSession(
       let resumed = false
       if (canResume) {
         try {
-          const req: ResumeSessionRequest = { sessionId: wantedId, cwd: opts.cwd, mcpServers: [] }
+          const req: ResumeSessionRequest = { sessionId: wantedId, cwd: opts.cwd, mcpServers }
           rawSess = await peer.request('session/resume', req, { timeoutMs: INITIALIZE_TIMEOUT_MS })
           resumed = true
         } catch (err) {
@@ -875,8 +888,10 @@ function startSession(
       if (!resumed) {
         droppingReplay = true
         try {
+          // Only session/resume was verified to forward authentication on reattach.
           const req: LoadSessionRequest = { sessionId: wantedId, cwd: opts.cwd, mcpServers: [] }
           rawSess = await peer.request('session/load', req, { timeoutMs: INITIALIZE_TIMEOUT_MS })
+          loadedWithoutMcp = mcp !== undefined
         } catch (err) {
           if (exitEmitted || closing !== null) return
           failResume(err)
@@ -960,11 +975,13 @@ function startSession(
 
     if (exitEmitted || closing !== null) return
     settleReadyOk()
+    if (loadedWithoutMcp) emit({ type: 'notice', code: 'warning', detail: 'Dashboard tools are unavailable after agy session/load.' })
     const modelCorrected = opts.model !== null && currentModel !== opts.model
     emitInit({
       ...(modelCorrected && { appliedModel: currentModel }),
       ...((modelCorrected || opts.effort !== null) && { effort: currentEffort }),
     })
+    if (opts.disableNativeSubagents) emit({ type: 'notice', code: 'warning', detail: 'Native subagent denial is unavailable in agy.' })
     startNextPrompt()
   }
 

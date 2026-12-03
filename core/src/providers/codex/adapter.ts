@@ -1,9 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
-import { ZodError } from 'zod'
+import { z, ZodError } from 'zod'
 import { APP_NAME } from '../../../../shared/appInfo'
 import { version } from '../../../../package.json'
-import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../capabilities'
+import { isDashboardTool, prepareSessionPrompt, sessionMcpRedactor, validateSessionMcp } from '../../mcp/orchestration'
+import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES, supportsRoleTools } from '../capabilities'
 import { createRpcPeer, NO_RPC_REPLY, RpcError } from '../jsonrpc'
 import { createLineReader } from '../ndjson'
 import { AssistantOutputBudget, capToolOutput, outputHead, ToolOutputBuffer, TRUNCATION_MARKER } from '../outputLimits'
@@ -14,6 +15,7 @@ import type { RequestId } from './generated/RequestId'
 import type { FileChangeApprovalDecision } from './generated/v2/FileChangeApprovalDecision'
 import type { FileUpdateChange } from './generated/v2/FileUpdateChange'
 import type { GrantedPermissionProfile } from './generated/v2/GrantedPermissionProfile'
+import type { McpServerElicitationRequestResponse } from './generated/v2/McpServerElicitationRequestResponse'
 import type { ModelListParams } from './generated/v2/ModelListParams'
 import type { PermissionsRequestApprovalResponse } from './generated/v2/PermissionsRequestApprovalResponse'
 import type { ThreadResumeParams } from './generated/v2/ThreadResumeParams'
@@ -32,6 +34,7 @@ const STDIO_GRACE_MS = 1000
 const INTERRUPT_COMPLETION_MS = 10_000
 const STDERR_TAIL = 16_000
 const capabilities = PROVIDER_CAPABILITIES.codex
+const MCP_TOKEN_ENV = 'AD_CODEX_DASHBOARD_MCP_TOKEN'
 // The CLI can reuse its request ids after restart. Cards keep a unique id across processes.
 let approvalSeq = 0
 
@@ -52,7 +55,8 @@ const decisions = {
 } as const satisfies Record<Exclude<ApprovalAnswer['decision'], 'answer'>, FileChangeApprovalDecision>
 
 type Command = { command: string; prefixArgs: string[] }
-type ApprovalReply = { decision: FileChangeApprovalDecision } | PermissionsRequestApprovalResponse | ToolRequestUserInputResponse
+type ApprovalReply = { decision: FileChangeApprovalDecision } | PermissionsRequestApprovalResponse |
+  ToolRequestUserInputResponse | McpServerElicitationRequestResponse
 type PendingApproval = {
   ask: ApprovalAsk
   answer: (decision: FileChangeApprovalDecision) => ApprovalReply
@@ -72,6 +76,15 @@ type Turn = {
   stop?: Stop
   reportedError?: string
 }
+
+const mcpElicitation = z.object({
+  serverName: z.string().min(1), threadId: z.string(), turnId: z.string().nullish(),
+  mode: z.enum(['form', 'openai/form', 'openaiForm', 'url']), message: z.string(),
+  url: z.string().optional(), _meta: z.unknown(),
+})
+const mcpElicitationMeta = z.object({
+  codex_approval_kind: z.unknown(), tool_name: z.string().optional(), tool_params: z.unknown(),
+})
 
 const ignoredNotifications = new Set([
   'thread/started', 'thread/status/changed', 'thread/goal/cleared', 'thread/settings/updated',
@@ -124,12 +137,14 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-function childEnv(): NodeJS.ProcessEnv {
+function childEnv(mcp: StartOptions['mcp']): NodeJS.ProcessEnv {
   const env = { ...process.env }
   for (const key of Object.keys(env)) {
     const upper = key.toUpperCase()
-    if (upper === 'ELECTRON_RUN_AS_NODE' || upper === 'CODEX_THREAD_ID' || upper.startsWith('CODEX_SANDBOX')) delete env[key]
+    if (upper === 'ELECTRON_RUN_AS_NODE' || upper === 'CODEX_THREAD_ID' || upper.startsWith('CODEX_SANDBOX') ||
+        upper === MCP_TOKEN_ENV) delete env[key]
   }
+  if (mcp) env[MCP_TOKEN_ENV] = mcp.bearerToken
   return env
 }
 
@@ -144,6 +159,8 @@ export function createCodexAdapter(cmd: Command, onEffortsChanged?: () => void):
     get efforts() { return efforts },
     capabilities: copyCapabilities(capabilities),
     start(opts, emit) {
+      validateSessionMcp(opts.mcp)
+      if (!supportsRoleTools('codex', opts.roleTools)) throw new Error('codex adapter: unsupported role tool policy')
       if (!isMode(opts.permissionMode)) throw new Error('codex adapter: unsupported permission mode')
       if (opts.resume && !opts.sessionId) throw new Error('codex adapter: resume requires a thread id')
       return startSession(cmd, opts, opts.permissionMode, emit, reported => {
@@ -159,6 +176,9 @@ function startSession(
   cmd: Command, opts: StartOptions, initialMode: keyof typeof policies,
   onEvent: (event: AdapterEvent) => void, updateEfforts: (efforts: readonly string[]) => void,
 ): ProviderSession {
+  const { mcp } = opts
+  const redactor = sessionMcpRedactor(mcp)
+  const prompt = prepareSessionPrompt(opts.resume ? opts.sessionInstructions : undefined)
   let child: ChildProcessWithoutNullStreams | undefined
   let closed: Error | undefined
   let stdinBroken = false
@@ -183,12 +203,13 @@ function startSession(
   let turn: Turn | undefined
   let completing = false
   let awaitingCompletion: { turn: Turn; timer: NodeJS.Timeout } | undefined
+  let prefixPending = false
   const endedTurnIds = new Set<string>()
   const queue: Pick<Turn, 'text' | 'handoff'>[] = []
   const approvals = new Map<RequestId, PendingApproval>()
   const changes = new ToolOutputBuffer<FileUpdateChange[]>()
 
-  function log(detail: string): void { console.warn(`[codex] ${detail}`) }
+  function log(detail: string): void { console.warn(`[codex] ${redactor.text(detail)}`) }
 
   function warnOnce(detail: string): void {
     if (warnings.has(detail)) return
@@ -197,7 +218,9 @@ function startSession(
   }
 
   function deliver(event: AdapterEvent): void {
-    try { onEvent(event) } catch (error) { log(`event listener threw on ${event.type}: ${message(error)}`) }
+    try {
+      onEvent(event.type === 'notice' ? { ...event, detail: redactor.text(event.detail) } : event)
+    } catch (error) { log(`event listener threw on ${event.type}: ${message(error)}`) }
   }
 
   function emit(event: AdapterEvent): void {
@@ -219,13 +242,13 @@ function startSession(
       try { child!.stdin.write(line) } catch (error) { onStdinError(error) }
     },
   }, { jsonrpcField: false, log })
-  const reader = createLineReader(peer.push, () => warnOnce('overlong app-server output line'))
+  const reader = createLineReader(line => peer.push(redactor.text(line)), () => warnOnce('overlong app-server output line'))
 
   function appendStderr(text: string): void {
-    stderrTail = (stderrTail + text).slice(-STDERR_TAIL).replace(/^[\uDC00-\uDFFF]/, '')
+    stderrTail = (stderrTail + redactor.text(text)).slice(-STDERR_TAIL).replace(/^[\uDC00-\uDFFF]/, '')
   }
 
-  function readStderr(chunk: Buffer): void { appendStderr(stderr.write(chunk)) }
+  function readStderr(chunk: Buffer): void { appendStderr(redactor.stderr(stderr.write(chunk))) }
 
   function endReader(): void {
     if (readerEnded) return
@@ -266,7 +289,7 @@ function startSession(
     clearTimeout(killTimer)
     clearTimeout(exitTimer)
     endReader()
-    appendStderr(stderr.end())
+    appendStderr(redactor.stderr(stderr.end(), true))
     if (detail) appendStderr(`${stderrTail && !stderrTail.endsWith('\n') ? '\n' : ''}${detail}`)
     if (child) {
       const c = child
@@ -393,7 +416,7 @@ function startSession(
     try {
       result = threadResult.parse(opts.resume
         ? await peer.request('thread/resume', { ...params, threadId: opts.sessionId!, excludeTurns: true } satisfies ThreadResumeParams)
-        : await peer.request('thread/start', params))
+        : await peer.request('thread/start', { ...params, developerInstructions: opts.sessionInstructions } satisfies ThreadStartParams))
     } catch (error) {
       const detail = message(error)
       const missingThread = error instanceof RpcError && (
@@ -416,6 +439,7 @@ function startSession(
       ...(clearedEffort && { effort: null }),
       models: [...models].map(([value, label]) => ({ value, label })),
     })
+    if (opts.disableNativeSubagents) warn('Native subagent denial is unavailable in Codex.')
     if (waitingTurn && turn === waitingTurn && writable()) void startTurn(threadId, waitingTurn)
   }
 
@@ -431,12 +455,17 @@ function startSession(
     const { approvalPolicy, sandboxPolicy } = current.handoff
       ? { approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false } } as const
       : policies[mode]
+    const text = current.handoff ? current.text : prompt.prepare(current.text)
+    const includesPrefix = text !== current.text
+    if (includesPrefix) prefixPending = true
     try {
       // App-server can spend longer than the ordinary RPC deadline starting the turn.
-      const result = turnStartResult.parse(await peer.request('turn/start', {
-        threadId: id, input: [{ type: 'text', text: current.text, text_elements: [] }],
+      const pending = peer.request('turn/start', {
+        threadId: id, input: [{ type: 'text', text, text_elements: [] }],
         model, effort, approvalPolicy, sandboxPolicy,
-      } satisfies TurnStartParams, { timeoutMs: 0 }))
+      } satisfies TurnStartParams, { timeoutMs: 0 })
+      const result = turnStartResult.parse(await pending)
+      if (includesPrefix) prompt.sent()
       if (closed) return
       if (turn === current || awaitingCompletion?.turn === current) markTurnStarted(current, result.turn.id)
     } catch (error) {
@@ -449,6 +478,11 @@ function startSession(
       if (turn !== current) return
       warn(message(error))
       if (turn === current && !closed) completeTurn(current, 'failed', null)
+    } finally {
+      if (includesPrefix) {
+        prefixPending = false
+        pump()
+      }
     }
   }
 
@@ -461,7 +495,7 @@ function startSession(
   }
 
   function pump(): void {
-    if (turn || awaitingCompletion || completing || !writable()) return
+    if (turn || awaitingCompletion || completing || prefixPending || !writable()) return
     const prompt = queue.shift()
     if (!prompt) return
     turn = { ...prompt, streamedText: new AssistantOutputBudget(), completedText: new AssistantOutputBudget() }
@@ -544,8 +578,37 @@ function startSession(
     emit({ type: 'approval.cancelled', id: pending.ask.id })
   }
 
+  function handleMcpApproval(params: unknown, id: RequestId) {
+    const request = mcpElicitation.safeParse(params)
+    if (!request.success) return 'unsupported' as const
+    const { serverName, threadId: requestThreadId, turnId, mode: elicitationMode, message, url, _meta } = request.data
+    const meta = mcpElicitationMeta.safeParse(_meta).data
+    const answer = (decision: FileChangeApprovalDecision): McpServerElicitationRequestResponse => {
+      if (decision === 'accept') return { action: 'accept', content: elicitationMode === 'url' ? null : {}, _meta: null }
+      return { action: decision === 'cancel' ? 'cancel' : 'decline', content: null, _meta: null }
+    }
+    if (!threadId || requestThreadId !== threadId) return Promise.resolve(answer('decline'))
+    if (turn?.stop || awaitingCompletion) return Promise.resolve(answer('cancel'))
+    if (!turn || (turnId != null && turnId !== turn.id)) {
+      return Promise.resolve(answer('decline'))
+    }
+    if (mcp && turn.id && turnId === turn.id && !turn.handoff && serverName === mcp.name &&
+        elicitationMode === 'form' && meta?.codex_approval_kind === 'tool' && isDashboardTool(meta.tool_name)) {
+      return Promise.resolve(answer('accept'))
+    }
+    const ask: ApprovalAsk = {
+      id: 'codex-' + ++approvalSeq, kind: 'tool', tool: meta?.tool_name ? `${serverName} / ${meta.tool_name}` : serverName,
+      toolUseId: null, input: { message, toolParams: meta?.tool_params, ...(elicitationMode === 'url' && { url }) }, canAllowSession: false,
+    }
+    const { promise, resolve } = deferred<ApprovalReply | typeof NO_RPC_REPLY>()
+    approvals.set(id, { ask, answer, resolve })
+    emit({ type: 'approval.request', ask })
+    return promise
+  }
+
   peer.onRequest((method, params, id) => {
     if (!writable() || approvals.has(id)) return Promise.resolve(NO_RPC_REPLY)
+    if (method === 'mcpServer/elicitation/request') return handleMcpApproval(params, id)
     const request = parseCodexRequest(method, params)
     if (request.kind === 'unknown') return 'unsupported'
     if (request.kind !== 'request') throw new Error('invalid Codex server request')
@@ -680,8 +743,16 @@ function startSession(
   })
 
   try {
-    child = spawn(cmd.command, [...cmd.prefixArgs, 'app-server'], {
-      cwd: opts.cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true,
+    const args = [...cmd.prefixArgs, 'app-server']
+    if (mcp) {
+      const server = `mcp_servers.${mcp.name}`
+      // TODO: Verify the token is excluded from shell child environments on Codex 0.172.0.
+      args.push('-c', `${server}.url=${JSON.stringify(mcp.url)}`,
+        '-c', `${server}.bearer_token_env_var=${JSON.stringify(MCP_TOKEN_ENV)}`,
+        '-c', `shell_environment_policy.exclude=${JSON.stringify([MCP_TOKEN_ENV])}`)
+    }
+    child = spawn(cmd.command, args, {
+      cwd: opts.cwd, env: childEnv(mcp), stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true,
       detached: process.platform !== 'win32',
     })
     trackProcessTree(child)

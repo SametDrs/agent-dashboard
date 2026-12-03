@@ -1155,6 +1155,40 @@ test('closed providers remain editable but disappear from active roles', async (
   expect(roles.find(saved => saved.id === id)?.inactiveReason).toBe('cli-not-found');
 });
 
+test('unsupported tool constraints block role launch', async () => {
+  vi.spyOn(binaries, 'resolveAgyBinary').mockReturnValue(join(home, 'agy'));
+  await startHub();
+  const client = await connect();
+  const snapshot = await client.next('snapshot');
+  const { id, inactiveReason, ...role } = snapshot.roles!.find(saved => saved.name === 'researcher')!;
+  expect(inactiveReason).toBeNull();
+  client.send({ type: 'ctlRoleSave', requestId: 1, id, role: { ...role, allowedTools: ['read_file'] } });
+  expect(await client.next('ctlReply')).toMatchObject({ ok: true });
+  expect((await client.next('roles')).roles.find(saved => saved.id === id))
+    .toMatchObject({ inactiveReason: 'unsupported-role-policy' });
+});
+
+test('restart removes abandoned Claude MCP configs and preserves other live leases', async () => {
+  const root = join(dataDir, 'tmp', 'claude-mcp');
+  const nonce = '0'.repeat(32);
+  const deadPid = 2147483647;
+  const abandoned = join(root, `lease-${deadPid}-${nonce}-${nonce}`);
+  const live = join(root, `lease-${process.pid}-${nonce}-${nonce}`);
+  const unrelated = join(root, 'unrelated');
+  for (const directory of [abandoned, live, unrelated]) await put(join(directory, 'mcp.json'), '{}');
+  const old = new Date(Date.now() - 60 * 60 * 1000);
+  await Promise.all([utimes(abandoned, old, old), utimes(live, old, old)]);
+  const kill = process.kill.bind(process);
+  vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    if (pid === deadPid && signal === 0) throw Object.assign(new Error('process missing'), { code: 'ESRCH' });
+    return kill(pid, signal);
+  });
+  await startHub();
+  expect(existsSync(abandoned)).toBe(false);
+  expect(existsSync(join(live, 'mcp.json'))).toBe(true);
+  expect(existsSync(join(unrelated, 'mcp.json'))).toBe(true);
+});
+
 test('role commands reject duplicate folded names and unknown update ids', async () => {
   await startHub();
   const client = await connect();

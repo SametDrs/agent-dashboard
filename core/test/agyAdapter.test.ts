@@ -306,6 +306,107 @@ it.each(['rejects', 'ignores'] as const)('persists and publishes the actual star
   ]))
 })
 
+const dashboardMcp = { name: 'agent_dashboard_0123456789abcdef01234567',
+  url: 'http://127.0.0.1:1234/mcp/synthetic', bearerToken: 'synthetic-dashboard-test-value-0001' }
+
+it('injects only on verified parent paths', { timeout: T }, async () => {
+  const parent = run('session-mcp.ndjson', { mcp: dashboardMcp, sessionInstructions: 'Test session instructions.' })
+  await parent.next('init')
+  const expectedServer = { type: 'http', name: dashboardMcp.name, url: dashboardMcp.url,
+    headers: [{ name: 'Authorization', value: `Bearer ${dashboardMcp.bearerToken}` }] }
+  expect(parent.report().stdin.find(m => m.method === 'session/new').params.mcpServers).toEqual([expectedServer])
+  expect(parent.report().head.argv.join(' ')).not.toContain(dashboardMcp.bearerToken)
+  parent.session.send('first')
+  const first = await parent.next('approval.request')
+  expect(first.ask.toolUseId).toBe('dashboard')
+  expect(parent.report().stdin.find(m => m.id === 40)).toBeUndefined()
+  expect(parent.session.respond(first.ask.id, { decision: 'deny' })).toBe(true)
+  const approval = await parent.next('approval.request', e => e.ask.toolUseId === 'ambiguous')
+  parent.session.respond(approval.ask.id, { decision: 'deny' })
+  const prefix = await parent.next('approval.request', e => e.ask.toolUseId === 'prefix-match')
+  parent.session.respond(prefix.ask.id, { decision: 'deny' })
+  await parent.next('turn.end')
+  expect(parent.report().stdin.find(m => m.id === 40)).toMatchObject({ result: { outcome: { outcome: 'selected', optionId: 'reject' } } })
+  parent.session.send('second')
+  await vi.waitFor(() => expect(parent.events.filter(e => e.type === 'turn.end')).toHaveLength(2))
+  await parent.session.close()
+  expect((await parent.exited).stderrTail).toContain('[redacted]')
+  expect(JSON.stringify({ events: parent.events, logs: parent.logs })).not.toContain(dashboardMcp.bearerToken)
+  for (const [fixture, method, mcp, servers] of [
+    ['load-resume.ndjson', 'session/resume', dashboardMcp, [expectedServer]],
+    ['session-mcp-load.ndjson', 'session/load', dashboardMcp, []],
+    ['new-session.ndjson', 'session/new', undefined, []],
+  ] as const) {
+    const r = run(fixture, { resume: method !== 'session/new', mcp })
+    await r.next('init')
+    expect(r.report().stdin.find(m => m.method === method).params.mcpServers).toEqual(servers)
+  }
+})
+
+it('reports session/load without dashboard tools and omits the orchestration prefix', { timeout: T }, async () => {
+  const r = run('session-mcp-load.ndjson', { resume: true, mcp: dashboardMcp, sessionInstructions: 'Test instructions.' })
+  await r.next('init')
+  expect(r.events).toContainEqual({ type: 'notice', code: 'warning', detail: expect.stringContaining('session/load') })
+  r.session.send('first')
+  await r.next('turn.end')
+  expect(r.report().stdin.find(m => m.method === 'session/prompt').params.prompt[0].text).toBe('first')
+})
+
+it('retains the agy prefix after a failed first prompt', { timeout: T }, async () => {
+  const fix = writeSyntheticFixture(tmp(), 'prefix-retry.ndjson', [
+    { dir: 'in', msg: { id: 1, method: 'initialize' } }, initOut(),
+    { dir: 'in', msg: { id: 2, method: 'session/new' } }, newSessionOut(),
+    { dir: 'in', msg: { id: 3, method: 'session/prompt' } },
+    { dir: 'out', msg: { jsonrpc: '2.0', id: 3, error: { code: -32602, message: 'prompt rejected' } } },
+    { dir: 'in', msg: { id: 4, method: 'session/prompt' } },
+    { dir: 'out', msg: { jsonrpc: '2.0', id: 4, result: { stopReason: 'end_turn' } } },
+    { dir: 'in', msg: { id: 5, method: 'session/prompt' } },
+    { dir: 'out', msg: { jsonrpc: '2.0', id: 5, result: { stopReason: 'end_turn' } } },
+  ])
+  const r = run(fix, { mcp: dashboardMcp, sessionInstructions: 'Test instructions.' })
+  await r.next('init')
+  for (const text of ['first', 'second', 'third']) r.session.send(text)
+  await vi.waitFor(() => expect(r.events.filter(e => e.type === 'turn.end')).toHaveLength(3))
+  expect(r.report().stdin.filter(m => m.method === 'session/prompt').map(m => m.params.prompt[0].text))
+    .toEqual([expect.stringMatching(/Test instructions\.[\s\S]+first$/),
+      expect.stringMatching(/Test instructions\.[\s\S]+second$/), 'third'])
+})
+
+it('redacts agy startup failure notice details', { timeout: T }, async () => {
+  const url = dashboardMcp.url.replaceAll('/', '\\/')
+  const fix = writeSyntheticFixture(tmp(), 'mcp-startup-failure.ndjson', [
+    { dir: 'in', msg: { id: 1, method: 'initialize' } }, initOut(),
+    { dir: 'in', msg: { id: 2, method: 'session/new' } }, newSessionOut(),
+    { dir: 'in', msg: { id: 3, method: 'session/set_mode' } },
+    { dir: 'out', msg: { jsonrpc: '2.0', id: 3, error: {
+      code: -32602, message: `rejected ${url} Bearer ${dashboardMcp.bearerToken}`,
+    } } },
+  ])
+  const r = run(fix, { mcp: dashboardMcp, permissionMode: 'plan' })
+  expect(await r.next('notice')).toEqual({
+    type: 'notice', code: 'resumeFailed', cause: 'startup', detail: 'initial set_mode failed: rejected [redacted] Bearer [redacted]',
+  })
+})
+
+it('bootstrap instructions ride the first normal prompt without a second turn', { timeout: T }, async () => {
+  const r = run('session-mcp.ndjson', { sessionInstructions: 'Test session instructions.' })
+  await r.next('init')
+  expect(r.report().stdin.find(m => m.method === 'session/new').params.systemPrompt).toBeUndefined()
+  expect(r.session.send('capture', { handoff: true })).toBe(false)
+  r.session.send('first')
+  const dashboard = await r.next('approval.request', e => e.ask.toolUseId === 'dashboard')
+  const foreign = await r.next('approval.request', e => e.ask.toolUseId === 'ambiguous')
+  const prefix = await r.next('approval.request', e => e.ask.toolUseId === 'prefix-match')
+  r.session.respond(dashboard.ask.id, { decision: 'deny' })
+  r.session.respond(foreign.ask.id, { decision: 'deny' })
+  r.session.respond(prefix.ask.id, { decision: 'deny' })
+  await r.next('turn.end')
+  r.session.send('second')
+  await vi.waitFor(() => expect(r.events.filter(e => e.type === 'turn.end')).toHaveLength(2))
+  expect(r.report().stdin.filter(m => m.method === 'session/prompt').map(m => m.params.prompt[0].text))
+    .toEqual([expect.stringMatching(/Test session instructions\.[\s\S]+first$/), 'second'])
+})
+
 describe('agy adapter: plan tests', () => {
   it('initialize advertises no fs/terminal', { timeout: T }, async () => {
     const r = run('new-session.ndjson', { model: 'gemini-3.8-flash-low' })

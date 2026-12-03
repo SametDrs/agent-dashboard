@@ -29,6 +29,12 @@ export interface StartOptions {
    */
   sessionId: string | null
   resume: boolean
+  /** Lease issued for a controlled parent process. Child launches omit it. */
+  mcp?: { name: string; url: string; bearerToken: string }
+  sessionInstructions?: string
+  /** Exact tool names, only for providers that can enforce the whole list. */
+  roleTools?: readonly string[]
+  disableNativeSubagents?: boolean
 }
 
 export interface ApprovalAsk {

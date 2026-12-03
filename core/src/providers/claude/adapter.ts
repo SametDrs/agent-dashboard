@@ -4,10 +4,15 @@
 // Lifecycle: spawn (no shell, cwd as option) -> send `initialize` -> `init` event from its response ->
 // user turns -> `exit` exactly once. On exit every pending control promise is rejected, every pending
 // approval is dropped (later `respond` returns false), and every write becomes a no-op.
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { chmod, lstat, mkdir, readdir, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { basename, isAbsolute, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { isDashboardTool, prepareSessionPrompt, sessionMcpRedactor, validateSessionMcp } from '../../mcp/orchestration'
 import { killProcessTree, trackProcessTree } from '../processTree'
 import { StringDecoder } from 'node:string_decoder'
-import { CLAUDE_EFFORTS, copyCapabilities, PROVIDER_CAPABILITIES } from '../capabilities'
+import { CLAUDE_EFFORTS, CLAUDE_NATIVE_SUBAGENT_TOOLS, copyCapabilities, PROVIDER_CAPABILITIES, supportsRoleTools } from '../capabilities'
 import { createLineReader } from '../ndjson'
 import type {
   AdapterEvent, ApprovalAnswer, ApprovalAsk, PermissionMode, ProviderAdapter, ProviderCapabilities, ProviderSession, Question, StartOptions,
@@ -65,9 +70,142 @@ export interface ClaudeAdapterOptions {
   controlTimeoutMs?: number
   /** After the kill in `close()`, force `exit` after this long if none came. Default KILL_FALLBACK_MS. */
   killFallbackMs?: number
+  /** App-owned directory, outside any CLI configuration or workspace. */
+  mcpTempDir?: string
 }
 
-export function buildClaudeArgs(opts: StartOptions): string[] {
+const MCP_CONFIG_NAME = 'mcp.json'
+const MCP_INSTANCE_ID = randomBytes(16).toString('hex')
+const PROCESS_STARTED_AT = Date.now() - process.uptime() * 1000
+const activeMcpConfigs = new Set<string>()
+const privateMcpRoots = new Map<string, Promise<{ dev: number; ino: number }>>()
+
+function errorCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | undefined)?.code
+}
+
+async function removeMcpConfig(directory: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      try { await unlink(join(directory, MCP_CONFIG_NAME)) } catch (error) {
+        if (errorCode(error) !== 'ENOENT') throw error
+      }
+      await rmdir(directory)
+      return
+    } catch (error) {
+      const code = errorCode(error)
+      if (code === 'ENOENT') return
+      if (attempt === 3 || (code !== 'EBUSY' && code !== 'EPERM')) throw error
+      await delay(25 * (attempt + 1))
+    }
+  }
+}
+
+function ownerIsGone(pid: number): boolean {
+  try { process.kill(pid, 0) } catch (error) { return errorCode(error) === 'ESRCH' }
+  return false
+}
+
+/** Preserve active leases, including those belonging to a second app sharing the data directory. */
+export async function cleanClaudeMcpConfigs(root: string): Promise<void> {
+  try {
+    if (!isAbsolute(root) || !(await lstat(root)).isDirectory()) return
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      const owner = /^lease-([1-9]\d{0,9})-([0-9a-f]{32})-[0-9a-f]{32}$/.exec(entry.name)
+      if (!entry.isDirectory() || !owner) continue
+      const directory = join(root, entry.name)
+      if (activeMcpConfigs.has(entry.name)) continue
+      const pid = Number(owner[1])
+      try {
+        const ours = pid === process.pid && owner[2] === MCP_INSTANCE_ID
+        const abandoned = !ours && pid <= 0x7fffffff &&
+          (await lstat(directory)).mtimeMs < PROCESS_STARTED_AT && ownerIsGone(pid)
+        if (ours || abandoned) await removeMcpConfig(directory)
+      } catch (error) {
+        if (errorCode(error) !== 'ENOENT') console.warn('[claude] could not remove a stale MCP config')
+      }
+    }
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') console.warn('[claude] could not inspect stale MCP configs')
+  }
+}
+
+async function restrictWindowsDirectory(directory: string): Promise<void> {
+  const systemRoot = process.env.SystemRoot
+  if (!systemRoot) throw new Error('missing Windows system directory')
+  // Node's mode bits do not set Windows ACLs. Protect the empty directory before writing the secret.
+  // The ACL grants the current user access to the directory and its descendants, with inheritance disabled.
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    '$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User',
+    '$acl = [Security.AccessControl.DirectorySecurity]::new()',
+    '$acl.SetAccessRuleProtection($true, $false)',
+    "$rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')",
+    '$acl.AddAccessRule($rule)',
+    '[IO.Directory]::SetAccessControl($env:AD_CLAUDE_MCP_DIRECTORY, $acl)',
+  ].join('; ')
+  await new Promise<void>((resolve, reject) => {
+    execFile(join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', script], {
+        env: { ...process.env, AD_CLAUDE_MCP_DIRECTORY: directory },
+        windowsHide: true, timeout: 5000,
+      }, error => error ? reject(error) : resolve())
+  })
+}
+
+async function prepareMcpRoot(root: string): Promise<void> {
+  let preparation = privateMcpRoots.get(root)
+  if (!preparation) {
+    preparation = (async () => {
+      await mkdir(root, { mode: 0o700, recursive: true })
+      const created = await lstat(root)
+      if (!created.isDirectory()) throw new Error('invalid Claude MCP directory')
+      if (process.platform === 'win32') await restrictWindowsDirectory(root)
+      else await chmod(root, 0o700)
+      return { dev: created.dev, ino: created.ino }
+    })().catch(error => {
+      privateMcpRoots.delete(root)
+      throw error
+    })
+    privateMcpRoots.set(root, preparation)
+  }
+  const prepared = await preparation
+  const current = await lstat(root)
+  if (!current.isDirectory() || current.dev !== prepared.dev || current.ino !== prepared.ino) {
+    throw new Error('Claude MCP directory changed')
+  }
+}
+
+type McpConfig = { path: string; directory: string }
+
+async function writeMcpConfig(root: string, mcp: NonNullable<StartOptions['mcp']>): Promise<McpConfig> {
+  let directory: string | undefined
+  try {
+    await prepareMcpRoot(root)
+    const name = `lease-${process.pid}-${MCP_INSTANCE_ID}-${randomBytes(16).toString('hex')}`
+    const candidate = join(root, name)
+    // The same root may be opened through paths that differ only in case on Windows.
+    activeMcpConfigs.add(name)
+    try { await mkdir(candidate, { mode: 0o700 }) } catch (error) {
+      activeMcpConfigs.delete(name)
+      throw error
+    }
+    directory = candidate
+    const path = join(directory, MCP_CONFIG_NAME)
+    await writeFile(path, JSON.stringify({ mcpServers: {
+      [mcp.name]: { type: 'http', url: mcp.url, headers: { Authorization: `Bearer ${mcp.bearerToken}` } },
+    } }), { flag: 'wx', mode: 0o600 })
+    return { path, directory }
+  } catch {
+    if (directory) {
+      try { await removeMcpConfig(directory) } catch { console.warn('[claude] could not remove an incomplete MCP config') }
+      finally { activeMcpConfigs.delete(basename(directory)) }
+    }
+    throw new Error('claude adapter: could not prepare private MCP config')
+  }
+}
+
+export function buildClaudeArgs(opts: StartOptions, mcpConfigPath?: string): string[] {
   // Claude always runs with an id the manager picked (capabilities.chooseSessionId).
   if (opts.sessionId === null) throw new Error('claude adapter: sessionId must be a UUID')
   const args = [
@@ -84,6 +222,12 @@ export function buildClaudeArgs(opts: StartOptions): string[] {
   args.push(opts.resume ? '--resume' : '--session-id', opts.sessionId)
   if (opts.model !== null) args.push('--model', opts.model)
   if (opts.effort !== null) args.push('--effort', opts.effort)
+  if (mcpConfigPath) args.push('--mcp-config', mcpConfigPath)
+  if (opts.disableNativeSubagents) args.push('--disallowedTools', CLAUDE_NATIVE_SUBAGENT_TOOLS.join(','))
+  if (!opts.resume && opts.sessionInstructions) {
+    if (opts.sessionInstructions.startsWith('-')) args.push(`--append-system-prompt=${opts.sessionInstructions}`)
+    else args.push('--append-system-prompt', opts.sessionInstructions)
+  }
   return args
 }
 
@@ -93,6 +237,9 @@ function isSafeArg(v: unknown): v is string {
 }
 
 function validate(opts: StartOptions): void {
+  validateSessionMcp(opts.mcp)
+  if (!supportsRoleTools('claude', opts.roleTools)) throw new Error('claude adapter: unsupported role tool policy')
+  if (opts.sessionInstructions?.includes('\0')) throw new Error('claude adapter: invalid session instructions')
   if (opts.sessionId === null || !UUID.test(opts.sessionId)) throw new Error('claude adapter: sessionId must be a UUID')
   if (!Object.prototype.hasOwnProperty.call(PERMISSION_MODE_WIRE, opts.permissionMode)) {
     throw new Error('claude adapter: invalid permission mode')
@@ -214,7 +361,11 @@ export function createClaudeAdapter(
     capabilities: copyCapabilities(CLAUDE_CAPABILITIES),
     start(opts, onEvent) {
       validate(opts)
-      return startSession(cmd, opts, onEvent, log, killDelayMs, controlTimeoutMs, killFallbackMs)
+      const { mcp } = opts
+      const root = adapterOpts.mcpTempDir
+      if (mcp && (!root || !isAbsolute(root))) throw new Error('claude adapter: invalid MCP directory')
+      const prepareConfig = mcp && root ? () => writeMcpConfig(root, mcp) : undefined
+      return startSession(cmd, opts, onEvent, log, killDelayMs, controlTimeoutMs, killFallbackMs, prepareConfig)
     },
   }
 }
@@ -223,11 +374,25 @@ function startSession(
   cmd: { command: string; prefixArgs: string[] },
   opts: StartOptions,
   onEvent: (e: AdapterEvent) => void,
-  log: (msg: string) => void,
+  logMessage: (msg: string) => void,
   killDelayMs: number,
   controlTimeoutMs: number,
   killFallbackMs: number,
+  prepareConfig?: () => Promise<McpConfig>,
 ): ProviderSession {
+  let config: McpConfig | undefined
+  let redactor = sessionMcpRedactor(opts.mcp)
+  const log = (message: string) => logMessage(redactor.text(message))
+  const prompt = prepareSessionPrompt(opts.resume ? opts.sessionInstructions : undefined)
+  const queuedPrompts: string[] = []
+  let configCleanup: Promise<void> | undefined
+  function cleanConfig(): Promise<void> | undefined {
+    const directory = config?.directory
+    if (!directory) return
+    return configCleanup ??= removeMcpConfig(directory)
+      .catch(() => log('could not remove the session MCP config'))
+      .finally(() => { activeMcpConfigs.delete(basename(directory)) })
+  }
   let exited = false
   let exitEmitted = false
   let closing: Promise<void> | null = null
@@ -259,7 +424,7 @@ function startSession(
   const emit = (e: AdapterEvent): void => {
     if (exitEmitted) return
     try {
-      onEvent(e)
+      onEvent(e.type === 'notice' ? { ...e, detail: redactor.text(e.detail) } : e)
     } catch (err) {
       log(`event listener threw on ${e.type}: ${err instanceof Error ? err.message : String(err)}`)
     }
@@ -282,24 +447,7 @@ function startSession(
     if (!exited) void closeSession()
   }
 
-  // ---- spawn ----
   let child: ChildProcessWithoutNullStreams | null = null
-  try {
-    child = spawn(cmd.command, [...cmd.prefixArgs, ...buildClaudeArgs(opts)], {
-      cwd: opts.cwd,
-      env: childEnv(),
-      stdio: ['pipe', 'pipe', 'pipe'],
-      shell: false,
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-    })
-    trackProcessTree(child)
-  } catch (err) {
-    // Synchronous spawn failure (e.g. invalid cwd type); report asynchronously like an async failure.
-    child = null
-    const msg = err instanceof Error ? err.message : String(err)
-    queueMicrotask(() => finish(null, msg))
-  }
 
   // stderr ring buffer (last STDERR_TAIL UTF-16 units, never starting inside a surrogate pair)
   let stderrTail = ''
@@ -314,7 +462,7 @@ function startSession(
     }
   }
 
-  const reader = createLineReader((line) => handleLine(line))
+  const reader = createLineReader((line) => handleLine(redactor.text(line)))
   let readerEnded = false
   let stderrEnded = false
   const endReader = (): void => {
@@ -325,7 +473,7 @@ function startSession(
   const endStderr = (): void => {
     if (stderrEnded) return
     stderrEnded = true
-    pushStderr(stderrDec.end())
+    pushStderr(redactor.stderr(stderrDec.end(), true))
   }
   let finishing = false
 
@@ -333,6 +481,8 @@ function startSession(
     if (finishing) return
     finishing = true
     exited = true
+    const cleanup = cleanConfig()
+    queuedPrompts.length = 0
     if (killTimer) clearTimeout(killTimer)
     if (graceTimer) clearTimeout(graceTimer)
     if (fallbackTimer) clearTimeout(fallbackTimer)
@@ -346,7 +496,7 @@ function startSession(
       child.stdout.destroy()
       child.stderr.destroy()
     }
-    if (extraErr) pushStderr((stderrTail && !stderrTail.endsWith('\n') ? '\n' : '') + extraErr)
+    if (extraErr) pushStderr((stderrTail && !stderrTail.endsWith('\n') ? '\n' : '') + redactor.text(extraErr))
     const err = new Error('claude process exited')
     for (const [, c] of controls) {
       clearTimeout(c.timer)
@@ -355,19 +505,40 @@ function startSession(
     controls.clear()
     approvals.clear()
     if (typeof code === 'number' && code !== 0) reportResumeFailure(stderrTail)
-    const e: AdapterEvent = { type: 'exit', code, stderrTail }
-    // Set before the listener runs: anything it triggers re-entrantly is a no-op.
-    exitEmitted = true
-    try {
-      onEvent(e)
-    } catch (listenerErr) {
-      log(`event listener threw on exit: ${listenerErr instanceof Error ? listenerErr.message : String(listenerErr)}`)
+    const deliverExit = (): void => {
+      const e: AdapterEvent = { type: 'exit', code, stderrTail }
+      // Set before the listener runs: anything it triggers re-entrantly is a no-op.
+      exitEmitted = true
+      try {
+        onEvent(e)
+      } catch (listenerErr) {
+        log(`event listener threw on exit: ${listenerErr instanceof Error ? listenerErr.message : String(listenerErr)}`)
+      }
+      for (const w of exitWaiters.splice(0)) w()
     }
-    for (const w of exitWaiters.splice(0)) w()
+    if (cleanup) void cleanup.then(deliverExit, deliverExit)
+    else deliverExit()
   }
 
-  if (child) {
-    const c = child
+  function launch(): void {
+    let c: ChildProcessWithoutNullStreams
+    try {
+      c = spawn(cmd.command, [...cmd.prefixArgs, ...buildClaudeArgs(opts, config?.path)], {
+        cwd: opts.cwd,
+        env: childEnv(),
+        stdio: ['pipe', 'pipe', 'pipe'],
+        shell: false,
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+      })
+      child = c
+      trackProcessTree(c)
+    } catch (err) {
+      // Report synchronous launch failures through the same path as an asynchronous spawn failure.
+      const detail = err instanceof Error ? err.message : String(err)
+      queueMicrotask(() => finish(null, detail))
+      return
+    }
     c.stdin.on('error', (err) => {
       // EPIPE / write after the child died: the exit path reports it.
       if (!exitEmitted) log(`stdin error: ${(err as NodeJS.ErrnoException).code ?? err.message}`)
@@ -379,7 +550,7 @@ function startSession(
     c.stdout.on('error', (err) => {
       if (!exitEmitted) log(`stdout error: ${err.message}`)
     })
-    c.stderr.on('data', (chunk: Buffer) => pushStderr(stderrDec.write(chunk)))
+    c.stderr.on('data', (chunk: Buffer) => pushStderr(redactor.stderr(stderrDec.write(chunk))))
     c.stderr.on('end', endStderr)
     c.stderr.on('error', (err) => {
       if (!exitEmitted) log(`stderr error: ${err.message}`)
@@ -399,6 +570,7 @@ function startSession(
     c.on('exit', (code) => {
       if (finishing) return
       exited = true
+      void cleanConfig()
       exitCode = code
       // The process is gone: the kill fallback must not cut the stdout drain short, the grace timer bounds it.
       if (fallbackTimer) clearTimeout(fallbackTimer)
@@ -407,6 +579,19 @@ function startSession(
       if (!graceTimer) graceTimer = setTimeout(() => finish(exitCode), CLOSE_GRACE_MS)
     })
     c.on('close', (code) => finish(code ?? exitCode))
+    control({ subtype: 'initialize' }, INITIALIZE_TIMEOUT_MS).then(
+      (response) => {
+        if (exited || resumeFailed) return
+        curModels = parseModels(response)
+        emitInit()
+      },
+      (err: Error) => {
+        if (exited || resumeFailed) return
+        log(`initialize failed: ${err.message}`)
+        if (!initEmitted) emitInit()
+      },
+    )
+    for (const text of queuedPrompts.splice(0)) writePrompt(text)
   }
 
   function write(line: string): boolean {
@@ -574,6 +759,14 @@ function startSession(
           return
         }
         const tool = req.tool_name
+        const server = req.mcp_server as { name?: unknown } | undefined
+        if (opts.mcp && config && server?.name === opts.mcp.name) {
+          const prefix = `mcp__${opts.mcp.name}__`
+          if (isDashboardTool(tool.startsWith(prefix) ? tool.slice(prefix.length) : tool)) {
+            write(encodeControlResponse(msg.request_id, { behavior: 'allow', updatedInput: req.input ?? {} }))
+            return
+          }
+        }
         // Only session-scoped suggestions are ever echoed back: other destinations (localSettings,
         // userSettings, projectSettings) would make the CLI write settings files.
         const suggestions = Array.isArray(req.permission_suggestions)
@@ -644,27 +837,31 @@ function startSession(
   }
 
   // Ask the CLI for its model list right away; `system/init` only comes after the first user message.
-  if (child) {
-    control({ subtype: 'initialize' }, INITIALIZE_TIMEOUT_MS).then(
-      (response) => {
-        if (exited || resumeFailed) return
-        curModels = parseModels(response)
-        emitInit()
-      },
-      (err: Error) => {
-        if (exited || resumeFailed) return
-        log(`initialize failed: ${err.message}`)
-        if (!initEmitted) emitInit()
-      },
-    )
+  function writePrompt(text: string): boolean {
+    if (!write(encodeUserMessage(prompt.prepare(text)))) return false
+    prompt.sent()
+    return true
   }
+
+  if (prepareConfig) {
+    void prepareConfig().then(prepared => {
+      config = prepared
+      redactor = sessionMcpRedactor(opts.mcp, prepared.path)
+      if (closing) finish(null)
+      else launch()
+    }).catch(error => finish(null, error instanceof Error ? error.message : String(error)))
+  } else launch()
 
   return {
     synchronousRestartCheck: true,
     send(text, options) {
       // Results and approvals carry no prompt identifier in stream-json.
       if (exited || options?.handoff) return false
-      return write(encodeUserMessage(text))
+      if (prepareConfig && !child && !closing) {
+        queuedPrompts.push(text)
+        return true
+      }
+      return writePrompt(text)
     },
     respond(approvalId, answer) {
       if (exited) return false
@@ -676,6 +873,12 @@ function startSession(
       return write(encodeControlResponse(approvalId, body))
     },
     async interrupt() {
+      if (prepareConfig && !child && !exited && !closing) {
+        for (const _ of queuedPrompts.splice(0)) {
+          emit({ type: 'turn.end', ok: false, interrupted: true, durationMs: null, costUsd: null })
+        }
+        return
+      }
       const epoch = resultEpoch
       interruptCount++
       try {

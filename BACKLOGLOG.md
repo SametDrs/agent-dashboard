@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 Task 4: provider MCP injection and role policy
+
+- Commit: see git log: feat: inject session MCP into providers with role policy.
+- Writer: Codex Sol high; fix round by Codex Sol high.
+- Review: Neon high + reviewer-critical, blind. Round 1 findings: agy auto-approval relied on an invented server identity (critical), regex allowlist matched any tool of a same-named server, Claude ignored server source, Codex auto-accepted any form elicitation and idle-turn requests, token env var could leak to shell children, prefix consumed before success, silent MCP loss on agy `session/load`, unredacted notices, synchronous PowerShell per Claude launch, bypass roles not flagged. All fixed (random per-lease server name, exact 5-tool allowlist, agy manual approval). Round-2 verification runs in parallel with Task 5 (Samet: speed-up rules).
+- Tests: targeted suites 279 passed, 1 skipped (POSIX-only); `npx tsc -b` clean. Full suite deferred to phase end.
+- Process change (Samet, 2026-12-04): one reviewer per task, two blind reviewers only for security/concurrency-critical tasks; reviews run in parallel with the next task and their fixes land as separate `fix:` commits.
+
 ## 2026-12-04 — Phase 5 Task 3: roles and v5 migration
 
 - Commit: see git log: feat: add roles, v5 migration and provider settings.

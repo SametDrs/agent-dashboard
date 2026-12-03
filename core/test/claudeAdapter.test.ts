@@ -1,11 +1,21 @@
-import { ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { ChildProcess, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createClaudeAdapter, CLOSE_KILL_MS } from '../src/providers/claude/adapter'
+import { cleanClaudeMcpConfigs, createClaudeAdapter, CLOSE_KILL_MS } from '../src/providers/claude/adapter'
 import * as processTree from '../src/providers/processTree'
 import type { AdapterEvent, ProviderSession, StartOptions } from '../src/providers/types'
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>()
+  return { ...actual, spawn: vi.fn(actual.spawn) }
+})
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...actual, unlink: vi.fn(actual.unlink) }
+})
 
 const fake = join(__dirname, 'helpers', 'fakeClaude.mjs')
 const fixtures = join(__dirname, 'fixtures', 'claude-stream')
@@ -71,7 +81,7 @@ function run(
   const logs: string[] = []
   const adapter = createClaudeAdapter(
     { command: process.execPath, prefixArgs: [fake, '--fixture', isAbsolute(fixture) ? fixture : join(fixtures, fixture), '--report', reportPath, ...fakeArgs] },
-    { log: (m) => logs.push(m), ...adapterOpts },
+    { log: (m) => logs.push(m), mcpTempDir: join(dir, 'mcp'), ...adapterOpts },
   )
   const events: AdapterEvent[] = []
   const waiters: { type: string; pred?: (e: any) => boolean; resolve: (e: any) => void }[] = []
@@ -110,6 +120,124 @@ function run(
 
 const userText = (name: string): string => load(name).find((l) => l.dir === 'in' && l.msg.type === 'user')!.msg.message.content
 const controlResponses = (stdin: any[]) => stdin.filter((m) => m.type === 'control_response')
+
+const dashboardMcp = { name: 'agent_dashboard_0123456789abcdef01234567',
+  url: 'http://127.0.0.1:1234/mcp/synthetic', bearerToken: 'synthetic-dashboard-test-value-0001' }
+
+it('injects only on verified parent paths', { timeout: T }, async () => {
+  for (const resume of [false, true]) {
+    const parent = run('session-mcp.ndjson', { resume, mcp: dashboardMcp, disableNativeSubagents: true })
+    await parent.next('init')
+    const { argv } = parent.report().head
+    expect(argv).not.toContain('--strict-mcp-config')
+    expect(argv.join(' ')).not.toContain(dashboardMcp.bearerToken)
+    const index = argv.indexOf('--mcp-config')
+    expect(index).toBeGreaterThan(-1)
+    const config = argv[index + 1]
+    expect(config.startsWith(join(parent.report().head.cwd, 'mcp'))).toBe(true)
+    expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({ mcpServers: {
+      [dashboardMcp.name]: { type: 'http', url: dashboardMcp.url, headers: { Authorization: `Bearer ${dashboardMcp.bearerToken}` } },
+    } })
+    if (process.platform !== 'win32') expect(statSync(config).mode & 0o777).toBe(0o600)
+    expect(argv).toEqual(expect.arrayContaining(['--disallowedTools', 'Task,Agent']))
+    parent.session.send('first')
+    const foreign = await parent.next('approval.request', e => e.ask.id === 'foreign')
+    parent.session.respond(foreign.ask.id, { decision: 'deny' })
+    const unlisted = await parent.next('approval.request', e => e.ask.id === 'unlisted')
+    parent.session.respond(unlisted.ask.id, { decision: 'deny' })
+    await parent.next('turn.end')
+    expect(parent.events.filter(e => e.type === 'approval.request').map(e => e.ask.id)).toEqual(['foreign', 'unlisted'])
+    for (const id of ['dashboard', 'dashboard-bare']) {
+      expect(controlResponses(parent.report().stdin).find(m => m.response.request_id === id)?.response.response)
+        .toEqual({ behavior: 'allow', updatedInput: {} })
+    }
+    parent.session.send('second')
+    await vi.waitFor(() => expect(parent.events.filter(e => e.type === 'turn.end')).toHaveLength(2))
+    await parent.session.close()
+    expect((await parent.exited).stderrTail).toContain('[redacted]')
+    expect(JSON.stringify({ events: parent.events, logs: parent.logs })).not.toContain(dashboardMcp.bearerToken)
+    expect(existsSync(config)).toBe(false)
+  }
+  const child = run('new-session.ndjson')
+  await child.next('init')
+  expect(child.report().head.argv).not.toContain('--mcp-config')
+})
+
+it('removes a private MCP config when forced to kill Claude', { timeout: T }, async () => {
+  const restore = mockTreeKillWithChildKill()
+  try {
+    const r = run('session-mcp.ndjson', { mcp: dashboardMcp }, ['--ignore-eof'], { killDelayMs: 10 })
+    await r.next('init')
+    const { argv } = r.report().head
+    const path = argv[argv.indexOf('--mcp-config') + 1]
+    const root = dirname(dirname(path))
+    await cleanClaudeMcpConfigs(process.platform === 'win32' ? root.toUpperCase() : root)
+    expect(existsSync(path)).toBe(true)
+    await r.session.close()
+    expect(existsSync(path)).toBe(false)
+  } finally {
+    restore()
+  }
+})
+
+it('removes the private Claude config after a synchronous spawn failure', { timeout: T }, async () => {
+  vi.mocked(spawn).mockImplementationOnce(() => { throw new Error('synthetic launch failure') })
+  const r = run('session-mcp.ndjson', { mcp: dashboardMcp })
+  expect(await r.exited).toMatchObject({ code: null, stderrTail: 'synthetic launch failure' })
+  expect(readdirSync(join(dirname(r.reportPath), 'mcp'))).toEqual([])
+})
+
+it('can stop a queued Claude prompt while preparing the MCP config', { timeout: T }, async () => {
+  const r = run('session-mcp.ndjson', { mcp: dashboardMcp })
+  expect(r.session.send('cancel before launch')).toBe(true)
+  await r.session.interrupt()
+  expect(await r.next('turn.end')).toMatchObject({ interrupted: true, ok: false })
+  await r.next('init')
+  await r.session.close()
+  expect(r.report().stdin.some(msg => msg.type === 'user')).toBe(false)
+})
+
+it('retries EBUSY and EPERM when removing a Claude config', { timeout: T }, async () => {
+  const r = run('session-mcp.ndjson', { mcp: dashboardMcp })
+  await r.next('init')
+  const { argv } = r.report().head
+  const path = argv[argv.indexOf('--mcp-config') + 1]
+  const remove = vi.mocked(unlink).mockClear()
+    .mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'EBUSY' }))
+    .mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'EPERM' }))
+  try {
+    await r.session.close()
+    expect(remove.mock.calls).toEqual([[path], [path], [path]])
+    expect(existsSync(path)).toBe(false)
+  } finally {
+    remove.mockRestore()
+  }
+})
+
+it('bootstrap instructions ride the first normal prompt without a second turn', { timeout: T }, async () => {
+  for (const resume of [false, true]) {
+    const r = run('session-mcp.ndjson', { resume, sessionInstructions: 'Test session instructions.' })
+    await r.next('init')
+    const { argv } = r.report().head
+    if (resume) expect(argv).not.toContain('--append-system-prompt')
+    else expect(argv[argv.indexOf('--append-system-prompt') + 1]).toBe('Test session instructions.')
+    expect(r.session.send('capture', { handoff: true })).toBe(false)
+    r.session.send('first')
+    const dashboard = await r.next('approval.request', e => e.ask.id === 'dashboard')
+    const foreign = await r.next('approval.request', e => e.ask.id === 'foreign')
+    const bare = await r.next('approval.request', e => e.ask.id === 'dashboard-bare')
+    const unlisted = await r.next('approval.request', e => e.ask.id === 'unlisted')
+    r.session.respond(dashboard.ask.id, { decision: 'deny' })
+    r.session.respond(foreign.ask.id, { decision: 'deny' })
+    r.session.respond(bare.ask.id, { decision: 'deny' })
+    r.session.respond(unlisted.ask.id, { decision: 'deny' })
+    await r.next('turn.end')
+    r.session.send('second')
+    await vi.waitFor(() => expect(r.events.filter(e => e.type === 'turn.end')).toHaveLength(2))
+    const texts = r.report().stdin.filter(m => m.type === 'user').map(m => m.message.content)
+    expect(texts).toEqual([resume ? expect.stringMatching(/Test session instructions\.[\s\S]+first$/) : 'first', 'second'])
+  }
+})
 
 describe('claude adapter: spawn', () => {
   it('start args (new session)', { timeout: T }, async () => {

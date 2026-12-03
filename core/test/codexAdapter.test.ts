@@ -146,6 +146,137 @@ async function managedHarness() {
   return { ...r, manager, items, id: created.sessionId }
 }
 
+const dashboardMcp = { name: 'agent_dashboard_0123456789abcdef01234567',
+  url: 'http://127.0.0.1:1234/mcp/synthetic', bearerToken: 'synthetic-dashboard-test-value-0001' }
+const dashboardRequest = () => recorded('session-mcp')[0].msg
+
+it('injects only on verified parent paths', async () => {
+  for (const resume of [false, true]) {
+    const r = harness({ resume, sessionId: resume ? scope.threadId : null, mcp: dashboardMcp })
+    await r.ready()
+    const [, argv, opts] = vi.mocked(spawn).mock.lastCall!
+    expect(argv?.slice(0, 3)).toEqual(['app-server', '-c', `mcp_servers.${dashboardMcp.name}.url="${dashboardMcp.url}"`])
+    const bearerOverride = argv?.find(arg => arg.startsWith(`mcp_servers.${dashboardMcp.name}.bearer_token_env_var=`))
+    expect(bearerOverride).toBeDefined()
+    const envName = JSON.parse(bearerOverride!.split('=')[1])
+    expect(envName).toBe('AD_CODEX_DASHBOARD_MCP_TOKEN')
+    expect(argv).toContain(`shell_environment_policy.exclude=["${envName}"]`)
+    expect((opts as { env: NodeJS.ProcessEnv }).env[envName]).toBe(dashboardMcp.bearerToken)
+    expect(argv?.join(' ')).not.toContain(dashboardMcp.bearerToken)
+    expect(process.env[envName]).toBeUndefined()
+    r.session.send('first')
+    r.out(r.began)
+    r.out(...recorded('session-mcp').map(row => row.msg))
+    const foreign = await r.next('approval.request')
+    expect(foreign.ask.tool).toContain('foreign')
+    expect(r.session.respond(foreign.ask.id, { decision: 'deny' })).toBe(true)
+    await vi.waitFor(() => expect(r.wire()).toEqual(expect.arrayContaining([
+      { id: 'dashboard', result: { action: 'accept', content: {}, _meta: null } },
+      { id: 'foreign', result: { action: 'decline', content: null, _meta: null } },
+    ])))
+    r.child.stderr.write('Bearer synthetic-')
+    r.child.stderr.write('dashboard-test-value-0001')
+    await r.session.close()
+    expect((await r.next('exit')).stderrTail).not.toContain(dashboardMcp.bearerToken)
+  }
+  const child = harness()
+  await child.ready()
+  expect(vi.mocked(spawn).mock.lastCall?.[1]).toEqual(['app-server'])
+  child.session.send('first')
+  child.out(child.began, recorded('session-mcp')[0].msg)
+  const approval = await child.next('approval.request')
+  expect(approval.ask.tool).toContain('agent_dashboard')
+  expect(child.session.respond(approval.ask.id, { decision: 'deny' })).toBe(true)
+  await vi.waitFor(() => expect(child.wire()).toContainEqual({
+    id: 'dashboard', result: { action: 'decline', content: null, _meta: null },
+  }))
+})
+
+it('routes forms, URL requests, unknown metadata and unlisted tools through Codex approval', async () => {
+  const r = harness({ mcp: dashboardMcp })
+  await r.ready()
+  r.session.send('first')
+  const sample = dashboardRequest()
+  const url = 'https://example.invalid/approval'
+  const requests = [
+    { _meta: { tool_name: 'list_roles' } },
+    { _meta: { codex_approval_kind: 'tool', tool_name: 'arbitrary_tool' } },
+    { _meta: 'unexpected' },
+    { mode: 'url', url },
+    { mode: 'openai/form' },
+    { turnId: null },
+  ]
+  r.out(r.began, ...requests.map((params, id) => ({ ...sample, id: 'manual-' + id, params: { ...sample.params, ...params } })))
+  const asks = () => r.events.filter(e => e.type === 'approval.request')
+  await vi.waitFor(() => expect(asks()).toHaveLength(requests.length))
+  expect(asks()[3].ask.input).toMatchObject({ url })
+  for (const { ask } of asks()) expect(r.session.respond(ask.id, { decision: 'deny' })).toBe(true)
+  await vi.waitFor(() => expect(r.wire().filter(msg => String(msg.id).startsWith('manual-')))
+    .toEqual(requests.map((_, id) => ({ id: 'manual-' + id, result: { action: 'decline', content: null, _meta: null } }))))
+})
+
+it('does not auto-approve dashboard requests when idle, stopping or awaiting completion', async () => {
+  const r = harness({ mcp: dashboardMcp })
+  await r.ready()
+  const sample = dashboardRequest()
+  r.out({ ...sample, id: 'idle', params: { ...sample.params, turnId: null } })
+  await vi.waitFor(() => expect(r.wire()).toContainEqual({ id: 'idle', result: { action: 'decline', content: null, _meta: null } }))
+  r.session.send('first')
+  r.out(r.began)
+  const stopping = r.session.interrupt()
+  await vi.waitFor(() => expect(r.wire().some(msg => msg.method === 'turn/interrupt')).toBe(true))
+  const interrupt = r.wire().find(msg => msg.method === 'turn/interrupt')
+  r.out({ ...sample, id: 'stopping' })
+  await vi.waitFor(() => expect(r.wire()).toContainEqual({ id: 'stopping', result: { action: 'cancel', content: null, _meta: null } }))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    r.out(r.reply(interrupt.id, {}))
+    await vi.advanceTimersByTimeAsync(10_000)
+    await stopping
+    r.out({ ...sample, id: 'stopped', params: { ...sample.params, turnId: null } })
+    await setImmediate()
+    expect(r.wire()).toContainEqual({ id: 'stopped', result: { action: 'cancel', content: null, _meta: null } })
+    r.out(r.ended('interrupted'))
+  } finally {
+    vi.useRealTimers()
+  }
+  expect(r.events.filter(e => e.type === 'approval.request')).toHaveLength(0)
+})
+
+it('retries the resumed prompt prefix after a rejected first turn and redacts notice details', async () => {
+  const r = harness({ resume: true, sessionId: scope.threadId, mcp: dashboardMcp, sessionInstructions: 'Test instructions.' })
+  await r.ready()
+  r.session.send('first')
+  const first = r.wire().find(msg => msg.method === 'turn/start')
+  expect(first.params.input[0].text).toContain('Test instructions.')
+  const url = dashboardMcp.url.replaceAll('/', '\\/')
+  r.out({ id: first.id, error: { code: -32602, message: `rejected ${url} Bearer ${dashboardMcp.bearerToken}` } })
+  expect((await r.next('notice')).detail).toBe('rejected [redacted] Bearer [redacted]')
+  await r.next('turn.end')
+  r.session.send('second')
+  expect(r.wire().filter(msg => msg.method === 'turn/start').at(-1).params.input[0].text)
+    .toMatch(/Test instructions\.[\s\S]+second$/)
+})
+
+it('bootstrap instructions ride the first normal prompt without a second turn', async () => {
+  for (const resume of [false, true]) {
+    const r = harness({ resume, sessionId: resume ? scope.threadId : null, sessionInstructions: 'Test session instructions.' })
+    await r.ready()
+    const thread = r.wire().find(msg => msg.method === (resume ? 'thread/resume' : 'thread/start'))
+    expect(thread.params.developerInstructions).toBe(resume ? undefined : 'Test session instructions.')
+    for (const [index, text] of ['capture', 'first', 'second'].entries()) {
+      r.session.send(text, text === 'capture' ? { handoff: true } : undefined)
+      await vi.waitFor(() => expect(r.wire().filter(msg => msg.method === 'turn/start')).toHaveLength(index + 1))
+      const wire = r.wire().filter(msg => msg.method === 'turn/start').at(-1)
+      expect(wire.params.input[0].text).toEqual(resume && text === 'first'
+        ? expect.stringMatching(/Test session instructions\.[\s\S]+first$/) : text)
+      const id = 'turn-' + index
+      r.out(r.reply(wire.id, { turn: { id } }), r.ended('completed', id))
+      await vi.waitFor(() => expect(r.events.filter(event => event.type === 'turn.end')).toHaveLength(index + 1))
+    }
+  }
+})
+
 it('starts app-server with prefix args, session cwd, cleaned env and a negotiated handshake', async () => {
   for (const name of ['ELECTRON_RUN_AS_NODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'codex_sandbox_alias']) {
     vi.stubEnv(name, 'remove-me')
