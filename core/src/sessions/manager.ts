@@ -73,15 +73,15 @@ export type SpawnCaller = { parentId: string; generation: number } | { parentId:
 export type SpawnAccepted = { ok: true; id: string; state: 'pending-approval' | 'starting' };
 export type SpawnRejected = { ok: false; error: SpawnError };
 
-interface SpawnReservation {
+type SpawnAuthority = { source: 'mcp'; generation: number } | { source: 'renderer' };
+
+type SpawnReservation = SpawnAuthority & {
   id: string;
   parent: Runtime;
-  generation: number;
-  leaseRevoked: boolean;
   provider: Provider;
   abort: AbortController;
   approval?: { card: PendingApproval; deadline: number; timer: NodeJS.Timeout };
-}
+};
 /** A failed control request: a CtlError code, or only a detail (e.g. the CLI rejected a change). */
 export type CtlFailure = { error?: CtlError; detail?: string };
 type SessionCommandResult = CtlError | null | Promise<CtlFailure | null>;
@@ -153,6 +153,8 @@ interface Runtime {
   outbox: string[];
   /** Commands behind an idle live setting whose adapter may still request a restart. */
   controls: QueuedControl[];
+  /** Prompts in a drain batch that has been removed from controls. */
+  drainingPrompts: number;
   /** Prompts written to the CLI whose `result` has not arrived yet (queued ones included). */
   turns: number;
   /** Monotonic (never reset): prompts written, `result`s read, interrupted `result`s read. */
@@ -455,7 +457,7 @@ export class SessionManager {
   private openRoot(parentId: string, workspaceId: string | null): Runtime | undefined {
     const root = this.sessions.get(parentId);
     return workspaceId !== null && root?.rec.parentId === null && root.rec.agentId == null && root.rec.endedAt === null &&
-      root.rec.workspaceId === workspaceId ? root : undefined;
+      !root.selfHandoffInFlight && root.rec.workspaceId === workspaceId ? root : undefined;
   }
 
   private sessionTransaction<T>(action: () => T): T {
@@ -599,7 +601,8 @@ export class SessionManager {
     for (const rt of this.sessions.values()) {
       const { parentId, agentId, endedAt } = rt.rec;
       if (parentId && agentId && endedAt === null && (rt.claimingChildSlot || rt.selfHandoffInFlight ||
-        (rt.live && (rt.startingChild || rt.agentWriteEvents || rt.turns || rt.outbox.length || rt.controls.some(c => 'text' in c) ||
+        rt.drainingPrompts || rt.controls.some(c => 'text' in c) ||
+        (rt.live && (rt.startingChild || rt.agentWriteEvents || rt.turns || rt.outbox.length ||
           rt.status === 'starting' || rt.status === 'running' || rt.status === 'waiting')))) {
         active.set(agentId, parentId);
       }
@@ -634,11 +637,11 @@ export class SessionManager {
     if (!roleName.success || !spawnTask.safeParse(task).success) return { ok: false, error: 'invalid-input' };
     const parent = this.sessions.get(caller.parentId);
     if (!parent) return { ok: false, error: 'unknown-session' };
-    if (parent.rec.parentId !== null || parent.rec.agentId != null) return { ok: false, error: 'depth-limit' };
-    const generation = parent.gen;
-    const leaseRevoked = parent.revokedSpawnGeneration === generation;
-    if (this.closed || parent.rec.endedAt !== null || ('generation' in caller &&
-      (caller.generation !== generation || !parent.proc || leaseRevoked))) {
+    const parentRecord = parent.rec;
+    if (parentRecord.parentId !== null || parentRecord.agentId != null) return { ok: false, error: 'depth-limit' };
+    const authority: SpawnAuthority = 'generation' in caller ? { source: 'mcp', generation: caller.generation } : { source: 'renderer' };
+    if (this.closed || parentRecord.endedAt !== null || parent.selfHandoffInFlight ||
+      (authority.source === 'mcp' && !this.hasSpawnLease(parent, authority.generation))) {
       return { ok: false, error: 'ended' };
     }
     if (this.disabledProviders.has(parent.rec.provider)) return { ok: false, error: 'provider-disabled' };
@@ -664,8 +667,8 @@ export class SessionManager {
 
       const { spawnApprovalMode, concurrentAgentLimit } = this.spawnSettings();
       const now = this.now();
-      if (this.closed || parent.gen !== generation || parent.rec.endedAt !== null || parent.rec.workspaceId !== workspace.id ||
-        leaseRevoked !== (parent.revokedSpawnGeneration === generation)) return { ok: false, error: 'ended' };
+      if (this.closed || parent.rec !== parentRecord || this.openRoot(caller.parentId, workspace.id) !== parent ||
+        (authority.source === 'mcp' && !this.hasSpawnLease(parent, authority.generation))) return { ok: false, error: 'ended' };
       if (this.disabledProviders.has(parent.rec.provider) || this.disabledProviders.has(role.provider)) {
         return { ok: false, error: 'provider-disabled' };
       }
@@ -679,7 +682,7 @@ export class SessionManager {
       const state = reason.length ? 'pending-approval' : 'starting';
       agents.insert({ id, parentId: caller.parentId, workspaceId: workspace.id, role, task, state, now });
       const spawn: SpawnReservation = {
-        id, parent, generation, provider: role.provider, abort: new AbortController(), leaseRevoked,
+        ...authority, id, parent, provider: role.provider, abort: new AbortController(),
       };
       this.spawns.set(id, spawn);
       if (reason.length) {
@@ -690,7 +693,7 @@ export class SessionManager {
           spawn: { agentId: id, role: roleName, provider, model, effort, taskPreview: agentTaskPreview(task), reason },
         };
         const timer = setTimeout(() => this.cancelSpawn(spawn, 'approval-expired'), SPAWN_APPROVAL_MS);
-        spawn.approval = { card, deadline: Date.now() + SPAWN_APPROVAL_MS, timer };
+        spawn.approval = { card, deadline: now + SPAWN_APPROVAL_MS, timer };
         parent.pending.push(card);
       } else {
         this.queueRoleChild(spawn);
@@ -709,14 +712,22 @@ export class SessionManager {
     const parent = this.sessions.get(parentId);
     if (!parent || parent.gen !== generation || parent.revokedSpawnGeneration === generation) return;
     parent.revokedSpawnGeneration = generation;
-    this.cancelSpawns(spawn => spawn.parent === parent && spawn.generation === generation);
+    this.cancelStaleMcpSpawns(parent);
+  }
+
+  private hasSpawnLease(parent: Runtime, generation: number): boolean {
+    return parent.gen === generation && parent.proc !== null && parent.revokedSpawnGeneration !== generation;
+  }
+
+  private cancelStaleMcpSpawns(parent: Runtime) {
+    this.cancelSpawns(spawn => spawn.parent === parent && spawn.source === 'mcp' && !this.hasSpawnLease(parent, spawn.generation));
   }
 
   private spawnIsCurrent(spawn: SpawnReservation): boolean {
-    const { parent, generation } = spawn;
-    return this.spawns.get(spawn.id) === spawn && !this.closed && parent.gen === generation &&
-      spawn.leaseRevoked === (parent.revokedSpawnGeneration === generation) &&
-      parent.rec.endedAt === null && !this.disabledProviders.has(parent.rec.provider) &&
+    const { parent } = spawn;
+    return this.spawns.get(spawn.id) === spawn && !this.closed &&
+      (spawn.source === 'renderer' || this.hasSpawnLease(parent, spawn.generation)) &&
+      parent.rec.endedAt === null && !parent.selfHandoffInFlight && !this.disabledProviders.has(parent.rec.provider) &&
       !this.disabledProviders.has(spawn.provider);
   }
 
@@ -776,12 +787,15 @@ export class SessionManager {
 
   private approveSpawn(rt: Runtime, card: PendingApproval, answer: ApprovalAnswer): CtlError | null {
     const spawn = this.spawns.get(card.spawn!.agentId);
-    if (!spawn || spawn.parent !== rt || spawn.approval?.card !== card) return null;
+    const approval = spawn?.approval;
+    if (!spawn || spawn.parent !== rt || approval?.card !== card) return null;
+    const now = this.now();
+    if (spawn.approval !== approval) return null;
     if (!this.spawnIsCurrent(spawn)) {
       this.cancelSpawn(spawn, 'cancelled');
       return null;
     }
-    if (Date.now() >= spawn.approval.deadline) {
+    if (now >= approval.deadline) {
       this.cancelSpawn(spawn, 'approval-expired');
       return null;
     }
@@ -791,7 +805,7 @@ export class SessionManager {
     }
     if (answer.decision !== 'allow') return 'invalid-input';
     try {
-      if (!this.opts.agents!.approvePending(spawn.id, this.now())) {
+      if (!this.opts.agents!.approvePending(spawn.id, now)) {
         this.cancelSpawn(spawn, 'cancelled');
         return null;
       }
@@ -2175,8 +2189,10 @@ export class SessionManager {
     if (!rt.controls.length) return;
     const queued = rt.controls;
     rt.controls = [];
+    rt.drainingPrompts += queued.filter(command => 'text' in command).length;
     for (const command of queued) {
       if ('text' in command) {
+        rt.drainingPrompts--;
         if (cancelled) {
           this.undelivered(rt, command.text);
           continue;
@@ -2243,10 +2259,16 @@ export class SessionManager {
       for (const rec of [rt.rec, ...children]) {
         repo.update(rec.id, { endedAt, updatedAt: endedAt });
         const run = this.currentAgent(rec);
-        if (run) agents!.update(run.id, {
-          state: error === undefined ? 'ended' : error === 'spawn-failed' ? 'failed' : 'cancelled',
-          error: error ?? null, updatedAt: endedAt,
-        });
+        if (run) {
+          const session = this.sessions.get(rec.id);
+          const failure = error ?? (session?.startingChild && session.sentCount === 0
+            ? session.disabledDuringChildStart ? 'provider-disabled' : 'cancelled'
+            : null);
+          agents!.update(run.id, {
+            state: failure === null ? 'ended' : failure === 'spawn-failed' ? 'failed' : 'cancelled',
+            error: failure, updatedAt: endedAt,
+          });
+        }
       }
       if (rt.rec.parentId === null) changed.push(...this.settleUnstarted(sessionId, undefined, endedAt));
       for (const rec of children) {
@@ -2364,7 +2386,8 @@ export class SessionManager {
     const stored = rec.runtime;
     const resolvedModel = stored?.resolvedForModel === rec.model ? stored.resolvedModel : null;
     return {
-      rec, status, live: false, proc: null, resolvedModel, gen: 0, initSeen: false, outbox: [], controls: [], closing: null, finishClose: null, pending: [],
+      rec, status, live: false, proc: null, resolvedModel, gen: 0, initSeen: false, outbox: [], controls: [], drainingPrompts: 0,
+      closing: null, finishClose: null, pending: [],
       turns: 0, sentCount: 0, endedCount: 0, abortedCount: 0, abortExpected: null,
       conversation: null, confirmed: { model: rec.model, permissionMode: rec.permissionMode, effort: rec.effort },
       inFlight: { model: 0, permissionMode: 0, effort: 0 }, setSeq: { model: 0, permissionMode: 0, effort: 0 },
@@ -2496,7 +2519,7 @@ export class SessionManager {
     rt.inFlight = { model: 0, permissionMode: 0, effort: 0 };
     // Close first: a failing database write below must never leak the child process.
     if (proc) this.trackClose(rt, proc, retiring);
-    this.cancelSpawns(spawn => spawn.parent === rt);
+    this.cancelStaleMcpSpawns(rt);
     if (!retiring) this.drainControls(rt, this.closed || rt.status === 'ended' ? 'ended' : 'spawn-failed');
     this.dropOutbox(rt);
     try { this.cancelPending(rt); } catch (error) { this.log(`cancel approvals failed: ${message(error)}`); }
@@ -2639,7 +2662,7 @@ export class SessionManager {
     rt.outbox = [];
     rt.turns = 0;
     const gen = ++rt.gen;
-    this.cancelSpawns(spawn => spawn.parent === rt && spawn.generation !== gen);
+    this.cancelStaleMcpSpawns(rt);
     const begin = (): CtlError | null => {
       if (rt.gen !== gen || this.closed) return null;
       const r = rt.rec;
@@ -2759,7 +2782,7 @@ export class SessionManager {
     rt.live = false;
     rt.turns = 0;
     rt.status = 'error';
-    this.cancelSpawns(spawn => spawn.parent === rt);
+    this.cancelStaleMcpSpawns(rt);
     this.agentState(rt, 'failed', 'spawn-failed');
     this.safe('drop outbox', () => this.dropOutbox(rt));
     this.safe('cancel approvals', () => this.cancelPending(rt));
@@ -2968,7 +2991,7 @@ export class SessionManager {
         // An intentional close detaches the process first. Codex and agy account for their
         // remaining prompts before an unexpected exit, so the turn count may already be zero.
         rt.status = rt.rec.provider !== 'claude' || inTurn || e.code !== 0 ? 'error' : 'idle';
-        this.cancelSpawns(spawn => spawn.parent === rt);
+        this.cancelStaleMcpSpawns(rt);
         try {
           this.drainControls(rt, 'spawn-failed');
           this.safe('drop outbox', () => this.dropOutbox(rt));
