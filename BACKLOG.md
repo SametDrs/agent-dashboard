@@ -12,7 +12,8 @@
 - Phase 3 Task 4 done (`7dd8cc2`), and its review findings are fixed. The fixes went through two Neon high review rounds and are committed with this update. Next is phase 3 Task 5 (Codex adapter), then Tasks 6-8 and the phase end.
 - Phase 3 Tasks 5-7 done and merged into `v2`: Codex app-server adapter (`core/src/providers/codex/`), agy ACP adapter (`core/src/providers/agy/`), and the codex/agy control UI. They were built in parallel git worktrees (`p3-t5`, `p3-t6`, `p3-t7`). Phase 3 Task 8 done (`e2e/control-multi.spec.ts`). Next is the phase end: manual smoke with the real CLIs, branch review, `git push origin v2:main`.
 - Phase 3 done (2026-12-02): branch review (Neon high partial + reviewer-critical, two rounds), four Codex Sol fix rounds, real-CLI smoke with Codex and agy passed, `v2` fast-forwarded to `main`. Next: write the phase 4 plan (workspace tabs + hand-off).
-- Phase 4 plan written (`docs/superpowers/plans/2026-12-02-v2-phase4-workspaces-handoff.md`, 12 tasks): workspaces, history, hand-off, external session resume/hand-off, automatic self hand-off, git diff summary. Only `/role` is deferred to phase 5. Phase 4 Tasks 1-6 done (workspace storage, schema v4, workspace commands, history + reopen, workspace top bar, history UI, hand-off fallback summary + edited files + git diff summary). Task 7 done (live hand-off and target session creation). Task 8 done (composer hand-off, `/handoff`, `/new`). Task 9 done (external session liveness, resume and hand-off in core). Task 10 done (external session resume/hand-off UI, confirmation dialog, reader deduplication). Task 12 done (e2e for workspaces, history, hand-off, external sessions and self hand-off). Next: the phase-end review and real-CLI smoke.
+- Phase 4 plan written (`docs/superpowers/plans/2026-12-02-v2-phase4-workspaces-handoff.md`, 12 tasks): workspaces, history, hand-off, external session resume/hand-off, automatic self hand-off, git diff summary. Only `/role` is deferred to phase 5. Phase 4 Tasks 1-6 done (workspace storage, schema v4, workspace commands, history + reopen, workspace top bar, history UI, hand-off fallback summary + edited files + git diff summary). Task 7 done (live hand-off and target session creation). Task 8 done (composer hand-off, `/handoff`, `/new`). Task 9 done (external session liveness, resume and hand-off in core). Task 10 done (external session resume/hand-off UI, confirmation dialog, reader deduplication). Task 12 done (e2e for workspaces, history, hand-off, external sessions and self hand-off).
+- Phase 4 done (2026-12-03): phase-end review (two rounds, Codex Sol fixes), real-CLI smoke with Codex and agy passed (start, file write, deny, stop, model switch, relaunch + resume), `v2` fast-forwarded to `main`. Next: write the phase 5 plan (MCP + roles + spawn approval; includes `/role`).
 - Routing (user, 2026-12-02): Codex is back in rotation, but Astra runs at medium effort at most. Codex (Sol) does the main coding, agy (Neon/Hydrogen) does reviews and simple work, and Claude subagents handle critical work.
 - Blockers: none.
 
@@ -50,6 +51,16 @@
 - [x] 6 agy ACP adapter
 - [x] 7 Control UI for codex and agy sessions
 - [x] 8 E2E with fake codex/agy CLIs
+
+## Deferred from phase 4
+
+- Review cap reached (2 rounds); open findings from the last verification review:
+  - (medium) `core/src/sessions/handoffSummary.ts` isolated git diff blanks repo/global/system config, so `core.autocrlf`, `core.filemode`, `core.symlinks`, `core.ignorecase`, `core.precomposeunicode` reset to defaults. On Windows, stat-dirty CRLF files or mode/symlink entries can show spurious diff stats in the hand-off summary. Fix: carry an allowlist of safe `core.*` values from the repo probe via `-c`. Also check Git < 2.31 (`--path-format=absolute`, `GIT_CONFIG_GLOBAL`).
+  - (medium) `core/src/watcher.ts` external snapshot swallows non-`ENOENT` errors on the `-wal` stat and never stats `-journal`; a foreign agy write can then look older than our end time and be classified as a prior own write. Fix: only ignore `ENOENT`, otherwise mark liveness unknown; include `-journal` mtime.
+  - (low) `core/src/sessions/manager.ts` own-write exclusion uses `mtime <= endedAt`; coarse mtime (FAT/SMB) or clock steps can hide a post-end foreign write. Use `<` or a granularity margin.
+  - (low) `core/src/workspaces/path.ts` `localTranscriptCwd` still lets `\Device\…`, `\DosDevices\…`, `\Global??\…`, bare `\??` and drive-relative `C:foo` through (spawn cwd is still blocked by `normalizeWorkspacePath`).
+  - (low) `core/src/workspaces/repo.ts` upsert sets `archived = 0`, so a hand-off/resume finishing after the user archived the workspace silently un-archives it.
+- The real-CLI smoke covers Codex and agy only; hand-off/workspace flows are covered by fake-CLI e2e, not by a real-CLI run.
 
 ## Deferred from phase 3
 

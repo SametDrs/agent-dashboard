@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 4 end: review fixes, real-CLI smoke, merge to main
+
+- Commits: 7cc968e (round 1 fixes: git binary resolution + hardened git options, UNC transcript cwd rejection, deferred liveness check on history reopen, post-commit reopen errors no longer map to busy), 698b57c (round 2: repo-configured git filters isolated, own just-ended session excluded from liveness, NT device prefixes rejected, delayed resume confirmation surfaces on the source chat, git resolution retried after 60 s, fresh Codex e2e fixture mtime, "Resume external session?" title restored).
+- Writer: Codex Sol high (both rounds). Reviewers: round 1 reviewer-critical (Neon high timed out at 9 min, no output); verification Hydrogen xhigh. Remaining findings logged in BACKLOG ("Deferred from phase 4").
+- The 4 `app.spec.ts` e2e failures were not a product regression: Windows kept the Codex fixture's old mtime, so the watcher skipped it as stale.
+- Tests: `tsc -b` clean; vitest 1140 passed, 4 skipped; `npm run e2e` 30 passed, 2 skipped.
+- Real-CLI smoke (local `e2e/zz-smoke-real.spec.ts`, `SMOKE_REAL=1`, not committed): Codex and agy both passed start, file write, deny, stop, model switch, relaunch + resume. Relaunch now restores the workspace and the selected session tab, so the old `#controlled .sess` click was dropped.
+
 ## 2026-12-03 — Phase 4 Task 12: e2e for workspaces, history, hand-off and external sessions
 
 - Commit: see git log: test(e2e): cover workspaces, history, external sessions and hand-off.
