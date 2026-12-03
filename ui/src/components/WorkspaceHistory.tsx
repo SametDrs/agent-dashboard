@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import type { ProviderInfo, Workspace, WorkspaceHistoryEntry } from '@shared/types';
+import type { ProviderInfo, ServerSettings, Workspace, WorkspaceHistoryEntry } from '@shared/types';
 import { request } from '../coreStore';
 import { useT } from '../i18n';
 import { requestErrorKey } from './ctlError';
@@ -16,6 +16,7 @@ interface WorkspaceHistoryProps {
   onClose: () => void;
   onResumed: (sessionId: string) => void;
   providers?: ProviderInfo[];
+  enabledProviders?: ServerSettings['enabledProviders'];
   controlledLinks?: ControlledLinks;
   externalActions?: (targetId: string, entry: WorkspaceHistoryEntry) => Omit<ExternalActions, 'providers'>;
   externalResumePending?: boolean;
@@ -36,7 +37,7 @@ export function WorkspaceHistory(props: WorkspaceHistoryProps): React.JSX.Elemen
 }
 
 function HistoryDialog({
-  workspace, connected, snapshotEpoch, onClose, onResumed, providers = [], controlledLinks, externalActions,
+  workspace, connected, snapshotEpoch, onClose, onResumed, providers = [], enabledProviders, controlledLinks, externalActions,
   externalResumePending = false, hasExternalResume, onEntries,
 }: WorkspaceHistoryProps) {
   const t = useT();
@@ -124,7 +125,8 @@ function HistoryDialog({
   }
 
   async function resume(entry: WorkspaceHistoryEntry) {
-    if (!connected || !entry.canResume || entry.source === 'external' || pendingResume.current || hasExternalResume?.()) return;
+    if (!connected || !entry.canResume || entry.source === 'external' || enabledProviders?.[entry.provider] === false ||
+        pendingResume.current || hasExternalResume?.()) return;
     const { sessionId, title } = entry;
     const pending = { relevant: true };
     pendingResume.current = pending;
@@ -190,20 +192,24 @@ function HistoryDialog({
               const unavailableId = `history-entry-unavailable-${index}`;
               const pending = resuming === entry.sessionId;
               const external = entry.source === 'external';
-              const actions = external && entry.targetId ? externalActions?.(entry.targetId, entry) : undefined;
+              const providerDisabled = enabledProviders?.[entry.provider] === false;
+              const canResume = entry.canResume && !providerDisabled;
+              const actions = external && !providerDisabled && entry.targetId ? externalActions?.(entry.targetId, entry) : undefined;
               return <li className="history-entry" key={entry.sessionId}>
                 <div>
                   <h4 id={titleId}>{entry.title || t('history.untitled')}</h4>
                   <div className="history-meta">
                     <span>{providerName[entry.provider]}</span>
+                    {entry.parentId && <span className="badge">{t('role.childSession')}</span>}
                     {external && <span className="badge">{t('external.badge')}</span>}
                     {endedAt && Number.isFinite(endedAt.getTime())
                       ? <span>{t('history.ended')} <time dateTime={endedAt.toISOString()}>{endedDate.format(endedAt)}</time></span>
                       : <span>{t('history.endedUnavailable')}</span>}
                   </div>
                   {entry.firstUserText && <p className="history-preview">{entry.firstUserText}</p>}
-                  {!actions && (!entry.canResume || external) &&
-                    <p className="history-preview" id={unavailableId}>{t('history.resumeUnavailable')}</p>}
+                  {!actions && (!canResume || external) && <p className="history-preview" id={unavailableId}>
+                    {t(providerDisabled ? 'role.spawnError.provider-disabled' : 'history.resumeUnavailable')}
+                  </p>}
                 </div>
                 {actions ? <ExternalSessionActions actions={{ ...actions, providers }} describedBy={titleId}
                   disabled={resuming !== null} onActionStart={button => {
@@ -211,8 +217,8 @@ function HistoryDialog({
                     focusSearch(button);
                     return true;
                   }} />
-                : !external && <button type="button" className="btn" disabled={!entry.canResume || resuming !== null || externalResumePending}
-                  aria-describedby={entry.canResume ? titleId : `${titleId} ${unavailableId}`} aria-busy={pending || undefined}
+                : !external && <button type="button" className="btn" disabled={!canResume || resuming !== null || externalResumePending}
+                  aria-describedby={canResume ? titleId : `${titleId} ${unavailableId}`} aria-busy={pending || undefined}
                   onClick={event => {
                     focusSearch(event.currentTarget);
                     void resume(entry);

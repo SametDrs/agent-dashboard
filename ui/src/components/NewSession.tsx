@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { PermissionMode, Provider, ProviderCapabilities, ProviderInfo } from '@shared/types';
+import type { PermissionMode, Provider, ProviderCapabilities, ProviderInfo, ServerSettings } from '@shared/types';
 import { request } from '../coreStore';
 import { useT } from '../i18n';
 import { Mascot } from '../mascots';
@@ -24,6 +24,7 @@ const hasNul = (value: string) => value.includes(String.fromCharCode(0));
 interface NewSessionProps {
   connected: boolean;
   providers?: ProviderInfo[];
+  enabledProviders?: ServerSettings['enabledProviders'];
   initialCwd?: string;
   onClose: () => void;
   /** Called with the new controlled session id. */
@@ -31,12 +32,12 @@ interface NewSessionProps {
   onSettings: () => void;
 }
 
-export function NewSession({ connected, providers = [], initialCwd = '', onClose, onCreated, onSettings }: NewSessionProps) {
+export function NewSession({ connected, providers = [], enabledProviders, initialCwd = '', onClose, onCreated, onSettings }: NewSessionProps) {
   const t = useT();
-  const entries = providerOrder.map(item =>
-    providers.find(info => info.provider === item) ?? { provider: item, available: false, efforts: [], capabilities: fallbackCapabilities },
-  );
-  const firstAvailable = entries.find(item => item.available)?.provider;
+  const entries = providerOrder.map((provider): ProviderInfo =>
+    providers.find(info => info.provider === provider) ?? { provider, available: false, efforts: [], capabilities: fallbackCapabilities });
+  const choices = entries.filter(item => item.enabled !== false && enabledProviders?.[item.provider] !== false);
+  const firstAvailable = choices.find(item => item.available)?.provider;
   const [provider, setProvider] = useState<Provider>(() => firstAvailable ?? 'claude');
   const [cwd, setCwd] = useState(initialCwd);
   const [model, setModel] = useState('');
@@ -49,6 +50,7 @@ export function NewSession({ connected, providers = [], initialCwd = '', onClose
   const mounted = useRef(true);
   const pickFolder = window.core?.pickFolder;
   const current = entries.find(item => item.provider === provider) ?? entries[0];
+  const available = current.available && choices.includes(current);
   const efforts = current.efforts;
   const allowedModes = current.capabilities.permissionModes;
   const activeEffort = effort && efforts.includes(effort) ? effort : '';
@@ -66,15 +68,15 @@ export function NewSession({ connected, providers = [], initialCwd = '', onClose
   }, []);
 
   useEffect(() => {
-    if (current.available || !firstAvailable || firstAvailable === provider) return;
+    if (available || !firstAvailable || firstAvailable === provider) return;
     setProvider(firstAvailable);
     setModel('');
     setConfirmBypass(false);
     setPermissionMode(mode => mode === 'bypass' ? 'ask' : mode);
-  }, [current.available, firstAvailable, provider]);
+  }, [available, firstAvailable, provider]);
 
   function pickProvider(next: Provider) {
-    const info = entries.find(item => item.provider === next);
+    const info = choices.find(item => item.provider === next);
     if (!info?.available || next === provider) return;
     setProvider(next);
     setModel('');
@@ -100,7 +102,7 @@ export function NewSession({ connected, providers = [], initialCwd = '', onClose
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!folder || busy || cwdInvalid || modelInvalid || !current.available) return;
+    if (!connected || !folder || busy || cwdInvalid || modelInvalid || !available) return;
     setBusy(true);
     setFailure(null);
     let created: string | undefined;
@@ -125,7 +127,7 @@ export function NewSession({ connected, providers = [], initialCwd = '', onClose
         <div className="sb newform">
           <div className="prov-label" id="new-provider-label">{t('new.provider')}</div>
           <div className="prov-picker" role="group" aria-labelledby="new-provider-label">
-            {entries.map(item => {
+            {choices.map(item => {
               const p = item.provider;
               const selected = provider === p && item.available;
               return (
@@ -145,6 +147,8 @@ export function NewSession({ connected, providers = [], initialCwd = '', onClose
               );
             })}
           </div>
+          {!choices.length && <p className="cmuted">{t('role.noProviders')} <button type="button" className="linkbtn"
+            onClick={onSettings}>{t('ctl.openSettings')}</button></p>}
           <label htmlFor="new-cwd">{t('new.cwd')}</label>
           <div className="r">
             <input id="new-cwd" className="num wide" type="text" autoFocus value={cwd} onChange={event => setCwd(event.currentTarget.value)} />
@@ -196,7 +200,7 @@ export function NewSession({ connected, providers = [], initialCwd = '', onClose
           )}
           <div className="opt">
             <button type="button" className="btn" onClick={onClose}>{t('new.cancel')}</button>
-            <button type="submit" className="btn primary" disabled={!connected || busy || !folder || cwdInvalid || modelInvalid || !current.available}>
+            <button type="submit" className="btn primary" disabled={!connected || busy || !folder || cwdInvalid || modelInvalid || !available}>
               {busy ? t('new.creating') : t('new.create')}
             </button>
           </div>

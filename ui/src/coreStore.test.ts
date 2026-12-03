@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
-import type { Agent, ChatItem, ClientMsg, ControlledSession, ConvLine, HandoffDoneMsg, RoleInput, RoleView, ServerMsg, ServerSettings, Session } from '@shared/types';
+import type { Agent, AgentRunView, ChatItem, ClientMsg, ControlledSession, ConvLine, HandoffDoneMsg, RoleInput, RoleView, ServerMsg, ServerSettings, Session } from '@shared/types';
 import { createCoreStore, dashReducer, initialDashState } from './coreStore';
 import type { CtlReply, Transport } from './coreStore';
 
@@ -18,6 +18,17 @@ const snapshot: Extract<ServerMsg, { type: 'snapshot' }> = {
   daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' }, controlled: [], providers: [], workspaces: [], roles: [], agentRuns: [],
 };
 const line = (seq: number): ConvLine => ({ seq, kind: 'out', text: `l${seq}` } as ConvLine);
+
+test('agent runs update by id and a new snapshot replaces them', () => {
+  const agent: AgentRunView = { id: 'a1', state: 'pending-approval', parentId: 'p1', sessionId: null, workspaceId: 'w1',
+    roleId: 'r1', role: 'editor', provider: 'claude', taskPreview: 'Edit docs', updatedAt: 1, result: null, error: null };
+  const state = dashReducer(initialDashState, { ...snapshot, agentRuns: [agent] });
+  expect(state.agentRuns).toEqual([agent]);
+  const completed = { ...agent, state: 'completed' as const, sessionId: 'c1', updatedAt: 2 };
+  const updated = dashReducer(state, { type: 'agentRun', agent: completed });
+  expect(updated.agentRuns).toEqual([completed]);
+  expect(dashReducer(updated, snapshot).agentRuns).toEqual([]);
+});
 
 function fakeTransport() {
   const messageCbs = new Set<(msg: ServerMsg) => void>();

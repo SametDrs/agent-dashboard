@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type {
   Agent, ChatItem, ClientMsg, ControlledSession, CtlReplyMsg, DailyTokens, EventKind, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
-  HandoffDoneMsg, RoleView, Workspace,
+  AgentRunView, HandoffDoneMsg, RoleView, Workspace,
 } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
@@ -12,7 +12,7 @@ export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string 
 export type CtlReply = CtlReplyMsg;
 type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlExternalResume' | 'ctlExternalHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
   | 'ctlWorkspaceList' | 'ctlWorkspaceRecent' | 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive'
-  | 'ctlWorkspaceHistory' | 'ctlHistoryResume' | 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete';
+  | 'ctlWorkspaceHistory' | 'ctlHistoryResume' | 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete' | 'ctlRoleSpawn';
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** A command to which the store assigns the requestId. */
 export type CtlRequest = DistributiveOmit<Extract<ClientMsg, { type: RequestType }>, 'requestId'>;
@@ -28,6 +28,7 @@ export interface DashState {
   providers: ProviderInfo[];
   workspaces: Workspace[];
   roles: RoleView[];
+  agentRuns: AgentRunView[];
   /** Filled only for sessions the UI subscribed to (chatSubscribe). */
   chat: Record<string, ChatState>;
   connected: boolean;
@@ -50,6 +51,7 @@ export const initialDashState: DashState = {
   providers: [],
   workspaces: [],
   roles: [],
+  agentRuns: [],
   chat: {},
   connected: false,
   snapshotEpoch: 0,
@@ -81,10 +83,10 @@ function withSettingsDefaults(settings: ServerSettings, previous?: ServerSetting
 export function dashReducer(state: DashState, message: ServerMsg): DashState {
   switch (message.type) {
     case 'snapshot': {
-      const { sessions, agents, limits, daily, settings, controlled, providers, workspaces, roles = [] } = message;
+      const { sessions, agents, limits, daily, settings, controlled, providers, workspaces, roles = [], agentRuns = [] } = message;
       // chat is dropped: the new port has no chat subscriptions, the views subscribe again.
       return { ...initialDashState, sessions, agents, limits, daily, settings: withSettingsDefaults(settings),
-        controlled, providers, workspaces, roles, connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
+        controlled, providers, workspaces, roles, agentRuns, connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
     }
     case 'session':
       return { ...state, sessions: upsert(state.sessions, message.session) };
@@ -110,6 +112,8 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
       return { ...state, workspaces: message.workspaces };
     case 'roles':
       return { ...state, roles: message.roles };
+    case 'agentRun':
+      return { ...state, agentRuns: upsert(state.agentRuns, message.agent) };
     case 'ctl':
       return { ...state, controlled: upsert(state.controlled, message.session) };
     case 'chat': {

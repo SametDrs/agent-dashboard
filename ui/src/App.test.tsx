@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
-import type { Agent, ControlledSession, HandoffDoneMsg, ServerMsg, Session, Workspace } from '@shared/types';
+import type { Agent, ControlledSession, HandoffDoneMsg, RoleView, ServerMsg, Session, Workspace } from '@shared/types';
 import { App } from './App';
 import { controlledSession } from './components/testSession';
 import { createCoreStore, initialDashState, onHandoffDone, request, useCore } from './coreStore';
@@ -35,6 +35,91 @@ function agent(task: string, cwd: string, sessionId: string | null): Agent {
 const selectionKey = 'ad-workspace-selection';
 const firstWorkspace: Workspace = { id: 'w1', path: '/work/first', name: 'First folder', createdAt: 1, lastUsedAt: 1, archived: false };
 const secondWorkspace: Workspace = { ...firstWorkspace, id: 'w2', path: '/work/second', name: 'Second folder' };
+
+test('global badge finds a spawn approval after reconnect', async () => {
+  const first = controlledWith('first', 'First parent', []);
+  const second = controlledWith('second', 'Second parent', []);
+  const approve = { id: 'spawn-1', sessionId: second.id, kind: 'spawn' as const, tool: 'spawn_agent',
+    summary: '', detail: '', canAllowSession: false, createdAt: 1, spawn: { agentId: 'a1', role: 'editor',
+      provider: 'codex' as const, model: 'gpt-5', effort: 'high', taskPreview: 'Edit the guide', reason: ['always' as const] } };
+  const snapshot = { ...initialDashState, settings, connected: true, snapshotEpoch: 1,
+    workspaces: [firstWorkspace, secondWorkspace], controlled: [first, { ...second, workspaceId: secondWorkspace.id,
+      cwd: secondWorkspace.path, pending: [approve, { ...approve, id: 'spawn-2', createdAt: 2,
+        spawn: { ...approve.spawn, agentId: 'a2', taskPreview: 'Check the guide' } }] }] };
+  vi.mocked(useCore).mockReturnValue(initialDashState);
+  const before = render(<App />);
+  before.unmount();
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  vi.mocked(request).mockResolvedValue({ type: 'ctlReply', requestId: 1, ok: true });
+  render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: '2 pending approvals' }));
+  expect(screen.getByRole('tab', { name: /Second folder/ }).getAttribute('aria-selected')).toBe('true');
+  const chat = within(screen.getByRole('region', { name: 'Second parent' }));
+  expect(chat.getByText('Edit the guide')).toBeTruthy();
+  const allow = chat.getAllByRole('button', { name: 'Approve' })[0];
+  const deny = chat.getAllByRole('button', { name: 'Deny' })[1];
+  await act(async () => { fireEvent.click(allow); fireEvent.click(deny); });
+  fireEvent.click(allow);
+  fireEvent.click(deny);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenNthCalledWith(1, { type: 'ctlApprove', sessionId: 'second', approvalId: 'spawn-1', answer: { decision: 'allow' } });
+  expect(request).toHaveBeenNthCalledWith(2, { type: 'ctlApprove', sessionId: 'second', approvalId: 'spawn-2', answer: { decision: 'deny' } });
+});
+
+test('the role launcher uses the selected parent, preserves a refused command and confirms bypass', async () => {
+  const first = controlledWith('first', 'First parent', []);
+  const second = controlledWith('second', 'Second parent', []);
+  const role: RoleView = { id: 'r1', name: 'editor', provider: 'codex', model: null, effort: null, instructions: '',
+    permissionMode: 'bypass', allowedTools: null, workingFolder: 'shared', appearanceId: null, inactiveReason: null };
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings, roles: [role],
+    workspaces: [firstWorkspace], controlled: [first, { ...second, orchestration: 'unsupported-cli' }] });
+  vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: false, error: 'busy' })
+    .mockResolvedValueOnce({ type: 'ctlReply', requestId: 2, ok: true, agentId: 'a1' });
+  render(<App />);
+  fireEvent.click(screen.getByRole('tab', { name: /Second parent/ }));
+  const chat = within(screen.getByRole('region', { name: 'Second parent' }));
+  expect(chat.getByText('Dashboard MCP tools are unavailable in this CLI session.')).toBeTruthy();
+  fireEvent.click(chat.getByLabelText('Session menu'));
+  fireEvent.click(chat.getByRole('button', { name: 'Start a child agent' }));
+  expect(screen.getByRole('dialog', { name: 'Start a child agent' })).toBeTruthy();
+  fireEvent.keyDown(document, { key: 'Escape' });
+
+  const command = '/RoLe EDITOR Update the guide';
+  const composer = chat.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+  fireEvent.change(composer, { target: { value: command } });
+  fireEvent.keyDown(composer, { key: 'Enter' });
+  const dialog = within(screen.getByRole('dialog', { name: 'Start a child agent' }));
+  expect(dialog.getByRole<HTMLSelectElement>('combobox', { name: 'Role' }).value).toBe('r1');
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Turn on full auto' })); });
+  expect(dialog.getByRole('alert').textContent).toContain('busy');
+  expect(composer.value).toBe(command);
+  fireEvent.click(dialog.getByRole('button', { name: 'Start agent' }));
+  await act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Turn on full auto' })); });
+  const spawn = { type: 'ctlRoleSpawn', sessionId: second.id, role: role.name, task: 'Update the guide' };
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenNthCalledWith(1, spawn);
+  expect(request).toHaveBeenNthCalledWith(2, spawn);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(composer.value).toBe('');
+  expect(screen.getByRole('tab', { name: /Second parent/ }).getAttribute('aria-selected')).toBe('true');
+});
+
+test('closed providers disappear from workspace tabs, readers, limits and the new-session picker', () => {
+  const parent = controlledWith('first', 'First parent', []);
+  const disabled = { ...controlledWith('second', 'Second parent', []), provider: 'codex' as const };
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, workspaces: [firstWorkspace],
+    controlled: [parent, disabled], sessions: [session('Closed reader', 'C:/work/projects/demo')],
+    settings: { ...settings, enabledProviders: { ...settings.enabledProviders, codex: false } },
+    providers: [{ provider: 'codex', available: true, capabilities: disabled.capabilities, efforts: [] }] });
+  const { container } = render(<App />);
+  expect(screen.queryByRole('tab', { name: /Second parent/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /All sessions/ }));
+  expect(screen.queryByText('Closed reader')).toBeNull();
+  expect(container.querySelector('.limits .codex')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'New session' }));
+  expect(within(screen.getByRole('dialog')).queryByRole('button', { name: 'Codex' })).toBeNull();
+});
 
 beforeEach(() => {
   const storage = new Map<string, string>();

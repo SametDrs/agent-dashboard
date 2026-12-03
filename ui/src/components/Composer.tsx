@@ -26,13 +26,25 @@ function withCurrent(options: { value: string; label: string }[], current: strin
 
 /** Core limit for one message (clientMsg.ts MAX_SEND). */
 export const maxSend = 200_000;
+export const maxRoleTask = 16_000;
+export const roleNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/i;
 
 export type ComposerCommand = { type: 'new' } | { type: 'handoff'; provider: Provider }
+  | { type: 'role'; name?: string; task?: string } | { type: 'invalidRole' }
   | { type: 'invalid' } | { type: 'send'; text: string };
 
 export function parseComposerCommand(text: string): ComposerCommand {
   if (/[\r\n]/.test(text)) return { type: 'send', text };
-  const [command, argument, extra] = text.trim().split(/\s+/);
+  const trimmed = text.trim();
+  if (/^\/role(?:\s|$)/i.test(trimmed)) {
+    const args = trimmed.slice(5).trimStart();
+    const name = args.match(/^\S+/)?.[0];
+    if (text.includes('\0') || (name && (name.length > 64 || !roleNamePattern.test(name)))) return { type: 'invalidRole' };
+    if (!name) return { type: 'role' };
+    const task = args.slice(name.length).trimStart();
+    return task.length > maxRoleTask ? { type: 'invalidRole' } : task ? { type: 'role', name, task } : { type: 'role', name };
+  }
+  const [command, argument, extra] = trimmed.split(/\s+/);
   if (command === '/new') return argument === undefined ? { type: 'new' } : { type: 'invalid' };
   if (command === '/handoff') {
     const provider = argument?.toLowerCase();
@@ -49,6 +61,7 @@ interface ComposerProps {
   providersKnown?: boolean;
   onNew?: () => void;
   onHandoff?: (sessionId: string) => void;
+  onRole?: (name?: string, task?: string) => void;
 }
 
 export function Composer(props: ComposerProps) {
@@ -63,7 +76,7 @@ function StandaloneComposer(props: ComposerProps) {
   return <ComposerBody {...props} composer={composer} />;
 }
 
-function ComposerBody({ session, onSettings, providers = [], providersKnown = providers.length > 0, onNew, onHandoff, composer }:
+function ComposerBody({ session, onSettings, providers = [], providersKnown = providers.length > 0, onNew, onHandoff, onRole, composer }:
   ComposerProps & { composer: ReturnType<typeof useComposerState> }) {
   const t = useT();
   const [sending, setSending] = useState(false);
@@ -84,7 +97,8 @@ function ComposerBody({ session, onSettings, providers = [], providersKnown = pr
   const allowedModes = session.capabilities?.permissionModes ?? permissionModes.map(mode => mode.value);
   const hasEfforts = session.efforts.length > 0;
   const efforts = session.effort === null ? session.efforts : [...new Set([...session.efforts, session.effort])];
-  const targets = providers.filter(info => info.provider !== session.provider);
+  const targets = providers.filter(info => info.provider !== session.provider && info.enabled !== false);
+  const canSpawn = !!onRole && !session.parentId && !session.agentId;
 
   useLayoutEffect(() => { if (blocked) setConfirmBypass(false); }, [blocked]);
 
@@ -134,6 +148,19 @@ function ComposerBody({ session, onSettings, providers = [], providersKnown = pr
     if (!body || blocked || submitting.current || composer.hasAttempt(id) || tooLong) return;
     const parsed = parseComposerCommand(text);
     switch (parsed.type) {
+      case 'invalidRole':
+        composer.setFailure(id, { text: t('composer.roleUsage'), settings: false });
+        return;
+      case 'role':
+        if (!canSpawn) {
+          composer.setFailure(id, { text: t('role.spawnError.depth-limit'), settings: false });
+        } else {
+          composer.setFailure(id, null);
+          if (parsed.task !== undefined) onRole(parsed.name, parsed.task);
+          else if (parsed.name !== undefined) onRole(parsed.name);
+          else onRole();
+        }
+        return;
       case 'invalid':
         composer.setFailure(id, { text: t(body.startsWith('/new') ? 'composer.newUsage' : 'composer.handoffUsage'), settings: false });
         return;
@@ -216,6 +243,10 @@ function ComposerBody({ session, onSettings, providers = [], providersKnown = pr
           <details className="cmenu" ref={menu}>
             <summary aria-label={t('composer.menu')}>⋯</summary>
             <div className="cmenu-actions">
+              {canSpawn && <button type="button" className="btn" disabled={sending || blocked || !composer.connected} onClick={() => {
+                if (menu.current) menu.current.open = false;
+                onRole();
+              }}>{t('role.launch')}</button>}
               {targets.map(info => {
                 const failure = targetFailure(info.provider, info);
                 return <button key={info.provider} type="button" className="btn" disabled={sending || blocked || !!failure} title={failure?.text}

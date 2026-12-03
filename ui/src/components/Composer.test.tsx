@@ -76,6 +76,19 @@ test('provider commands keep their send route', async () => {
   expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlSend', sessionId: 'c1', text: '/compact' });
 });
 
+test('role command is local and preserves provider commands', async () => {
+  const onRole = vi.fn();
+  render(<LanguageContext.Provider value="tr"><Composer session={controlledSession()} onSettings={() => {}} onRole={onRole} /></LanguageContext.Provider>);
+  enter('/RoLe');
+  enter('/role Editor');
+  enter('/role Editor Update  the guide');
+  expect(onRole.mock.calls).toEqual([[], ['Editor'], ['Editor', 'Update  the guide']]);
+  expect(enter('/role invalid!').value).toBe('/role invalid!');
+  expect(screen.getByRole('alert').textContent).toContain('tek satırda kullan');
+  await act(async () => { enter('/compact'); });
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlSend', sessionId: 'c1', text: '/compact' });
+});
+
 test('the parser reserves only exact app command names', () => {
   expect(parseComposerCommand(' /handoff\tCLAUDE ')).toEqual({ type: 'handoff', provider: 'claude' });
   for (const text of ['/new-project', '/handoff-now codex', '/NEW', 'explain /handoff']) {
@@ -83,7 +96,7 @@ test('the parser reserves only exact app command names', () => {
   }
 });
 
-test.each(['/handoff\ncodex', '/new\n', '/new\r\nextra'])('multiline text %j is sent to the provider', async text => {
+test.each(['/handoff\ncodex', '/new\n', '/new\r\nextra', '/role\neditor'])('multiline text %j is sent to the provider', async text => {
   const onNew = vi.fn();
   render(<Composer session={controlledSession()} providers={[codex]} onSettings={() => {}} onNew={onNew} />);
   await act(async () => { enter(text); });

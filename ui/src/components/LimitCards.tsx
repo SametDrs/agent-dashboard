@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { Limits, LimitWindow, Provider } from '@shared/types';
+import type { Limits, LimitWindow, Provider, ServerSettings } from '@shared/types';
 import { Mascot } from '../mascots';
 import { send } from '../coreStore';
 import { providerName } from './SessionGrid';
@@ -70,9 +70,10 @@ interface LimitCardsProps {
   connected: boolean;
   claudeActive: boolean;
   codexActive: boolean;
+  enabledProviders?: ServerSettings['enabledProviders'];
 }
 
-export function LimitCards({ limits, now, threshold, agyIntervalMin, connected, claudeActive, codexActive }: LimitCardsProps) {
+export function LimitCards({ limits, now, threshold, agyIntervalMin, connected, claudeActive, codexActive, enabledProviders }: LimitCardsProps) {
   const t = useT();
   const { claude, codex, agy } = limits;
   const claudeAge = age(claude.updatedAt, now);
@@ -83,18 +84,18 @@ export function LimitCards({ limits, now, threshold, agyIntervalMin, connected, 
 
   return (
     <section className="limits">
-      <LimitCard provider="claude" subtitle="Max" now={now} threshold={threshold}
+      {enabledProviders?.claude !== false && <LimitCard provider="claude" subtitle="Max" now={now} threshold={threshold}
         rows={ [[t('limits.fiveHour'), claude.fiveHour], [t('limits.weekly'), claude.weekly]] }
-        source={`${t('limits.sourceClaude')}${staleLabel(claudeAge, !connected || !claudeActive, t)}`} />
-      <LimitCard provider="codex" subtitle="GPT" now={now} threshold={threshold}
+        source={`${t('limits.sourceClaude')}${staleLabel(claudeAge, !connected || !claudeActive, t)}`} />}
+      {enabledProviders?.codex !== false && <LimitCard provider="codex" subtitle="GPT" now={now} threshold={threshold}
         rows={ [[t('limits.fiveHour'), codex.fiveHour], [t('limits.weekly'), codex.weekly]] }
-        source={`${t('limits.sourceCodex')}${codexCurrent && codexAge !== null ? t('limits.live') : staleLabel(codexAge, !codexCurrent, t)}`} />
-      <LimitCard provider="agy" subtitle="Antigravity" now={now} threshold={threshold}
+        source={`${t('limits.sourceCodex')}${codexCurrent && codexAge !== null ? t('limits.live') : staleLabel(codexAge, !codexCurrent, t)}`} />}
+      {enabledProviders?.agy !== false && <LimitCard provider="agy" subtitle="Antigravity" now={now} threshold={threshold}
         rows={ [[t('limits.geminiFive'), agy.geminiFiveHour], [t('limits.geminiWeek'), agy.geminiWeekly], [t('limits.argonWeek'), agy.argonWeekly]] }
         sourceTitle={agy.error === null ? undefined : agyErrorMessage(agy.error, t)}
         source={<>{t('limits.sourceAgy')}{agyStale ? staleLabel(agyAge, true, t) : agyAge !== null && t('limits.ago', { m: agyAge })}{' '}
           <button type="button" aria-label={t('limits.refresh')} disabled={!connected} onClick={() => send({ type: 'refreshAgy' })}
-            style={{ background: 'none', border: 0, color: 'inherit', cursor: 'pointer' }}>⟳</button></>} />
+            style={{ background: 'none', border: 0, color: 'inherit', cursor: 'pointer' }}>⟳</button></>} />}
     </section>
   );
 }

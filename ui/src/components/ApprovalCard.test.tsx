@@ -17,6 +17,18 @@ function approval(patch: Partial<PendingApproval> = {}): PendingApproval {
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+test('spawn approval shows role details and permits only a one-shot decision', async () => {
+  render(<ApprovalCard approval={approval({ kind: 'spawn', spawn: { agentId: 'child', role: 'reviewer', provider: 'codex',
+    model: 'gpt-5', effort: 'high', taskPreview: 'Review the guide', reason: ['threshold', 'capacity'] } })} />);
+  for (const value of ['reviewer', 'Codex', 'gpt-5', 'high', 'Review the guide']) expect(screen.getByText(value)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Allow for this session' })).toBeNull();
+  const button = screen.getByRole('button', { name: 'Approve' });
+  fireEvent.click(button);
+  await waitFor(() => expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlApprove', sessionId: 'c1', approvalId: 'a1', answer: { decision: 'allow' } }));
+  fireEvent.click(button);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
 test('tool card sends allow/allowSession/deny with reason', () => {
   render(<ApprovalCard approval={approval()} />);
   expect(screen.getByText('rm -rf build')).toBeTruthy();

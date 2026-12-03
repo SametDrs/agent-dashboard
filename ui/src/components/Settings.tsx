@@ -1,12 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { EventKind, ServerSettings } from '@shared/types';
+import type { EventKind, Provider, RoleView, ServerSettings, SpawnApprovalMode } from '@shared/types';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import { beep, type SoundSettings } from '../sound';
 import { send } from '../coreStore';
 import { useT } from '../i18n';
 import type { MessageKey } from '../i18n';
+import { RoleSettings } from './RoleSettings';
+import { providerName } from './SessionGrid';
 
 const settingsEchoTimeout = 3000;
+const providers: Provider[] = ['claude', 'codex', 'agy'];
+const approvalModes: SpawnApprovalMode[] = ['never', 'threshold', 'always'];
 const soundEvents: [EventKind, MessageKey][] = [
   ['done', 'settings.ev.done'], ['err', 'settings.ev.err'], ['stuck', 'settings.ev.stuck'], ['limit', 'settings.ev.limit'],
 ];
@@ -14,6 +18,7 @@ const soundEvents: [EventKind, MessageKey][] = [
 interface SettingsProps {
   settings: ServerSettings | null;
   connected: boolean;
+  roles?: RoleView[];
   sound: SoundSettings;
   onSoundChange: (sound: SoundSettings) => void;
   onClose: () => void;
@@ -66,10 +71,11 @@ function SettingInput({ id, label, value, disabled, min, max, step, allowEmpty, 
 }
 
 function sameSettings(a: ServerSettings, b: ServerSettings) {
-  return (Object.keys(a) as (keyof ServerSettings)[]).every(key => a[key] === b[key]);
+  return (Object.keys(a) as (keyof ServerSettings)[]).every(key => key === 'enabledProviders'
+    ? providers.every(provider => a.enabledProviders?.[provider] === b.enabledProviders?.[provider]) : a[key] === b[key]);
 }
 
-export function Settings({ settings, connected, sound, onSoundChange, onClose, onUsage }: SettingsProps) {
+export function Settings({ settings, connected, roles = [], sound, onSoundChange, onClose, onUsage }: SettingsProps) {
   const t = useT();
   const pending = useRef<ServerSettings[]>([]);
   const latestSettings = useRef(settings);
@@ -185,6 +191,38 @@ export function Settings({ settings, connected, sound, onSoundChange, onClose, o
             <SettingInput id="agypath" label={t('settings.agyPath')} value={fields.agyPath} disabled={serverDisabled} allowEmpty
               onCommit={input => update({ agyPath: input.value.trim() })} />
           </div>
+          <h5>{t('role.providers')}</h5>
+          {providers.map(provider => {
+            const id = `enable-${provider}`;
+            const name = providerName[provider];
+            return <div className="opt" key={provider}>
+              <label htmlFor={id}>{name}</label>
+              <Switch id={id} label={t('role.enableProvider', { provider: name })} value={fields.enabledProviders?.[provider] !== false}
+                disabled={serverDisabled} onChange={enabled => update({ enabledProviders: {
+                  ...DEFAULT_SETTINGS.enabledProviders, ...fields.enabledProviders, [provider]: enabled,
+                } })} />
+            </div>;
+          })}
+          <h5>{t('role.children')}</h5>
+          <div className="opt">
+            <label htmlFor="native-subagents">{t('role.nativeSetting')}</label>
+            <Switch id="native-subagents" label={t('role.nativeSetting')} value={fields.nativeSubagents ?? DEFAULT_SETTINGS.nativeSubagents}
+              disabled={serverDisabled} onChange={nativeSubagents => update({ nativeSubagents })} />
+          </div>
+          <div className="opt">
+            <label htmlFor="spawn-approval-mode">{t('role.approvalMode')}</label>
+            <select id="spawn-approval-mode" disabled={serverDisabled} value={fields.spawnApprovalMode ?? DEFAULT_SETTINGS.spawnApprovalMode}
+              onChange={event => update({ spawnApprovalMode: event.currentTarget.value as SpawnApprovalMode })}>
+              {approvalModes.map(mode => <option key={mode} value={mode}>{t(`role.mode.${mode}`)}</option>)}
+            </select>
+          </div>
+          <div className="opt">
+            <label htmlFor="concurrent-agent-limit">{t('role.concurrentLimit')}</label>
+            <SettingInput id="concurrent-agent-limit" label={t('role.concurrentLimit')} min={1} max={20} disabled={serverDisabled}
+              value={fields.concurrentAgentLimit ?? DEFAULT_SETTINGS.concurrentAgentLimit}
+              onCommit={input => update({ concurrentAgentLimit: input.valueAsNumber })} />
+          </div>
+          <RoleSettings roles={roles} disabled={serverDisabled} />
           <h5>{t('settings.data')}</h5>
           <button type="button" className="opt opt-link" onClick={onUsage}>
             <span>{t('settings.usage')}<small>{t('settings.usageHint')}</small></span><span className="r">›</span>

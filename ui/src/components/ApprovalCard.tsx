@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ApprovalAnswer, PendingApproval, Provider, Question } from '@shared/types';
 import { request } from '../coreStore';
 import { useT } from '../i18n';
@@ -134,23 +134,26 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState('');
   const [failure, setFailure] = useState<Failure | null>(null);
+  const answering = useRef(false);
   const { kind } = approval;
+  const spawn = kind === 'spawn' ? approval.spawn : undefined;
   const questions = kind === 'question' ? (approval.questions ?? []) : [];
   const shell = parseShell(approval);
   const edit = parseEdit(approval);
 
   async function answer(body: ApprovalAnswer) {
-    if (busy || reasonTooLong) return;
+    if (answering.current || reasonTooLong) return;
+    answering.current = true;
     setBusy(true);
     setFailure(null);
     const failed = await runCommand(() => request({ type: 'ctlApprove', sessionId: approval.sessionId, approvalId: approval.id, answer: body }), t);
     // On success stay disabled: the ctl update removes this card. A failed reply or a timeout re-enables it.
-    if (failed) { setFailure(failed); setBusy(false); }
+    if (failed) { answering.current = false; setFailure(failed); setBusy(false); }
   }
 
   const reasonTooLong = reason.trim().length > maxText;
   const deny = () => answer(reason.trim() ? { decision: 'deny', message: reason.trim() } : { decision: 'deny' });
-  const title = kind === 'plan'
+  const title = kind === 'spawn' ? t('role.approval.title') : kind === 'plan'
     ? t('approval.plan')
     : kind === 'question'
       ? (provider ? t('approval.question', { provider: providerName[provider] }) : t('approval.questionGeneric'))
@@ -159,7 +162,17 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
   return (
     <div className={`approval ${kind}`} role="group" aria-label={title}>
       <div className="atitle">{title}</div>
-      {kind !== 'plan' && approval.summary && !shell && <div className="asummary">{approval.summary}</div>}
+      {kind !== 'plan' && !spawn && approval.summary && !shell && <div className="asummary">{approval.summary}</div>}
+      {spawn && <>
+        <dl className="spawn-details">
+          <div><dt>{t('role.pick')}</dt><dd>{spawn.role}</dd></div>
+          <div><dt>{t('new.provider')}</dt><dd>{providerName[spawn.provider]}</dd></div>
+          <div><dt>{t('composer.model')}</dt><dd>{spawn.model ?? t('chat.default')}</dd></div>
+          <div><dt>{t('composer.effort')}</dt><dd>{spawn.effort ?? t('chat.default')}</dd></div>
+        </dl>
+        <p className="asummary">{spawn.taskPreview}</p>
+        <p className="cmuted">{spawn.reason.map(reason => t(`role.approval.${reason}`)).join(' · ')}</p>
+      </>}
       {shell && (
         <div className="ashell">
           {shell.command && <pre className="ashell-cmd">{shell.command}</pre>}
@@ -184,6 +197,8 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
       {failure && <div className="cerr" role="alert">{failure.text}</div>}
       <div className="cbar">
         {kind === 'tool' && <button type="button" className="btn primary" disabled={busy} onClick={() => void answer({ decision: 'allow' })}>{t('approval.allow')}</button>}
+        {spawn && <button type="button" className="btn primary" disabled={busy}
+          onClick={() => void answer({ decision: 'allow' })}>{t('role.approval.approve')}</button>}
         {kind === 'tool' && approval.canAllowSession && <button type="button" className="btn" disabled={busy} onClick={() => void answer({ decision: 'allowSession' })}>{t('approval.allowSession')}</button>}
         {kind === 'plan' && <button type="button" className="btn primary" disabled={busy} onClick={() => void answer({ decision: 'allow' })}>{t('approval.approvePlan')}</button>}
         {kind !== 'question' || !questions.length ? null : <span className="cspace" />}

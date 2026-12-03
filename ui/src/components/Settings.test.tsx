@@ -1,11 +1,14 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
+import type { RoleView } from '@shared/types';
 import { DEFAULT_SOUND } from '../sound';
-import { send } from '../coreStore';
+import { request, send } from '../coreStore';
+import { LanguageContext } from '../i18n';
 import { Settings } from './Settings';
+import { RoleLauncher } from './RoleLauncher';
 
-vi.mock('../coreStore', () => ({ send: vi.fn() }));
+vi.mock('../coreStore', () => ({ send: vi.fn(), request: vi.fn(async () => ({ type: 'ctlReply', requestId: 1, ok: true })) }));
 
 const snapshot = { ...DEFAULT_SETTINGS, projectsRoot: 'C:/original' };
 const props = { connected: true, sound: DEFAULT_SOUND, onSoundChange: vi.fn(), onClose: vi.fn(), onUsage: vi.fn() };
@@ -18,6 +21,30 @@ function editRoot(value: string) {
 }
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); });
+
+test('Settings shows disabled and unsupported roles without offering them for spawn', async () => {
+  const input = { name: 'editor', provider: 'claude', model: 'sonnet', effort: 'high', instructions: 'Update docs',
+    allowedTools: ['Read'], permissionMode: 'ask', workingFolder: 'shared', appearanceId: 'pixel' } as const;
+  const disabled: RoleView = { ...input, allowedTools: ['Read'], id: 'r1', inactiveReason: 'provider-disabled' };
+  const unsupported: RoleView = { ...disabled, id: 'r2', name: 'reviewer', inactiveReason: 'unsupported-role-policy' };
+  const roles = [disabled, unsupported];
+  const view = render(<Settings {...props} settings={snapshot} roles={roles} />);
+  expect(screen.getByText('Provider is disabled.')).toBeTruthy();
+  expect(screen.getByText('The provider cannot apply this role’s restrictions.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit editor' }));
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Model' }).value).toBe('sonnet');
+  expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Appearance' }).value).toBe('pixel');
+  fireEvent.change(screen.getByRole('textbox', { name: 'Instructions' }), { target: { value: 'Refresh docs' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save role' })); });
+  expect(request).toHaveBeenCalledWith({ type: 'ctlRoleSave', id: 'r1', role: { ...input, instructions: 'Refresh docs' } });
+  view.rerender(<LanguageContext.Provider value="tr"><Settings {...props} settings={snapshot} roles={roles} /></LanguageContext.Provider>);
+  expect(screen.getByText('Sağlayıcı devre dışı.')).toBeTruthy();
+  expect(screen.getByText('Sağlayıcı bu rolün kısıtlamalarını uygulayamıyor.')).toBeTruthy();
+  view.unmount();
+  render(<RoleLauncher sessionId="c1" roles={roles} onClose={() => {}} />);
+  expect(within(screen.getByRole('dialog')).getByText('No active roles are available.')).toBeTruthy();
+  expect(screen.queryByRole('option', { name: /editor|reviewer/ })).toBeNull();
+});
 
 test('sends the trimmed projects root and keeps its matching echo', () => {
   vi.useFakeTimers();

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import type { ControlledSession, Workspace } from '@shared/types';
+import type { ControlledSession, ServerSettings, Workspace } from '@shared/types';
 import { request } from '../coreStore';
 import type { CtlRequest } from '../coreStore';
 import { useT } from '../i18n';
@@ -12,6 +12,7 @@ interface WorkspaceBarProps {
   workspaces: Workspace[];
   controlled: ControlledSession[];
   connected: boolean;
+  enabledProviders?: ServerSettings['enabledProviders'];
   workspaceId: string | null;
   sessionId: string | null;
   onWorkspace: (workspaceId: string) => void;
@@ -37,7 +38,8 @@ function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
   tabs[next].click();
 }
 
-export function WorkspaceBar({ workspaces, controlled, connected, workspaceId, sessionId, onWorkspace, onSession, onNew, onHistory }: WorkspaceBarProps): React.JSX.Element {
+export function WorkspaceBar({ workspaces, controlled, connected, enabledProviders, workspaceId, sessionId,
+  onWorkspace, onSession, onNew, onHistory }: WorkspaceBarProps): React.JSX.Element {
   const t = useT();
   const [editor, setEditor] = useState<WorkspaceEditor | null>(null);
   const [busy, setBusy] = useState(false);
@@ -46,9 +48,12 @@ export function WorkspaceBar({ workspaces, controlled, connected, workspaceId, s
   const folders = workspaces.filter(item => !item.archived);
   const workspace = folders.find(item => item.id === workspaceId);
   const sessions = controlled.filter(item => item.endedAt === null);
-  const tabs = workspace ? sessions.filter(item => item.workspaceId === workspace.id) : [];
+  const tabs = workspace ? sessions.filter(item => item.workspaceId === workspace.id && !item.parentId && enabledProviders?.[item.provider] !== false) : [];
   const pendingCounts = new Map<string, number>();
+  const pendingByRoot = new Map<string, number>();
   for (const item of sessions) {
+    const rootId = item.parentId ?? item.id;
+    pendingByRoot.set(rootId, (pendingByRoot.get(rootId) ?? 0) + item.pending.length);
     if (item.workspaceId === null) continue;
     pendingCounts.set(item.workspaceId, (pendingCounts.get(item.workspaceId) ?? 0) + item.pending.length);
   }
@@ -172,14 +177,15 @@ export function WorkspaceBar({ workspaces, controlled, connected, workspaceId, s
             const title = item.title || projectName(item.cwd);
             const status = t(`chat.status.${item.status}`);
             const selected = item.id === sessionId;
+            const pending = pendingByRoot.get(item.id) ?? 0;
             return <button type="button" role="tab" className="workspace-tab" key={item.id} id={`workspace-session-${item.id}`}
               aria-selected={selected} aria-controls={sessionId === null ? undefined : 'workspace-session-panel'}
               tabIndex={selected || (sessionId === null && index === 0) ? 0 : -1}
-              aria-label={`${title} · ${providerName[item.provider]} · ${status}${pendingLabel(item.pending.length)}`}
+              aria-label={`${title} · ${providerName[item.provider]} · ${status}${pendingLabel(pending)}`}
               title={title} onClick={() => onSession(item.id)}>
               <Mascot provider={item.provider} size={24} />
               <span className="workspace-tab-title">{title}<small>{status}</small></span>
-              {item.pending.length > 0 && <span className="workspace-count" aria-hidden="true">{item.pending.length}</span>}
+              {pending > 0 && <span className="workspace-count" aria-hidden="true">{pending}</span>}
             </button>;
           })}
         </div>

@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 Task 8: roles UI
+
+- Commit: see git log: feat: add roles UI, child agent tree and /role.
+- Writer: Codex Sol high. Review: Neon high (single, in parallel with the Task 7 fix round).
+- Deviation: `NewSession` hides disabled providers.
+- Tests: targeted UI suites 186 passed; `npx tsc -b` clean. Full suite and e2e deferred to phase end.
+
 ## 2026-12-04 — Phase 5 Task 7: Dashboard MCP tools
 
 - Commit: see git log: feat: add Dashboard MCP tools for child agents.

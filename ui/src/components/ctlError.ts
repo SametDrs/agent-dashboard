@@ -14,6 +14,10 @@ function isProvider(value: string | undefined): value is Provider {
 
 /** Text for a failed ctlReply. Core's `detail` is appended as plain text when present. */
 export function replyErrorText(reply: CtlReplyMsg, t: T) {
+  if (reply.spawnError === 'provider-disabled' || reply.spawnError === 'depth-limit' ||
+      reply.spawnError === 'unsupported-role-policy' || reply.spawnError === 'worktree-unavailable') {
+    return t(`role.spawnError.${reply.spawnError}`);
+  }
   if (reply.error === 'busy' && reply.detail === 'running-elsewhere') return t('external.live');
   if (reply.error === 'cli-not-found' && isProvider(reply.detail)) {
     return t('ctl.error.cli-not-found-provider', { provider: providerName[reply.detail] });

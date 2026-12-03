@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import type { ReactNode } from 'react';
 import { send, useCore } from '../coreStore';
 import { useT } from '../i18n';
 import { ApprovalCard } from './ApprovalCard';
@@ -19,11 +20,15 @@ interface ChatViewProps {
   onSettings: () => void;
   onNew?: () => void;
   onHandoff?: (sessionId: string) => void;
+  onRole?: (name?: string, task?: string) => void;
+  onParent?: () => void;
+  onDiff?: () => void;
+  children?: ReactNode;
 }
 
-export function ChatView({ sessionId, onSettings, onNew, onHandoff }: ChatViewProps) {
+export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onParent, onDiff, children }: ChatViewProps) {
   const t = useT();
-  const { controlled, chat, connected, snapshotEpoch, providers } = useCore();
+  const { controlled, chat, connected, snapshotEpoch, providers, settings } = useCore();
   const session = controlled.find(item => item.id === sessionId);
   const state = chat[sessionId];
   const items = state?.items ?? [];
@@ -63,6 +68,8 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff }: ChatViewPr
           <div className="chathead-title">
             <h2>{session.title || projectName(session.cwd)}</h2>
             <span className={`badge pbadge ${session.provider}`}>{providerName[session.provider]}</span>
+            {onParent && <button type="button" className="btn" onClick={onParent}>{t('role.backToParent')}</button>}
+            {onDiff && <button type="button" className="btn" onClick={onDiff}>{t('role.viewDiff')}</button>}
           </div>
           <div className="meta">
             <span title={session.cwd}>{projectName(session.cwd)}</span>
@@ -77,7 +84,10 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff }: ChatViewPr
             {session.costUsd != null && <span>{t('chat.cost')} <b>${session.costUsd.toFixed(4)}</b></span>}
           </div>
         </div>
+        {!session.parentId && session.orchestration && session.orchestration !== 'available' && session.orchestration !== 'child-session' &&
+          <p className="cmuted orchestration-status">{t(`role.mcp.${session.orchestration}`)}</p>}
       </header>
+      {children}
       <div className="chatscroll" ref={scroller} role="log" aria-label={t('chat.messages')}
         onScroll={event => {
           const el = event.currentTarget;
@@ -95,7 +105,9 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff }: ChatViewPr
       <div className="chat-approvals" data-slot="approvals" aria-label={t('chat.approvals')}>
         {session.pending.map(approval => <ApprovalCard key={approval.id} approval={approval} provider={session.provider} />)}
       </div>
-      <Composer key={sessionId} session={session} onSettings={onSettings} providers={providers} providersKnown={connected} onNew={onNew} onHandoff={onHandoff} />
+      <Composer key={sessionId} session={session} onSettings={onSettings}
+        providers={providers.filter(info => settings?.enabledProviders?.[info.provider] !== false)} providersKnown={connected}
+        onNew={onNew} onHandoff={onHandoff} onRole={onRole} />
     </section>
   );
 }

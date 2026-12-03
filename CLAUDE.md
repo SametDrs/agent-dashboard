@@ -35,6 +35,7 @@ Layout after phase 1 Task 5.
   - `AD_E2E=1` enables main-process test hooks (`AD_E2E_HOME`, `AD_E2E_CLAUDE_COMMAND` → core `--claude-command`, `globalThis.__corePid`, `__coreSnapshot`)
 - `ui/src/` — React 18 renderer: `App.tsx`, `coreStore.ts` (state store over `window.core`), `i18n/` (en/tr dictionaries, `useT`), `components/`, `sound.ts`, `mascots`, `styles.css`
   - controlled sessions: `components/NewSession`, `ChatView` (+ `ChatItems`), `Composer`, `BypassConfirm`, `ApprovalCard`; `coreStore` has `controlled`, `chat`, `request()`
+  - roles and child agents: `components/RoleSettings`, `RoleLauncher`, `ChildAgentTree`; `coreStore` tracks `roles` and `agentRuns`
 - `app/main/` — Electron main: `index.ts` (single instance, quit flow), `coreProcess.ts` (utilityProcess + Job Object, one restart), `window.ts` (sandboxed window, new MessageChannel per load)
 - `app/main/pickFolder.ts` — `pick-folder` IPC handler (top-frame check)
 - `app/preload/index.ts` — builds to CJS `out/preload/index.cjs`; exposes `window.core`

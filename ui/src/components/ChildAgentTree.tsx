@@ -1,0 +1,56 @@
+import type { Agent, AgentRunView, ControlledSession } from '@shared/types';
+import { useT } from '../i18n';
+import { providerName } from './SessionGrid';
+
+interface ChildAgentTreeProps {
+  parent: ControlledSession;
+  runs: AgentRunView[];
+  children: ControlledSession[];
+  native: Agent[];
+  selectedId: string;
+  onChild: (id: string) => void;
+  onNative: (id: string) => void;
+}
+
+export function ChildAgentTree({ parent, runs, children, native, selectedId, onChild, onNative }: ChildAgentTreeProps) {
+  const t = useT();
+  const ownedRuns = runs.filter(run => run.parentId === parent.id);
+  const ownedChildren = children.filter(child => child.parentId === parent.id);
+  const byId = new Map(ownedChildren.map(child => [child.id, child]));
+  const extra = ownedChildren.filter(child => !ownedRuns.some(run => run.sessionId === child.id || run.id === child.agentId));
+  const parentReaderId = parent.nativeId ? `${parent.provider}:${parent.nativeId}` : null;
+  const ownedNative = parentReaderId ? native.filter(agent => agent.sessionId === parentReaderId) : [];
+  if (!ownedRuns.length && !extra.length && !ownedNative.length) return null;
+
+  return <section className="child-agents" aria-label={t('role.children')}>
+    <h3>{t('role.children')}</h3>
+    <ul>
+      {ownedRuns.map(run => {
+        const child = run.sessionId ? byId.get(run.sessionId) : ownedChildren.find(item => item.agentId === run.id);
+        const selected = !!child && child.id === selectedId;
+        return <li key={run.id}>
+          <div className="child-agent-line">
+            {child ? <button type="button" className="btn" aria-current={selected || undefined}
+              onClick={() => onChild(child.id)}>{run.role}</button> : <strong>{run.role}</strong>}
+            <span>{providerName[run.provider]}</span>
+            <span>{t(`role.state.${run.state}`)}</span>
+          </div>
+          {run.taskPreview && <p>{run.taskPreview}</p>}
+          {run.error && <p className="cerr">{t(`role.failure.${run.error}`)}</p>}
+        </li>;
+      })}
+      {extra.map(child => <li key={child.id} className="child-agent-line">
+        <button type="button" className="btn" aria-current={child.id === selectedId || undefined}
+          onClick={() => onChild(child.id)}>{child.title || t('role.children')}</button>
+        <span>{providerName[child.provider]}</span>
+        <span>{t(`chat.status.${child.status}`)}</span>
+      </li>)}
+      {ownedNative.map(agent => <li key={agent.id} className="child-agent-line">
+        <button type="button" className="btn" onClick={() => onNative(agent.id)}>{agent.task || t('role.nativeTranscript')}</button>
+        <span>{providerName[agent.provider]}</span>
+        <span>{t(`status.${agent.status}`)}</span>
+        <span>{t('role.nativeTranscript')}</span>
+      </li>)}
+    </ul>
+  </section>;
+}
