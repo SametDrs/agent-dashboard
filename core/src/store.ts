@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type {
-  ProviderInfo, RoleView, Workspace,
+  AgentRunView, ProviderInfo, RoleView, Workspace,
   Agent, AgentStatus, ControlledSession, DailyTokens, EventText, LimitKey, Limits, LimitWindow, ServerMsg, ServerSettings, Session,
 } from '../../shared/types';
 import { classifyExternalLiveness, isLivePid, SESSION_IDLE_MS } from './sessions/external';
@@ -54,6 +54,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
     private readonly readProviders: () => ProviderInfo[] = () => [],
     private readonly readWorkspaces: () => Workspace[] = () => [],
     private readonly readRoles?: (providers: ProviderInfo[]) => RoleView[],
+    private readonly readAgentRuns: () => AgentRunView[] = () => [],
   ) { super(); }
 
   private readonly sessions = new Map<string, SessionRecord>();
@@ -127,6 +128,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
       type: 'snapshot',
       sessions: Array.from(this.sessions.values(), ({ session }) => session),
       agents: Array.from(this.agents.values(), ({ agent }) => agent),
+      agentRuns: this.readAgentRuns(),
       limits: this.limits,
       daily: this.readDaily(),
       settings: this.settings,

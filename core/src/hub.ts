@@ -53,7 +53,7 @@ const pageSize = 500;
 const maxSubscriptions = 64;
 const recentFolderLimit = 10;
 type WorkspaceCommand = Extract<CtlClientMsg, { type: `ctlWorkspace${string}` | 'ctlHistoryResume' }>;
-type RoleCommand = Extract<CtlClientMsg, { type: `ctlRole${string}` }>;
+type RoleCommand = Extract<CtlClientMsg, { type: 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete' }>;
 
 function lowerBound(lines: ConvLine[], seq: number) {
   let lo = 0, hi = lines.length;
@@ -124,6 +124,7 @@ export class CoreHub {
     this.store = new Store(
       () => this.daily?.last7(localDay(Date.now())) ?? [], () => this.manager?.list() ?? [], () => this.providerInfos(),
       () => this.workspaces?.list() ?? [], providers => this.roleViews(providers),
+      () => this.manager?.listAgentRuns() ?? [],
     );
   }
 
@@ -501,6 +502,20 @@ export class CoreHub {
         case 'ctlRoleDelete':
           answer(this.roleReply(msg));
           return;
+        case 'ctlRoleSpawn': {
+          const { sessionId, requestId, role, task } = msg;
+          const result = manager.requestRoleSpawn({ parentId: sessionId, source: 'renderer' }, role, task);
+          if (result.ok) {
+            answer({ type: 'ctlReply', requestId, ok: true, sessionId, agentId: result.id });
+          } else {
+            const spawnError = result.error;
+            const error = spawnError === 'provider-disabled' ? 'cli-not-found'
+              : spawnError === 'depth-limit' || spawnError === 'unsupported-role-policy' || spawnError === 'worktree-unavailable'
+                ? 'unsupported' : spawnError;
+            answer({ type: 'ctlReply', requestId, ok: false, error, ...(error !== spawnError && { spawnError }) });
+          }
+          return;
+        }
         case 'ctlWorkspaceList':
         case 'ctlWorkspaceRecent':
         case 'ctlWorkspaceAdd':
@@ -637,6 +652,9 @@ export class CoreHub {
     this.manager = new SessionManager({
       repo: createSessionRepo(this.db),
       agents: createAgentRepo(this.db),
+      roles: () => this.roleViews(),
+      spawnSettings: () => this.settings!,
+      agentRunChanged: agent => this.broadcast({ type: 'agentRun', agent }),
       workspaces: this.workspaces,
       workspaceChanged: this.publishWorkspaces,
       adapters: { claude: () => this.adapterFor('claude'), codex: () => this.adapterFor('codex'), agy: () => this.adapterFor('agy') },

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import type { ChatItem, ControlledSession, HandoffDoneMsg, Provider, ProviderCapabilities, Role } from '../../shared/types';
+import type { ChatItem, ControlledSession, HandoffDoneMsg, Provider, ProviderCapabilities, Role, SpawnApprovalMode } from '../../shared/types';
 import { openAppDb, type AppDb } from '../src/db';
 import { NeedsRestartError, type AdapterEvent, type ApprovalAnswer, type PermissionMode, type ProviderAdapter, type ProviderSession, type StartOptions } from '../src/providers/types';
 import type { ExternalSessionSnapshot } from '../src/sessions/external';
@@ -188,6 +188,344 @@ const childRole: Role = {
   id: 'role', name: 'reviewer', provider: 'claude', model: null, effort: null, instructions: 'Review changes.',
   allowedTools: null, permissionMode: 'plan', workingFolder: 'shared', appearanceId: null,
 };
+
+async function spawnSetup(mode: SpawnApprovalMode = 'never', limit = 5, role: Role = childRole) {
+  const fake = fakeAdapter();
+  const agents = createAgentRepo(db);
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined, undefined, {
+    agents, roles: () => [{ ...role, inactiveReason: null }],
+    spawnSettings: () => ({ spawnApprovalMode: mode, concurrentAgentLimit: limit }),
+  });
+  const parentId = await created(manager);
+  const parent = fake.last();
+  parent.init(parentId);
+  return { fake, agents, manager, parent, parentId, caller: { parentId, source: 'renderer' as const } };
+}
+
+test('returns the reservation id before approval and start', async () => {
+  const { manager, fake, agents, parent, caller, parentId } = await spawnSetup('always');
+  let unblock!: () => void;
+  const blocked = new Promise<void>(resolve => { unblock = resolve; });
+  const start = manager.startRoleChild.bind(manager);
+  const launch = vi.spyOn(manager, 'startRoleChild').mockImplementationOnce(async (id, signal) => {
+    await blocked;
+    return start(id, signal);
+  });
+  const gated = manager.requestRoleSpawn(caller, 'Reviewer', 'Review the change');
+  expect(gated).toMatchObject({ ok: true, state: 'pending-approval' });
+  if (!gated.ok) throw new Error(gated.error);
+  expect(agents.get(gated.id)).toMatchObject({ sessionId: null, parentId });
+  const card = lastState(parentId).pending[0];
+  expect(card).toMatchObject({ kind: 'spawn', spawn: { agentId: gated.id, reason: ['always'] } });
+  expect(fake.starts).toHaveLength(1);
+  expect(manager.approve(parentId, card.id, { decision: 'allowSession' })).toBe('invalid-input');
+  expect(manager.approve(parentId, card.id, { decision: 'allow' })).toBeNull();
+  expect(manager.approve(parentId, card.id, { decision: 'allow' })).toBeNull();
+  try {
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
+    expect(agents.get(gated.id)).toMatchObject({ state: 'starting', sessionId: null });
+    expect(fake.starts).toHaveLength(1);
+  } finally {
+    unblock();
+  }
+  await vi.waitFor(() => expect(agents.get(gated.id)).toMatchObject({ state: 'running' }));
+  expect(fake.last().sent).toEqual(['Review the change']);
+  expect(parent.responses).toEqual([]);
+
+  const ungated = await spawnSetup();
+  const started = ungated.manager.requestRoleSpawn(ungated.caller, 'reviewer', 'Start now');
+  expect(started).toMatchObject({ ok: true, state: 'starting' });
+  if (!started.ok) throw new Error(started.error);
+  expect(ungated.agents.get(started.id)?.sessionId).toBeNull();
+  expect(ungated.fake.starts).toHaveLength(1);
+  await vi.waitFor(() => expect(ungated.fake.last().sent).toEqual(['Start now']));
+});
+
+test('the sixth reservation asks even in never mode', async () => {
+  const { manager, fake, agents, caller } = await spawnSetup();
+  const otherId = await created(manager);
+  fake.last().init(otherId);
+  const other = { parentId: otherId, source: 'renderer' as const };
+  fake.ctl.deadNext = true;
+  const starts = Array.from({ length: 5 }, () => manager.requestRoleSpawn(caller, 'reviewer', 'Review'));
+  expect(starts.every(start => start.ok && start.state === 'starting')).toBe(true);
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Over the parent limit')).toEqual({ ok: false, error: 'busy' });
+  const extra = manager.requestRoleSpawn(other, 'reviewer', 'Over the app threshold');
+  expect(extra).toMatchObject({ ok: true, state: 'pending-approval' });
+  if (!extra.ok) throw new Error(extra.error);
+  const card = lastState(otherId).pending[0];
+  expect(card.spawn).toMatchObject({ agentId: extra.id, reason: ['capacity'] });
+  await vi.waitFor(() => expect(agents.list().filter(run => run.state === 'failed')).toHaveLength(5));
+  fake.ctl.deadNext = false;
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Retry')).toMatchObject({ ok: true, state: 'starting' });
+  expect(manager.approve(otherId, card.id, { decision: 'deny' })).toBeNull();
+  expect(agents.get(extra.id)).toMatchObject({ state: 'cancelled', error: 'approval-denied', sessionId: null });
+});
+
+test('expires and cancels spawn approval without a CLI write', async () => {
+  const { manager, fake, agents, parent, parentId, caller } = await spawnSetup('always', 1);
+  vi.useFakeTimers();
+  try {
+    expect(manager.send(parentId, 'Parent turn')).toBeNull();
+    const reserve = () => {
+      const accepted = manager.requestRoleSpawn(caller, 'reviewer', 'Review');
+      if (!accepted.ok) throw new Error(accepted.error);
+      return { id: accepted.id, card: lastState(parentId).pending[0] };
+    };
+    const expiring = reserve();
+    parent.emit(result);
+    expect(lastState(parentId).pending).toEqual([expiring.card]);
+    vi.advanceTimersByTime(120_000);
+    expect(agents.get(expiring.id)).toMatchObject({ state: 'cancelled', error: 'approval-expired', sessionId: null });
+    expect(manager.approve(parentId, expiring.card.id, { decision: 'allow' })).toBeNull();
+    const stopped = reserve();
+    expect(await manager.interruptConfirmed(parentId)).toBeNull();
+    expect(agents.get(stopped.id)).toMatchObject({ state: 'cancelled' });
+    const exiting = reserve();
+    parent.emit({ type: 'exit', code: 1, stderrTail: '' });
+    expect(agents.get(exiting.id)).toMatchObject({ state: 'cancelled' });
+    const ending = reserve();
+    expect(manager.end(parentId)).toBeNull();
+    expect(manager.approve(parentId, ending.card.id, { decision: 'allow' })).toBe('ended');
+    expect(agents.get(ending.id)).toMatchObject({ state: 'cancelled' });
+    expect(lastState(parentId).pending).toEqual([]);
+    expect(strip(items(parentId)).filter(item => item.kind === 'approval')).toHaveLength(4);
+    expect(parent.responses).toEqual([]);
+    expect(fake.starts).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('binds approval and deferred startup to the root generation and releases the slot', async () => {
+  const { manager, fake, agents, parentId, caller } = await spawnSetup('never', 1, { ...childRole, permissionMode: 'bypass' });
+  const mcp = { parentId, generation: 1 };
+  const revoked = manager.requestRoleSpawn(mcp, 'reviewer', 'Review with bypass');
+  if (!revoked.ok) throw new Error(revoked.error);
+  expect(revoked.state).toBe('pending-approval');
+  const staleCard = lastState(parentId).pending[0];
+  manager.revokeRoleSpawns(parentId, mcp.generation);
+  expect(manager.approve(parentId, staleCard.id, { decision: 'allow' })).toBeNull();
+  expect(manager.requestRoleSpawn(mcp, 'reviewer', 'Revoked')).toEqual({ ok: false, error: 'ended' });
+  expect(agents.get(revoked.id)).toMatchObject({ state: 'cancelled', sessionId: null });
+
+  const approved = manager.requestRoleSpawn(caller, 'reviewer', 'Cancelled during startup');
+  if (!approved.ok) throw new Error(approved.error);
+  expect(manager.approve(parentId, lastState(parentId).pending[0].id, { decision: 'allow' })).toBeNull();
+  expect(manager.restart(parentId)).toBeNull();
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(2));
+  expect(agents.get(approved.id)).toMatchObject({ state: 'cancelled', sessionId: null });
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Pending at shutdown')).toMatchObject({ ok: true });
+  await manager.closeAll();
+  expect(agents.list().map(run => run.state)).toEqual(['cancelled', 'cancelled', 'cancelled']);
+});
+
+test('disabling the child provider cancels the card and prevents a late launch', async () => {
+  const claude = fakeAdapter();
+  const codex = fakeAdapter({ provider: 'codex', capabilities: PICKS_ID });
+  const role = { ...childRole, provider: 'codex' as const, permissionMode: 'ask' as const };
+  const agents = createAgentRepo(db);
+  let inactiveReason: 'unsupported-role-policy' | null = 'unsupported-role-policy';
+  const manager = makeManagerWith({ claude: claude.adapter, codex: codex.adapter }, undefined, undefined, {
+    agents, roles: () => [{ ...role, inactiveReason }],
+    spawnSettings: () => ({ spawnApprovalMode: 'always', concurrentAgentLimit: 1 }),
+  });
+  const parentId = await created(manager);
+  const caller = { parentId, source: 'renderer' as const };
+  const reserve = () => manager.requestRoleSpawn(caller, 'reviewer', 'Review');
+  expect(reserve()).toEqual({ ok: false, error: 'unsupported-role-policy' });
+  expect(agents.list()).toEqual([]);
+  inactiveReason = null;
+  const accepted = reserve();
+  if (!accepted.ok) throw new Error(accepted.error);
+  const card = lastState(parentId).pending[0];
+  manager.setEnabledProviders({ claude: true, agy: true, codex: false });
+  expect(agents.get(accepted.id)).toMatchObject({ state: 'cancelled', error: 'provider-disabled' });
+  expect(manager.approve(parentId, card.id, { decision: 'allow' })).toBeNull();
+  expect(reserve()).toEqual({ ok: false, error: 'provider-disabled' });
+  expect(agents.list()).toHaveLength(1);
+  expect(codex.starts).toHaveLength(0);
+  manager.setEnabledProviders({ claude: true, agy: true, codex: true });
+  expect(reserve()).toMatchObject({ ok: true, state: 'pending-approval' });
+});
+
+test('a stale approval cannot revive a reservation already cancelled in storage', async () => {
+  const { manager, agents, fake, caller, parentId } = await spawnSetup('always', 1);
+  const accepted = manager.requestRoleSpawn(caller, 'reviewer', 'Review');
+  if (!accepted.ok) throw new Error(accepted.error);
+  const card = lastState(parentId).pending[0];
+  agents.update(accepted.id, { state: 'cancelled', error: 'cancelled' });
+  expect(manager.approve(parentId, card.id, { decision: 'allow' })).toBeNull();
+  expect(agents.get(accepted.id)).toMatchObject({ state: 'cancelled', sessionId: null });
+  expect(lastState(parentId).pending).toEqual([]);
+  expect(items(parentId)).toContainEqual(expect.objectContaining({ kind: 'approval', decision: 'cancelled' }));
+  await Promise.resolve();
+  expect(fake.starts).toHaveLength(1);
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Slot free')).toMatchObject({ ok: true });
+});
+
+test('uses the reserved role snapshot and releases capacity on child process exit', async () => {
+  const role = { ...childRole };
+  const { manager, agents, fake, caller, parentId } = await spawnSetup('always', 1, role);
+  const accepted = manager.requestRoleSpawn(caller, 'reviewer', 'First task');
+  if (!accepted.ok) throw new Error(accepted.error);
+  const card = lastState(parentId).pending[0];
+  role.permissionMode = 'bypass';
+  role.instructions = 'Updated after the reservation.';
+  expect(manager.approve(parentId, card.id, { decision: 'allow' })).toBeNull();
+  await vi.waitFor(() => expect(agents.get(accepted.id)?.state).toBe('running'));
+  expect(fake.starts[1].opts).toMatchObject({ permissionMode: childRole.permissionMode, sessionInstructions: childRole.instructions });
+  fake.last().init(agents.get(accepted.id)!.sessionId!);
+  fake.last().emit({ type: 'exit', code: 1, stderrTail: '' });
+  expect(agents.get(accepted.id)).toMatchObject({ state: 'failed', error: 'turn-failed' });
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Next task')).toMatchObject({ ok: true });
+});
+
+test('counts active and subsequent child turns and never allows a child to spawn', async () => {
+  const { manager, agents, fake, caller } = await spawnSetup('never', 1);
+  const accepted = manager.requestRoleSpawn(caller, 'reviewer', 'First task');
+  if (!accepted.ok) throw new Error(accepted.error);
+  await vi.waitFor(() => expect(agents.get(accepted.id)?.state).toBe('running'));
+  const sessionId = agents.get(accepted.id)!.sessionId!;
+  for (const source of [{ parentId: sessionId, source: 'renderer' as const }, { parentId: sessionId, generation: 1 }]) {
+    expect(manager.requestRoleSpawn(source, 'reviewer', 'Nested')).toEqual({ ok: false, error: 'depth-limit' });
+  }
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Busy')).toEqual({ ok: false, error: 'busy' });
+  fake.last().emit(result);
+  expect(manager.send(sessionId, 'Follow-up')).toBeNull();
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Still busy')).toEqual({ ok: false, error: 'busy' });
+  fake.last().emit(result);
+  manager.setEnabledProviders({ claude: false, agy: true, codex: true });
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Disabled')).toEqual({ ok: false, error: 'provider-disabled' });
+  expect(agents.list()).toHaveLength(1);
+  manager.setEnabledProviders({ claude: true, agy: true, codex: true });
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Slot free')).toMatchObject({ ok: true, state: 'starting' });
+  expect(manager.send(sessionId, 'Second follow-up')).toBe('busy');
+});
+
+test('holds capacity while a child resumes and publishes init inside a follow-up send', async () => {
+  const first = await spawnSetup('never', 1);
+  const accepted = first.manager.requestRoleSpawn(first.caller, 'reviewer', 'First task');
+  if (!accepted.ok) throw new Error(accepted.error);
+  await vi.waitFor(() => expect(first.agents.get(accepted.id)?.state).toBe('running'));
+  const childId = first.agents.get(accepted.id)!.sessionId!;
+  first.fake.last().init(childId);
+  first.fake.last().emit(result);
+  await first.manager.closeAll();
+
+  const resumed = fakeAdapter();
+  const start = resumed.adapter.start;
+  resumed.adapter.start = (opts, emit) => {
+    const proc = start(opts, emit) as FakeSession;
+    proc.init(opts.sessionId!);
+    return proc;
+  };
+  const reentrant = vi.fn();
+  const manager = makeManagerWith({ claude: resumed.adapter }, undefined, undefined, {
+    roles: () => [{ ...childRole, inactiveReason: null }],
+    spawnSettings: () => ({ spawnApprovalMode: 'never', concurrentAgentLimit: 1 }),
+    publish: state => {
+      if (state.id === childId && state.live && state.status === 'idle' && !reentrant.mock.calls.length) {
+        reentrant(manager.requestRoleSpawn(first.caller, 'reviewer', 'Parallel task'));
+      }
+    },
+  });
+  manager.load();
+  expect(manager.send(childId, 'Follow-up')).toBeNull();
+  expect(reentrant).toHaveBeenCalledExactlyOnceWith({ ok: false, error: 'busy' });
+  expect(resumed.last().sent).toEqual(['Follow-up']);
+});
+
+test('holds capacity when a child restart closes its old process', async () => {
+  const { manager, agents, fake, caller } = await spawnSetup('never', 1);
+  const accepted = manager.requestRoleSpawn(caller, 'reviewer', 'First task');
+  if (!accepted.ok) throw new Error(accepted.error);
+  await vi.waitFor(() => expect(agents.get(accepted.id)?.state).toBe('running'));
+  const child = fake.last();
+  const childId = agents.get(accepted.id)!.sessionId!;
+  child.init(childId);
+  const parallel = vi.fn();
+  const close = child.close.bind(child);
+  vi.spyOn(child, 'close').mockImplementationOnce(() => {
+    parallel(manager.requestRoleSpawn(caller, 'reviewer', 'Parallel task'));
+    return close();
+  });
+
+  expect(manager.restart(childId)).toBeNull();
+  expect(parallel).toHaveBeenCalledExactlyOnceWith({ ok: false, error: 'busy' });
+  expect(agents.list()).toHaveLength(1);
+});
+
+test('retires every pending card before Stop publishes any cancellation', async () => {
+  const fake = fakeAdapter();
+  const agents = createAgentRepo(db);
+  let lateApproval: (() => void) | undefined;
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined, undefined, {
+    agents, roles: () => [{ ...childRole, inactiveReason: null }],
+    spawnSettings: () => ({ spawnApprovalMode: 'always', concurrentAgentLimit: 2 }),
+    agentRunChanged: run => {
+      if (run.state === 'cancelled' && lateApproval) {
+        const approve = lateApproval;
+        lateApproval = undefined;
+        approve();
+      }
+    },
+  });
+  const parentId = await created(manager);
+  const caller = { parentId, source: 'renderer' as const };
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'First task').ok).toBe(true);
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Second task').ok).toBe(true);
+  const [first, second] = lastState(parentId).pending;
+  lateApproval = () => expect(manager.approve(parentId, second.id, { decision: 'allow' })).toBeNull();
+
+  expect(await manager.interruptConfirmed(parentId)).toBeNull();
+  expect(items(parentId).filter(item => item.kind === 'approval')).toEqual([
+    expect.objectContaining({ approvalId: first.id, decision: 'cancelled' }),
+    expect.objectContaining({ approvalId: second.id, decision: 'cancelled' }),
+  ]);
+  expect(agents.list().map(run => run.state)).toEqual(['cancelled', 'cancelled']);
+  expect(fake.starts).toHaveLength(1);
+});
+
+test('refuses a lease revoked during role resolution without reserving a slot', async () => {
+  const fake = fakeAdapter();
+  const agents = createAgentRepo(db);
+  let revoke: (() => void) | undefined;
+  const manager = makeManagerWith({ claude: fake.adapter }, undefined, undefined, {
+    agents, roles: () => {
+      revoke?.();
+      return [{ ...childRole, inactiveReason: null }];
+    },
+  });
+  const parentId = await created(manager);
+  fake.last().init(parentId);
+  const caller = { parentId, generation: 1 };
+  revoke = () => manager.revokeRoleSpawns(parentId, caller.generation);
+
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Stale task')).toEqual({ ok: false, error: 'ended' });
+  expect(agents.list()).toEqual([]);
+  expect(fake.starts).toHaveLength(1);
+});
+
+test('closes a child when the lease is revoked during its initial write', async () => {
+  const { manager, agents, fake, parentId, caller } = await spawnSetup('never', 1);
+  const start = fake.adapter.start.bind(fake.adapter);
+  vi.spyOn(fake.adapter, 'start').mockImplementationOnce((options, emit) => {
+    const child = start(options, emit);
+    vi.spyOn(child, 'send').mockImplementationOnce(() => {
+      manager.revokeRoleSpawns(parentId, 1);
+      return true;
+    });
+    return child;
+  });
+  const accepted = manager.requestRoleSpawn({ parentId, generation: 1 }, 'reviewer', 'First task');
+  if (!accepted.ok) throw new Error(accepted.error);
+
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(2));
+  expect(fake.last().closed).toBe(1);
+  expect(agents.get(accepted.id)).toMatchObject({ state: 'cancelled', error: 'cancelled' });
+  expect(manager.requestRoleSpawn(caller, 'reviewer', 'Replacement task')).toMatchObject({ ok: true, state: 'starting' });
+});
 
 function seedChild(parentId: string, id: string, role = childRole) {
   const agents = createAgentRepo(db);

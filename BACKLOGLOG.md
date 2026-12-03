@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 Task 6: spawn reservations and approval
+
+- Commit: see git log: feat: add spawn reservations and approval policy.
+- Writer: Codex Sol high (first run killed by host memory pressure, second run finished on the partial diff). Review: Neon high + reviewer-critical, blind, in parallel with the Task 5 fix round.
+- Tests: targeted suites 448 passed (spawnPolicy, sessionManager, hub, store, App, coreStore, boundary); `npx tsc -b` clean. Full suite deferred to phase end.
+
 ## 2026-12-04 — Phase 5 Task 5: child sessions and v6 agent_runs
 
 - Commit: see git log: feat: add child sessions and agent_runs.

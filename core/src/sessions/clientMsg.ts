@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { ClientMsg } from '../../../shared/types';
 import { effortSchema as effort, modelSchema as model, noNul, permissionModeSchema as permissionMode,
   providerSchema as provider, roleInputSchema } from '../roles/schema';
+import { spawnRoleName, spawnTask } from './spawnPolicy';
 
 export type CtlClientMsg = Extract<ClientMsg, { type: `ctl${string}` | `chat${string}` }>;
 
@@ -32,6 +33,7 @@ const schemas = {
   ctlRoleList: z.object({ type: z.literal('ctlRoleList'), requestId }),
   ctlRoleSave: z.object({ type: z.literal('ctlRoleSave'), requestId, id: roleId.nullable(), role: roleInputSchema }),
   ctlRoleDelete: z.object({ type: z.literal('ctlRoleDelete'), requestId, id: roleId }),
+  ctlRoleSpawn: z.object({ type: z.literal('ctlRoleSpawn'), sessionId, role: spawnRoleName, task: spawnTask, requestId }),
   ctlWorkspaceList: z.object({ type: z.literal('ctlWorkspaceList'), requestId }),
   ctlWorkspaceRecent: z.object({ type: z.literal('ctlWorkspaceRecent'), requestId }),
   ctlWorkspaceAdd: z.object({ type: z.literal('ctlWorkspaceAdd'), requestId, path: folderPath }),

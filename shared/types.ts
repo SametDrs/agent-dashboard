@@ -32,6 +32,10 @@ export interface ConvLine { seq: number; kind: 'sys'|'user'|'ai'|'tool'|'out'; t
 export interface FileDiff { path: string; added: number; removed: number; unified: string }
 export interface DailyTokens { day: string; claude: number; codex: number; agy: number } // day = 'YYYY-MM-DD' local
 export type SpawnApprovalMode = 'always' | 'threshold' | 'never';
+export type SpawnApprovalReason = 'always' | 'threshold' | 'capacity';
+export type SpawnError = 'invalid-input' | 'unknown-role' | 'provider-disabled' | 'cli-not-found'
+  | 'unsupported-role-policy' | 'worktree-unavailable' | 'unknown-session' | 'depth-limit'
+  | 'invalid-cwd' | 'ended' | 'busy' | 'spawn-failed';
 export type WorkingFolderMode = 'shared' | 'worktree';
 export interface RoleInput {
   name: string; provider: Provider; model: string | null; effort: string | null;
@@ -77,7 +81,7 @@ export type EventText =
 export const AGY_INCOMPLETE = 'agy:incomplete';
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings;
-      controlled: ControlledSession[]; providers: ProviderInfo[]; workspaces: Workspace[]; roles?: RoleView[] }
+      controlled: ControlledSession[]; providers: ProviderInfo[]; workspaces: Workspace[]; roles?: RoleView[]; agentRuns: AgentRunView[] }
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
   | { type: 'event'; kind: EventKind; msg: string /* JSON of EventText */; agentId: string | null }
@@ -90,6 +94,7 @@ export type ServerMsg =
   | { type: 'providers'; providers: ProviderInfo[] }
   | { type: 'workspaces'; workspaces: Workspace[] }
   | { type: 'roles'; roles: RoleView[] }
+  | { type: 'agentRun'; agent: AgentRunView }
   // Controlled sessions (phase 2). `ctl` carries the full current state of one session.
   | { type: 'ctl'; session: ControlledSession }
   // Chat timeline: reset = replace (chatSubscribe), older = prepend (chatOlder), neither = append.
@@ -103,7 +108,9 @@ export interface CtlReplyMsg {
   type: 'ctlReply'; requestId: number; sessionId?: string; detail?: string;
   ok: boolean; error?: CtlError;
   workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[]; history?: WorkspaceHistoryEntry[];
-  roleId?: string; roles?: RoleView[];
+  roleId?: string; roles?: RoleView[]; agentId?: string;
+  /** Spawn refusals outside the generic control error vocabulary carry their precise code here. */
+  spawnError?: SpawnError;
 }
 export type RoleCtlError = 'unknown-role' | 'role-name-taken';
 /** Server-initiated recovery has no client request ID (client IDs are non-negative). */
@@ -125,6 +132,7 @@ export type ClientMsg =
   | { type: 'ctlRoleList'; requestId: number }
   | { type: 'ctlRoleSave'; requestId: number; id: string | null; role: RoleInput }
   | { type: 'ctlRoleDelete'; requestId: number; id: string }
+  | { type: 'ctlRoleSpawn'; sessionId: string; role: string; task: string; requestId: number }
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.
   | { type: 'ctlCreate'; requestId: number; provider: Provider; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
   | { type: 'ctlHandoff'; requestId: number; sessionId: string; provider: Provider }
@@ -167,12 +175,16 @@ export interface ProviderCapabilities {
 /** `available` = the binary resolves now. Older snapshots omit `enabled` and imply true. */
 export interface ProviderInfo { provider: Provider; enabled?: boolean; available: boolean; efforts: string[]; capabilities: ProviderCapabilities }
 export interface PendingApproval {
-  id: string; sessionId: string; tool: string; kind: 'tool' | 'plan' | 'question';
+  id: string; sessionId: string; tool: string; kind: 'tool' | 'plan' | 'question' | 'spawn';
   summary: string; detail: string /* JSON, plan text or unified diff, ≤ 16 000 chars */; canAllowSession: boolean; createdAt: number;
   /** The provider's reason for requesting an edit approval. */
   reason?: string;
   /** Normalized questions (kind 'question'); the UI renders these, not the provider input. */
   questions?: Question[];
+  spawn?: {
+    agentId: string; role: string; provider: Provider; model: string | null; effort: string | null;
+    taskPreview: string; reason: SpawnApprovalReason[];
+  };
 }
 export interface Workspace {
   id: string; path: string; name: string; createdAt: number; lastUsedAt: number; archived: boolean;

@@ -535,6 +535,35 @@ async function createSession(client: Conn, requestId = 1) {
   return reply.sessionId!;
 }
 
+test('ctlRoleSpawn validates input and publishes its reservation and approval on reconnect', async () => {
+  await startClaudeHub('new-session.ndjson');
+  const client = await connect();
+  const { settings } = await client.next('snapshot');
+  const sessionId = await createSession(client);
+  client.send({ type: 'settings', settings: { ...settings, spawnApprovalMode: 'always' } });
+  await client.next('settings');
+  client.send({ type: 'ctlRoleSpawn', requestId: 2, sessionId, role: 'reviewer', task: ' ' });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: false, error: 'invalid-input' });
+  client.send({ type: 'ctlRoleSpawn', requestId: 3, sessionId, role: 'absent', task: 'Plan work' });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 3, ok: false, error: 'unknown-role' });
+  client.send({ type: 'ctlRoleSpawn', requestId: 4, sessionId, role: 'REVIEWER', task: 'Review work' });
+  const reply = await client.next('ctlReply');
+  expect(reply).toMatchObject({ requestId: 4, ok: true, agentId: expect.any(String) });
+  const reserved = await client.next('agentRun');
+  expect(reserved.agent).toMatchObject({ id: reply.agentId, parentId: sessionId, state: 'pending-approval' });
+  const snapshot = await (await connect()).next('snapshot');
+  expect(snapshot.agentRuns).toEqual([reserved.agent]);
+  const card = snapshot.controlled.find(session => session.id === sessionId)?.pending[0];
+  expect(card).toMatchObject({ kind: 'spawn', spawn: { agentId: reply.agentId } });
+  client.send({ type: 'ctlApprove', requestId: 5, sessionId, approvalId: card!.id, answer: { decision: 'deny' } });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 5, ok: true });
+  expect(await client.next('agentRun')).toMatchObject({ agent: { id: reply.agentId, state: 'cancelled', error: 'approval-denied' } });
+  client.send({ type: 'settings', settings: { ...settings, enabledProviders: { ...settings.enabledProviders, claude: false } } });
+  await client.next('settings');
+  client.send({ type: 'ctlRoleSpawn', requestId: 6, sessionId, role: 'reviewer', task: 'Review work' });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 6, ok: false, error: 'cli-not-found', spawnError: 'provider-disabled' });
+});
+
 test('ctlHandoff replies before completion and broadcasts the published target using Claude transcript fallback', async () => {
   let finishDiff!: (text: string | null) => void;
   vi.spyOn(handoffSummary, 'readWorkspaceDiffSummary').mockReturnValue(new Promise(resolve => { finishDiff = resolve; }));

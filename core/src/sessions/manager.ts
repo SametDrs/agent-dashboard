@@ -3,10 +3,10 @@
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import path from 'node:path';
-import { SELF_HANDOFF_REQUEST_ID } from '../../../shared/types';
+import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '../../../shared/types';
 import type {
-  AgentFailure, AgentState, ApprovalAnswer, ChatItem, ControlledSession, CtlError, CtlStatus, HandoffDoneMsg, PendingApproval, PermissionMode, Provider, ProviderCapabilities,
-  Question, WorkspaceHistoryEntry,
+  AgentFailure, AgentRunView, AgentState, ApprovalAnswer, ChatItem, ControlledSession, CtlError, CtlStatus, HandoffDoneMsg, PendingApproval, PermissionMode,
+  Provider, ProviderCapabilities, Question, RoleView, ServerSettings, SpawnError, WorkspaceHistoryEntry,
 } from '../../../shared/types';
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../providers/capabilities';
 import { boundedEditedFiles, NeedsRestartError, type AdapterEvent, type ApprovalAsk, type ProviderAdapter, type ProviderSession, type StartOptions } from '../providers/types';
@@ -14,10 +14,11 @@ import { lineDiff } from '../readers/claude';
 import { rolePolicy } from '../roles/policy';
 import { existingWorkspacePath, localTranscriptCwd, normalizeWorkspacePath } from '../workspaces/path';
 import type { WorkspaceRepo } from '../workspaces/repo';
-import type { AgentRepo, AgentRun } from './agentRepo';
+import { agentTaskPreview, type AgentRepo, type AgentRun } from './agentRepo';
 import { hasForeignSessionProcess, resumeLivenessError, type ExternalSessionMetadata, type ExternalSessionSnapshot } from './external';
 import { appendHandoffDiff, buildExternalHandoffFallback, buildHandoffFallback, capHandoffText, GIT_DIFF_TIMEOUT_MS, handoffSummaryBudget, readWorkspaceDiffSummary } from './handoffSummary';
 import type { SessionPatch, SessionRecord, SessionRepo, SessionRuntimeData } from './repo';
+import { SPAWN_APPROVAL_MS, spawnApprovalReasons, spawnRoleName, spawnTask } from './spawnPolicy';
 
 /** Persisted text fields and approval details are capped at this many UTF-16 units. */
 export const TEXT_CAP = 16_000;
@@ -35,6 +36,7 @@ const MAX_CANCELLED = 256;
 /** Provider notice details (a version, an error message) are short; longer ones are cut. */
 const NOTICE_CAP = 2000;
 const AGENT_RESULT_CAP = 4000;
+const SPAWN_APPROVAL_PREFIX = 'spawn:';
 const RUNNING_ELSEWHERE = { error: 'busy', detail: 'running-elsewhere' } as const;
 
 type AdapterSource = ProviderAdapter | null | (() => ProviderAdapter | null);
@@ -45,6 +47,9 @@ export interface SessionManagerOptions {
   repo: Omit<SessionRepo, ExtendedSessionRepo> & Partial<Pick<SessionRepo, ExtendedSessionRepo>>;
   workspaces: WorkspaceRepo;
   agents?: AgentRepo;
+  roles?: () => RoleView[];
+  spawnSettings?: () => Pick<ServerSettings, 'spawnApprovalMode' | 'concurrentAgentLimit'>;
+  agentRunChanged?: (agent: AgentRunView) => void;
   workspaceChanged: () => void;
   /** Per provider: an adapter, or a function resolving one at create/resume time (null = binary not found). */
   adapters: Record<Provider, AdapterSource>;
@@ -64,6 +69,19 @@ export interface CreateRequest {
 }
 export interface SetRequest { model?: string; effort?: string; permissionMode?: PermissionMode }
 export type CreateResult = { ok: true; sessionId: string } | { ok: false; error: CtlError; detail?: string };
+export type SpawnCaller = { parentId: string; generation: number } | { parentId: string; source: 'renderer' };
+export type SpawnAccepted = { ok: true; id: string; state: 'pending-approval' | 'starting' };
+export type SpawnRejected = { ok: false; error: SpawnError };
+
+interface SpawnReservation {
+  id: string;
+  parent: Runtime;
+  generation: number;
+  leaseRevoked: boolean;
+  provider: Provider;
+  abort: AbortController;
+  approval?: { card: PendingApproval; deadline: number; timer: NodeJS.Timeout };
+}
 /** A failed control request: a CtlError code, or only a detail (e.g. the CLI rejected a change). */
 export type CtlFailure = { error?: CtlError; detail?: string };
 type SessionCommandResult = CtlError | null | Promise<CtlFailure | null>;
@@ -120,6 +138,7 @@ interface Runtime {
   resolvedModel: string | null;
   /** Bumped on every attach and detach: events of an older process are ignored. */
   gen: number;
+  revokedSpawnGeneration?: number;
   initSeen: boolean;
   resuming: boolean;
   resumeForPrompt: boolean;
@@ -127,6 +146,7 @@ interface Runtime {
   selfHandoffTargetSessionId?: string;
   agentReply?: string;
   agentWriteEvents?: AdapterEvent[];
+  claimingChildSlot?: true;
   startingChild?: true;
   /** Messages sent while a deferred start waits; written (and recorded) once the process exists. */
   outbox: string[];
@@ -204,7 +224,11 @@ function copyQuestions(qs: Question[]): Question[] {
   return qs.map(q => ({ ...q, options: q.options.map(o => ({ ...o })) }));
 }
 function copyPending(p: PendingApproval): PendingApproval {
-  return p.questions ? { ...p, questions: copyQuestions(p.questions) } : { ...p };
+  return {
+    ...p,
+    ...(p.questions && { questions: copyQuestions(p.questions) }),
+    ...(p.spawn && { spawn: { ...p.spawn, reason: [...p.spawn.reason] } }),
+  };
 }
 
 /** Cuts to `max` UTF-16 units without leaving a lone high surrogate at the end. */
@@ -350,7 +374,9 @@ export class SessionManager {
   private readonly handoffStarts = new Set<Promise<CreateResult>>();
   private readonly handoffDiffs = new Set<Promise<void>>();
   private readonly disabledProviders = new Set<Provider>();
-  private readonly launchingAgents = new Set<string>();
+  private readonly launchingAgents = new Map<string, { parentId: string; signal: AbortSignal }>();
+  private readonly spawns = new Map<string, SpawnReservation>();
+  private readonly spawnStarts = new Set<Promise<void>>();
   private readonly now: () => number;
   private readonly log: (msg: string) => void;
   private closed = false;
@@ -419,7 +445,8 @@ export class SessionManager {
 
   private openRoot(parentId: string, workspaceId: string | null): Runtime | undefined {
     const root = this.sessions.get(parentId);
-    return root?.rec.parentId === null && root.rec.endedAt === null && root.rec.workspaceId === workspaceId ? root : undefined;
+    return root?.rec.parentId === null && root.rec.agentId == null && root.rec.endedAt === null &&
+      root.rec.workspaceId === workspaceId ? root : undefined;
   }
 
   private sessionTransaction<T>(action: () => T): T {
@@ -439,10 +466,14 @@ export class SessionManager {
     const run = this.currentAgent(rt.rec);
     if (!run || (run.state === state && run.error === error && (result === undefined || run.result === result))) return;
     this.opts.agents!.update(run.id, { state, error, result, updatedAt: now ?? this.now() });
+    return run;
   }
 
   private agentState(rt: Runtime, state: AgentState, error: AgentFailure | null = null, result?: string | null) {
-    this.safe('agent state', () => this.updateAgent(rt, state, error, result));
+    this.safe('agent state', () => {
+      const run = this.updateAgent(rt, state, error, result);
+      if (run) this.publishAgentRun(run.parentId, run.id);
+    });
   }
 
   private settleStoppedAgent(rt: Runtime, error: AgentFailure) {
@@ -453,12 +484,15 @@ export class SessionManager {
 
   private settleUnstarted(parentId?: string, disabled?: Provider, updatedAt?: number) {
     const agents = this.opts.agents;
+    const changed: AgentRunView[] = [];
     for (const run of agents?.list() ?? []) {
       if (run.sessionId !== null || (run.state !== 'starting' && run.state !== 'pending-approval')) continue;
       if (parentId !== undefined && run.parentId !== parentId) continue;
       if (disabled !== undefined && run.provider !== disabled && this.sessions.get(run.parentId)?.rec.provider !== disabled) continue;
       agents!.update(run.id, { state: 'cancelled', error: disabled ? 'provider-disabled' : 'cancelled', updatedAt: updatedAt ?? this.now() });
+      if (!this.spawns.has(run.id)) changed.push(run);
     }
+    return changed;
   }
 
   /** The provider of a known session, else null. */
@@ -473,7 +507,11 @@ export class SessionManager {
       else this.disabledProviders.add(provider);
     }
     if (!disabled.length || this.closed) return;
-    for (const provider of disabled) this.safe('cancel reserved agents', () => this.settleUnstarted(undefined, provider));
+    this.cancelSpawns(({ parent, provider }) =>
+      this.disabledProviders.has(parent.rec.provider) || this.disabledProviders.has(provider), 'provider-disabled');
+    for (const provider of disabled) this.safe('cancel reserved agents', () => {
+      for (const run of this.settleUnstarted(undefined, provider)) this.publishAgentRun(run.parentId, run.id);
+    });
     for (const [targetId, { abort }] of this.externalResumes) {
       const provider = this.opts.externalLookup?.(targetId)?.provider;
       if (provider && this.disabledProviders.has(provider)) abort.abort();
@@ -512,6 +550,255 @@ export class SessionManager {
     return this.sessions.has(sessionId);
   }
 
+  listAgentRuns(): AgentRunView[] {
+    return this.opts.agents?.list() ?? [];
+  }
+
+  private publishAgentRun(parentId: string, id: string) {
+    if (!this.opts.agentRunChanged) return;
+    this.safe('publish agent run', () => {
+      const view = this.opts.agents?.getOwned(parentId, id);
+      if (view) this.opts.agentRunChanged!(view);
+    });
+  }
+
+  private activeChildren(): Map<string, string> {
+    const active = new Map<string, string>();
+    for (const [id, { parentId, signal }] of this.launchingAgents) {
+      if (!signal.aborted) active.set(id, parentId);
+    }
+    for (const spawn of this.spawns.values()) active.set(spawn.id, spawn.parent.rec.id);
+    for (const rt of this.sessions.values()) {
+      const { parentId, agentId, endedAt } = rt.rec;
+      if (parentId && agentId && endedAt === null && (rt.claimingChildSlot || rt.selfHandoffInFlight ||
+        (rt.live && (rt.startingChild || rt.agentWriteEvents || rt.turns || rt.outbox.length || rt.controls.some(c => 'text' in c) ||
+          rt.status === 'starting' || rt.status === 'running' || rt.status === 'waiting')))) {
+        active.set(agentId, parentId);
+      }
+    }
+    return active;
+  }
+
+  private spawnSettings() {
+    return this.opts.spawnSettings?.() ?? DEFAULT_SETTINGS;
+  }
+
+  private withChildSlot(rt: Runtime, action: () => CtlError | null, queued = false): CtlError | null {
+    const { agentId, parentId } = rt.rec;
+    if (!agentId || !parentId) return action();
+    if (rt.claimingChildSlot) return 'busy';
+    if (!queued) {
+      const { concurrentAgentLimit } = this.spawnSettings();
+      const active = this.activeChildren();
+      if (!active.has(agentId) && [...active.values()].filter(id => id === parentId).length >= concurrentAgentLimit) return 'busy';
+    }
+    // Closing and resuming can call listeners before the replacement process or prompt is active.
+    rt.claimingChildSlot = true;
+    try {
+      return action();
+    } finally {
+      delete rt.claimingChildSlot;
+    }
+  }
+
+  requestRoleSpawn(caller: SpawnCaller, name: string, task: string): SpawnAccepted | SpawnRejected {
+    const roleName = spawnRoleName.safeParse(name);
+    if (!roleName.success || !spawnTask.safeParse(task).success) return { ok: false, error: 'invalid-input' };
+    const parent = this.sessions.get(caller.parentId);
+    if (!parent) return { ok: false, error: 'unknown-session' };
+    if (parent.rec.parentId !== null || parent.rec.agentId != null) return { ok: false, error: 'depth-limit' };
+    const generation = parent.gen;
+    const leaseRevoked = parent.revokedSpawnGeneration === generation;
+    if (this.closed || parent.rec.endedAt !== null || ('generation' in caller &&
+      (caller.generation !== generation || !parent.proc || leaseRevoked))) {
+      return { ok: false, error: 'ended' };
+    }
+    if (this.disabledProviders.has(parent.rec.provider)) return { ok: false, error: 'provider-disabled' };
+
+    const { agents } = this.opts;
+    if (!agents) return { ok: false, error: 'spawn-failed' };
+    try {
+      const slug = roleName.data.toLowerCase();
+      const found = this.opts.roles?.().find(role => role.name.toLowerCase() === slug);
+      if (!found) return { ok: false, error: 'unknown-role' };
+      const { inactiveReason, ...role } = found;
+      if (this.disabledProviders.has(role.provider)) return { ok: false, error: 'provider-disabled' };
+      if (inactiveReason) return { ok: false, error: inactiveReason };
+      if (role.workingFolder === 'worktree') return { ok: false, error: 'worktree-unavailable' };
+      const workspace = parent.rec.workspaceId && this.opts.workspaces.get(parent.rec.workspaceId);
+      if (!workspace || workspace.archived || !existingWorkspacePath(workspace.path)) return { ok: false, error: 'invalid-cwd' };
+      const adapter = this.adapter(role.provider);
+      if (!adapter) return { ok: false, error: 'cli-not-found' };
+      const policy = rolePolicy(role, {
+        provider: adapter.provider, available: true, capabilities: adapter.capabilities, efforts: [...adapter.efforts],
+      });
+      if (!policy.ok || validateEffort(role.effort, adapter.efforts)) return { ok: false, error: 'unsupported-role-policy' };
+
+      const { spawnApprovalMode, concurrentAgentLimit } = this.spawnSettings();
+      const now = this.now();
+      if (this.closed || parent.gen !== generation || parent.rec.endedAt !== null || parent.rec.workspaceId !== workspace.id ||
+        leaseRevoked !== (parent.revokedSpawnGeneration === generation)) return { ok: false, error: 'ended' };
+      if (this.disabledProviders.has(parent.rec.provider) || this.disabledProviders.has(role.provider)) {
+        return { ok: false, error: 'provider-disabled' };
+      }
+      const active = this.activeChildren();
+      // A root cannot exceed its own limit. Over the app-wide threshold, another root needs approval.
+      if ([...active.values()].filter(id => id === caller.parentId).length >= concurrentAgentLimit) {
+        return { ok: false, error: 'busy' };
+      }
+      const reason = spawnApprovalReasons(role, spawnApprovalMode, policy.requiresBypassConfirmation, active.size >= concurrentAgentLimit);
+      const id = randomUUID();
+      const state = reason.length ? 'pending-approval' : 'starting';
+      agents.insert({ id, parentId: caller.parentId, workspaceId: workspace.id, role, task, state, now });
+      const spawn: SpawnReservation = {
+        id, parent, generation, provider: role.provider, abort: new AbortController(), leaseRevoked,
+      };
+      this.spawns.set(id, spawn);
+      if (reason.length) {
+        const { name: roleName, provider, model, effort } = role;
+        const card: PendingApproval = {
+          id: SPAWN_APPROVAL_PREFIX + id, sessionId: caller.parentId, kind: 'spawn', tool: 'spawn_agent',
+          summary: roleName, detail: '', canAllowSession: false, createdAt: now,
+          spawn: { agentId: id, role: roleName, provider, model, effort, taskPreview: agentTaskPreview(task), reason },
+        };
+        const timer = setTimeout(() => this.cancelSpawn(spawn, 'approval-expired'), SPAWN_APPROVAL_MS);
+        spawn.approval = { card, deadline: Date.now() + SPAWN_APPROVAL_MS, timer };
+        parent.pending.push(card);
+      } else {
+        this.queueRoleChild(spawn);
+      }
+      this.publishAgentRun(caller.parentId, id);
+      if (spawn.approval) this.publish(parent);
+      return { ok: true, id, state };
+    } catch (error) {
+      this.log(`reserve agent failed: ${message(error)}`);
+      return { ok: false, error: 'spawn-failed' };
+    }
+  }
+
+  /** Retires the spawn authority for a lease. A late revoke cannot affect a newer generation. */
+  revokeRoleSpawns(parentId: string, generation: number): void {
+    const parent = this.sessions.get(parentId);
+    if (!parent || parent.gen !== generation || parent.revokedSpawnGeneration === generation) return;
+    parent.revokedSpawnGeneration = generation;
+    this.cancelSpawns(spawn => spawn.parent === parent && spawn.generation === generation);
+  }
+
+  private spawnIsCurrent(spawn: SpawnReservation): boolean {
+    const { parent, generation } = spawn;
+    return this.spawns.get(spawn.id) === spawn && !this.closed && parent.gen === generation &&
+      spawn.leaseRevoked === (parent.revokedSpawnGeneration === generation) &&
+      parent.rec.endedAt === null && !this.disabledProviders.has(parent.rec.provider) &&
+      !this.disabledProviders.has(spawn.provider);
+  }
+
+  private takeSpawnCard(spawn: SpawnReservation): PendingApproval | undefined {
+    const approval = spawn.approval;
+    if (!approval) return;
+    delete spawn.approval;
+    clearTimeout(approval.timer);
+    spawn.parent.pending = spawn.parent.pending.filter(p => p !== approval.card);
+    return approval.card;
+  }
+
+  private recordSpawnDecision(parent: Runtime, card: PendingApproval, decision: 'allow' | 'deny' | 'cancelled') {
+    this.safe('spawn approval item', () => this.append(parent, {
+      kind: 'approval', approvalId: card.id, tool: card.tool, summary: card.summary, decision,
+    }));
+    this.publish(parent);
+  }
+
+  private cancelSpawn(spawn: SpawnReservation, error: AgentFailure) {
+    this.settleSpawns([spawn], error);
+  }
+
+  private cancelSpawns(matches: (spawn: SpawnReservation) => boolean, error: AgentFailure = 'cancelled') {
+    this.settleSpawns([...this.spawns.values()].filter(matches), error);
+  }
+
+  private settleSpawns(spawns: SpawnReservation[], error: AgentFailure) {
+    const settled: { spawn: SpawnReservation; card: PendingApproval | undefined }[] = [];
+    // Retire all matching cards before abort or publish callbacks can reenter approve().
+    for (const spawn of spawns) {
+      if (this.spawns.delete(spawn.id)) settled.push({ spawn, card: this.takeSpawnCard(spawn) });
+    }
+    for (const { spawn } of settled) spawn.abort.abort();
+    for (const { spawn, card } of settled) {
+      let published = false;
+      this.safe('settle spawn', () => {
+        const run = this.opts.agents!.get(spawn.id);
+        const child = run?.sessionId && this.sessions.get(run.sessionId);
+        if (child && child.startingChild && child.rec.endedAt === null) {
+          try {
+            this.endRuntime(child, error);
+            published = true;
+          } finally {
+            if (child.live) this.safe('close cancelled child', () => this.detach(child));
+          }
+        } else if (run?.sessionId === null && (run.state === 'pending-approval' || run.state === 'starting')) {
+          this.opts.agents!.update(spawn.id, {
+            state: error === 'spawn-failed' ? 'failed' : 'cancelled', error, updatedAt: this.now(),
+          });
+        }
+      });
+      if (!published) this.publishAgentRun(spawn.parent.rec.id, spawn.id);
+      if (card) this.recordSpawnDecision(spawn.parent, card, error === 'approval-denied' ? 'deny' : 'cancelled');
+    }
+  }
+
+  private approveSpawn(rt: Runtime, card: PendingApproval, answer: ApprovalAnswer): CtlError | null {
+    const spawn = this.spawns.get(card.spawn!.agentId);
+    if (!spawn || spawn.parent !== rt || spawn.approval?.card !== card) return null;
+    if (!this.spawnIsCurrent(spawn)) {
+      this.cancelSpawn(spawn, 'cancelled');
+      return null;
+    }
+    if (Date.now() >= spawn.approval.deadline) {
+      this.cancelSpawn(spawn, 'approval-expired');
+      return null;
+    }
+    if (answer.decision === 'deny') {
+      this.cancelSpawn(spawn, 'approval-denied');
+      return null;
+    }
+    if (answer.decision !== 'allow') return 'invalid-input';
+    try {
+      if (!this.opts.agents!.approvePending(spawn.id, this.now())) {
+        this.cancelSpawn(spawn, 'cancelled');
+        return null;
+      }
+    } catch (error) {
+      this.log(`approve spawn failed: ${message(error)}`);
+      this.cancelSpawn(spawn, 'spawn-failed');
+      return 'spawn-failed';
+    }
+    this.takeSpawnCard(spawn);
+    this.queueRoleChild(spawn);
+    this.publishAgentRun(rt.rec.id, spawn.id);
+    this.recordSpawnDecision(rt, card, 'allow');
+    return null;
+  }
+
+  private queueRoleChild(spawn: SpawnReservation) {
+    const pending = Promise.resolve().then(async () => {
+      try {
+        if (!this.spawnIsCurrent(spawn)) {
+          this.cancelSpawn(spawn, 'cancelled');
+          return;
+        }
+        const result = await this.startRoleChild(spawn.id, spawn.abort.signal);
+        if (!result.ok && this.opts.agents!.get(spawn.id)?.state === 'starting') this.cancelSpawn(spawn, 'spawn-failed');
+      } catch (error) {
+        this.log(`start child failed: ${message(error)}`);
+        this.cancelSpawn(spawn, 'spawn-failed');
+      } finally {
+        if (this.spawns.get(spawn.id) === spawn) this.spawns.delete(spawn.id);
+      }
+    });
+    this.spawnStarts.add(pending);
+    void pending.then(() => this.spawnStarts.delete(pending));
+  }
+
   async create(req: CreateRequest): Promise<CreateResult> {
     return this.startNew(req);
   }
@@ -520,6 +807,11 @@ export class SessionManager {
     const agents = this.opts.agents;
     const child = agents?.get(id);
     if (!child) return { ok: false, error: 'unknown-session' };
+    const spawn = this.spawns.get(id);
+    if (spawn && (spawn.approval || spawn.abort.signal !== signal || !this.spawnIsCurrent(spawn))) {
+      return { ok: false, error: 'busy' };
+    }
+    if (child.role.permissionMode === 'bypass' && !spawn) return { ok: false, error: 'unsupported' };
     if (child.state !== 'starting' || child.sessionId !== null || this.launchingAgents.has(id)) return { ok: false, error: 'busy' };
     const parent = this.openRoot(child.parentId, child.workspaceId);
     const workspace = this.opts.workspaces.get(child.workspaceId);
@@ -527,6 +819,7 @@ export class SessionManager {
       const current = agents?.get(id);
       if (current?.state === 'starting' && current.sessionId === null) {
         agents!.update(id, { state: failure === 'cancelled' ? 'cancelled' : 'failed', error: failure, updatedAt: this.now() });
+        this.publishAgentRun(current.parentId, id);
       }
       return { ok: false, error, ...(detail && { detail }) };
     };
@@ -538,7 +831,7 @@ export class SessionManager {
     const cwd = child.role.workingFolder === 'worktree' ? child.worktreePath : workspace.path;
     if (!cwd) return fail('invalid-cwd', 'worktree-unavailable');
     const { provider, model, effort, permissionMode } = child.role;
-    this.launchingAgents.add(id);
+    this.launchingAgents.set(id, { parentId: child.parentId, signal });
     let result: CreateResult;
     try {
       result = await this.startNew({ provider, model, effort, permissionMode, cwd }, undefined, { run: child, signal });
@@ -737,12 +1030,19 @@ export class SessionManager {
     const created = { ok: true, sessionId: id } as const;
     try {
       if (source) {
+        this.cancelSpawns(spawn => spawn.parent === source);
         this.cancelReopenCheck(source);
         this.publish(source);
         if (!this.closed) this.safe('publish workspaces', this.opts.workspaceChanged);
       }
       for (const session of moved) {
         if (!this.closed && session.rec.endedAt === null) this.publish(session);
+      }
+      if (source && run) this.publishAgentRun(run.parentId, run.id);
+      if (source?.rec.parentId === null) {
+        for (const movedRun of this.listAgentRuns()) {
+          if (movedRun.parentId === id) this.publishAgentRun(id, movedRun.id);
+        }
       }
       for (const event of startupEvents) {
         if (this.closed || rt.gen !== gen) break;
@@ -759,8 +1059,8 @@ export class SessionManager {
       }
     }
     if (child) {
-      delete rt.startingChild;
       if (cancelled() || rt.gen !== gen) {
+        delete rt.startingChild;
         if (rt.gen === gen) this.end(id);
         return { ok: false, error: cancelled() || rt.rec.endedAt !== null ? 'ended' : 'spawn-failed' };
       }
@@ -776,6 +1076,8 @@ export class SessionManager {
           this.publish(rt);
         }
         return { ok: false, error: 'spawn-failed' };
+      } finally {
+        delete rt.startingChild;
       }
     }
     if (!handoff && cancelled()) return { ok: false, error: 'ended' };
@@ -1316,6 +1618,10 @@ export class SessionManager {
   private sendPrompt(rt: Runtime, text: string, queued = false): CtlError | null {
     if (rt.status === 'ended') return 'ended';
     if (this.closed) return 'spawn-failed';
+    return this.withChildSlot(rt, () => this.deliverPrompt(rt, text, queued), queued);
+  }
+
+  private deliverPrompt(rt: Runtime, text: string, queued: boolean): CtlError | null {
     if (rt.handoff) {
       if (!queued) return 'busy';
       if (this.keepSelfHandoffPrompt(rt, text)) return null;
@@ -1447,6 +1753,7 @@ export class SessionManager {
     const p = rt.pending.find(x => x.id === approvalId);
     // The CLI withdrew it: refused, nothing is written. Other unknown or answered ids are ignored.
     if (!p) return rt.cancelled.has(approvalId) ? 'invalid-input' : null;
+    if (p.kind === 'spawn') return this.approveSpawn(rt, p, answer);
     if (answer.decision === 'allowSession' && !rt.capabilities.allowSession) return 'unsupported';
     if (answer.decision === 'answer' && p.kind !== 'question') return 'invalid-input';
     // Codex keeps the request open when any single-choice answer is missing or invalid.
@@ -1469,7 +1776,7 @@ export class SessionManager {
       if (rt.gen === gen && rt.endedCount === endedCount && !rt.pending.some(x => x.id === p.id)) rt.pending.push(p);
       throw error;
     }
-    if (rt.pending.length === 0 && rt.status === 'waiting') {
+    if (!rt.pending.some(approval => approval.kind !== 'spawn') && rt.status === 'waiting') {
       rt.status = 'running';
       this.agentState(rt, 'running');
     }
@@ -1506,6 +1813,7 @@ export class SessionManager {
     const rt = this.sessions.get(sessionId);
     if (!rt) return { error: 'unknown-session' };
     if (rt.status === 'ended' || this.closed) return { error: 'ended' };
+    this.cancelSpawns(spawn => spawn.parent === rt);
     if (rt.rec.agentId && rt.selfHandoffInFlight) {
       const claim = this.cancelHandoff(rt);
       this.settleStoppedAgent(rt, 'interrupted');
@@ -1856,9 +2164,16 @@ export class SessionManager {
     const rt = this.sessions.get(sessionId);
     if (!rt) return 'unknown-session';
     if (rt.status === 'ended' || this.closed) return 'ended';
+    this.endRuntime(rt);
+    return null;
+  }
+
+  private endRuntime(rt: Runtime, error?: AgentFailure) {
+    const sessionId = rt.rec.id;
     const endedAt = this.now();
     const { repo, agents } = this.opts;
     const ending = [rt];
+    const changed: AgentRunView[] = [];
     this.sessionTransaction(() => {
       const children = rt.rec.parentId === null
         ? repo.openChildren?.(sessionId) ?? repo.open().filter(rec => rec.parentId === sessionId)
@@ -1866,9 +2181,12 @@ export class SessionManager {
       for (const rec of [rt.rec, ...children]) {
         repo.update(rec.id, { endedAt, updatedAt: endedAt });
         const run = this.currentAgent(rec);
-        if (run) agents!.update(run.id, { state: 'ended', error: null, updatedAt: endedAt });
+        if (run) agents!.update(run.id, {
+          state: error === undefined ? 'ended' : error === 'spawn-failed' ? 'failed' : 'cancelled',
+          error: error ?? null, updatedAt: endedAt,
+        });
       }
-      if (rt.rec.parentId === null) this.settleUnstarted(sessionId, undefined, endedAt);
+      if (rt.rec.parentId === null) changed.push(...this.settleUnstarted(sessionId, undefined, endedAt));
       for (const rec of children) {
         const child = this.sessions.get(rec.id);
         if (child) ending.push(child);
@@ -1883,11 +2201,15 @@ export class SessionManager {
       session.finishClose?.();
       if (session.live) this.safe('end session', () => this.detach(session));
     }
-    for (const session of ending) this.publish(session);
+    this.cancelSpawns(spawn => spawn.parent === rt);
+    for (const session of ending) {
+      this.publish(session);
+      if (session.rec.parentId && session.rec.agentId) this.publishAgentRun(session.rec.parentId, session.rec.agentId);
+    }
+    for (const run of changed) this.publishAgentRun(run.parentId, run.id);
     for (const claim of claims) {
       this.reportHandoff(claim, { ok: false, error: 'ended' });
     }
-    return null;
   }
 
   private markEnded(rt: Runtime, endedAt: number) {
@@ -1917,15 +2239,17 @@ export class SessionManager {
     if (rt.status === 'ended') return 'ended';
     if (this.closed) return 'spawn-failed';
     if (rt.handoff) return 'busy';
-    if (rt.live) {
-      this.settleStoppedAgent(rt, 'interrupted');
-      this.detach(rt);
-      // The turn died with the process; stays 'error' if the resume below fails.
-      if (rt.status === 'starting' || rt.status === 'running' || rt.status === 'waiting') rt.status = 'error';
-    }
-    const error = this.resume(rt);
-    this.publish(rt);
-    return error;
+    return this.withChildSlot(rt, () => {
+      if (rt.live) {
+        this.settleStoppedAgent(rt, 'interrupted');
+        this.detach(rt);
+        // The turn died with the process; stays 'error' if the resume below fails.
+        if (rt.status === 'starting' || rt.status === 'running' || rt.status === 'waiting') rt.status = 'error';
+      }
+      const error = this.resume(rt);
+      this.publish(rt);
+      return error;
+    });
   }
 
   /** The streaming text not yet replaced by its assistant item ('' when none). */
@@ -1940,6 +2264,7 @@ export class SessionManager {
   /** Closes every live process and waits for them to exit. Records are not marked ended. Idempotent. */
   async closeAll(): Promise<void> {
     this.closed = true;
+    this.cancelSpawns(() => true);
     this.safe('cancel reserved agents', () => this.settleUnstarted());
     const resumes = [...this.externalResumes.values()];
     const resumeChecks = [...resumes, ...this.reopenChecks.values()];
@@ -1967,7 +2292,7 @@ export class SessionManager {
     }
     // Startup and send callbacks can reenter shutdown before their caller closes its staged process.
     await Promise.resolve();
-    await Promise.allSettled([...this.handoffStarts, ...this.handoffDiffs, ...resumeChecks.map(({ pending }) => pending)]);
+    await Promise.allSettled([...this.handoffStarts, ...this.handoffDiffs, ...this.spawnStarts, ...resumeChecks.map(({ pending }) => pending)]);
     await Promise.allSettled([...this.closings]);
   }
 
@@ -2086,8 +2411,9 @@ export class SessionManager {
   }
 
   private cancelPending(rt: Runtime) {
-    const pending = rt.pending;
-    rt.pending = [];
+    // A normal result drops the provider's requests. An app approval can outlive that turn.
+    const pending = rt.pending.filter(p => p.kind !== 'spawn');
+    rt.pending = rt.pending.filter(p => p.kind === 'spawn');
     for (const p of pending) {
       this.append(rt, { kind: 'approval', approvalId: p.id, tool: p.tool, summary: p.summary, decision: 'cancelled' });
     }
@@ -2107,6 +2433,7 @@ export class SessionManager {
     rt.inFlight = { model: 0, permissionMode: 0, effort: 0 };
     // Close first: a failing database write below must never leak the child process.
     if (proc) this.trackClose(rt, proc, retiring);
+    this.cancelSpawns(spawn => spawn.parent === rt);
     if (!retiring) this.drainControls(rt, this.closed || rt.status === 'ended' ? 'ended' : 'spawn-failed');
     this.dropOutbox(rt);
     try { this.cancelPending(rt); } catch (error) { this.log(`cancel approvals failed: ${message(error)}`); }
@@ -2246,6 +2573,7 @@ export class SessionManager {
     rt.outbox = [];
     rt.turns = 0;
     const gen = ++rt.gen;
+    this.cancelSpawns(spawn => spawn.parent === rt && spawn.generation !== gen);
     const begin = (): CtlError | null => {
       if (rt.gen !== gen || this.closed) return null;
       const r = rt.rec;
@@ -2365,6 +2693,7 @@ export class SessionManager {
     rt.live = false;
     rt.turns = 0;
     rt.status = 'error';
+    this.cancelSpawns(spawn => spawn.parent === rt);
     this.agentState(rt, 'failed', 'spawn-failed');
     this.safe('drop outbox', () => this.dropOutbox(rt));
     this.safe('cancel approvals', () => this.cancelPending(rt));
@@ -2426,7 +2755,7 @@ export class SessionManager {
         if (e.models.length > 0) rt.models = e.models.map(m => ({ ...m }));
         if (rt.status === 'starting') {
           rt.status = 'idle';
-          if (this.currentAgent(rt.rec)?.state === 'starting') this.agentState(rt, 'idle');
+          if (!rt.startingChild && this.currentAgent(rt.rec)?.state === 'starting') this.agentState(rt, 'idle');
         }
         try {
           if (e.efforts) {
@@ -2515,7 +2844,7 @@ export class SessionManager {
         return;
       }
       case 'approval.request': {
-        if (rt.pending.some(p => p.id === e.ask.id)) return;
+        if (e.ask.id.startsWith(SPAWN_APPROVAL_PREFIX) || rt.pending.some(p => p.id === e.ask.id)) return;
         rt.cancelled.delete(e.ask.id);
         rt.pending.push(this.pendingFrom(rt, e.ask));
         rt.status = 'waiting';
@@ -2571,6 +2900,7 @@ export class SessionManager {
         // An intentional close detaches the process first. Codex and agy account for their
         // remaining prompts before an unexpected exit, so the turn count may already be zero.
         rt.status = rt.rec.provider !== 'claude' || inTurn || e.code !== 0 ? 'error' : 'idle';
+        this.cancelSpawns(spawn => spawn.parent === rt);
         try {
           this.drainControls(rt, 'spawn-failed');
           this.safe('drop outbox', () => this.dropOutbox(rt));
@@ -2588,11 +2918,11 @@ export class SessionManager {
       }
       case 'approval.cancelled': {
         const p = rt.pending.find(x => x.id === e.id);
-        if (!p) return;
+        if (!p || p.kind === 'spawn') return;
         rt.pending = rt.pending.filter(x => x !== p);
         rt.cancelled.add(p.id);
         if (rt.cancelled.size > MAX_CANCELLED) rt.cancelled.delete(rt.cancelled.values().next().value as string);
-        if (rt.pending.length === 0 && rt.status === 'waiting') {
+        if (!rt.pending.some(approval => approval.kind !== 'spawn') && rt.status === 'waiting') {
           rt.status = 'running';
           this.agentState(rt, 'running');
         }
