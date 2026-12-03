@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-03 — Phase 5 plan
+
+- Commit: see git log: docs: phase 5 plan.
+- Writer: Codex Sol high (draft); manager review against spec §2.10-12, §6.5, §9a.1-3, §9a.6-7, §9a.13.
+- Tasks: probe per-session MCP, loopback Streamable HTTP + bearer, roles in app.db, provider injection + role policy + orchestration text, child sessions + restart, spawn reservations + approval modes, MCP tools, UI (roles, `/role`, spawn card, child tree), worktree review, fake-CLI e2e.
+- Open: `/role` behaviour (assumed: pick role + task, start a child of the current session); real injection paths settle in Task 1.
+
 ## 2026-12-03 — Phase 4 end: review fixes, real-CLI smoke, merge to main
 
 - Commits: 7cc968e (round 1 fixes: git binary resolution + hardened git options, UNC transcript cwd rejection, deferred liveness check on history reopen, post-commit reopen errors no longer map to busy), 698b57c (round 2: repo-configured git filters isolated, own just-ended session excluded from liveness, NT device prefixes rejected, delayed resume confirmation surfaces on the source chat, git resolution retried after 60 s, fresh Codex e2e fixture mtime, "Resume external session?" title restored).
