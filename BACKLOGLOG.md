@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 6 Task 3: panel registry, templates, sanitizing
+
+- Manager installed `dockview`/`dockview-core` 8.11.1 (`npm ls`: one React 18.3.1). Writer: Codex Sol medium. No separate review (not critical).
+- dockview mounts headless in jsdom with a test-only `ResizeObserver` stub; no e2e fallback needed.
+- `sanitizeLayout` rejects docs with floating, popout or edge groups (only the main grid is supported), prunes unknown/duplicate panels, fixes `activeView`, collapses emptied branches with a depth limit of 64.
+- Tests: layout.test.ts 7 passed, `tsc -b` clean.
+
 ## 2026-12-04 — Phase 6 Task 2: layout storage in core
 
 - Writer: Codex Sol medium (two runs: the first stopped on `store.ts` scope and the migration number). Manager added `layouts`/`currentLayout` to two UI snapshot fixtures. No separate review (not critical).

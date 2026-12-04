@@ -408,4 +408,11 @@ export const tr: Record<MessageKey, string> = {
   'worktree.merged': 'Değişiklikler birleştirildi. Bu alt oturum sürdürülemez.',
   'worktree.discarded': 'Değişiklikler atıldı. Bu alt oturum sürdürülemez.',
   'role.failure.turn-failed': 'Alt ajanın yürüttüğü işlem başarısız oldu.',
+  'panel.chat': 'Sohbet',
+  'panel.office': 'Ofis',
+  'panel.diff': 'Diff',
+  'panel.agents': 'Alt ajanlar',
+  'panel.limits': 'Limitler',
+  'panel.terminal': 'Terminal',
+  'panel.notYet': 'Henüz kullanılamıyor.',
 };

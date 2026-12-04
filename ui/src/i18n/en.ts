@@ -406,6 +406,13 @@ export const en = {
   'worktree.merged': 'Changes merged. This child session cannot be resumed.',
   'worktree.discarded': 'Changes discarded. This child session cannot be resumed.',
   'role.failure.turn-failed': 'The child agent’s turn failed.',
+  'panel.chat': 'Chat',
+  'panel.office': 'Office',
+  'panel.diff': 'Diff',
+  'panel.agents': 'Child agents',
+  'panel.limits': 'Limits',
+  'panel.terminal': 'Terminal',
+  'panel.notYet': 'Not available yet.',
 } as const;
 
 export type MessageKey = keyof typeof en;
