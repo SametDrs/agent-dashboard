@@ -1,0 +1,11 @@
+{"dir":"note","text":"Synthetic ACP MCP parent with one ordinary turn. The session id also matches the load-only replay."}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":1,"method":"initialize"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":2,"method":"session/new"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":2,"result":{"sessionId":"00000000-0000-4000-8000-000000000001"}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":3,"method":"session/set_model"}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":3,"result":{}}}
+{"dir":"in","msg":{"jsonrpc":"2.0","id":4,"method":"session/prompt"}}
+{"dir":"mcp"}
+{"dir":"out","msg":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Synthetic turn finished."}}}}}
+{"dir":"out","msg":{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}}

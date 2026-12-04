@@ -1,0 +1,17 @@
+{"dir":"note","text":"Synthetic Codex MCP parent or child, two ordinary turns."}
+{"dir":"in","msg":{"id":1,"method":"initialize"}}
+{"dir":"out","msg":{"id":1,"result":{"userAgent":"synthetic-codex"}}}
+{"dir":"in","msg":{"method":"initialized"}}
+{"dir":"in","msg":{"id":2,"method":"model/list"}}
+{"dir":"out","msg":{"id":2,"result":{"data":[]}}}
+{"dir":"in","msg":{"id":3,"method":"thread/start"}}
+{"dir":"out","msg":{"id":3,"result":{"thread":{"id":"00000000-0000-4000-8000-000000000021"},"model":"gpt-6.2-sol"}}}
+{"dir":"in","msg":{"id":4,"method":"turn/start"}}
+{"dir":"out","msg":{"id":4,"result":{"turn":{"id":"turn-first"}}}}
+{"dir":"mcp"}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"00000000-0000-4000-8000-000000000021","turnId":"turn-first","item":{"type":"agentMessage","id":"reply-first","text":"Synthetic turn finished."}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"threadId":"00000000-0000-4000-8000-000000000021","turn":{"id":"turn-first","status":"completed","durationMs":null}}}}
+{"dir":"in","msg":{"id":5,"method":"turn/start"}}
+{"dir":"out","msg":{"id":5,"result":{"turn":{"id":"turn-second"}}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"00000000-0000-4000-8000-000000000021","turnId":"turn-second","item":{"type":"agentMessage","id":"reply-second","text":"Synthetic follow-up finished."}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"threadId":"00000000-0000-4000-8000-000000000021","turn":{"id":"turn-second","status":"completed","durationMs":null}}}}

@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 Task 10: fake CLI e2e for MCP role delegation
+
+- Commit: see git log: test(e2e): cover MCP role delegation and child lifecycle.
+- Writer: Codex Sol high (the Codex sandbox could not launch Electron; the manager ran the e2e).
+- Tests: `npm run e2e -- e2e/control-multi.spec.ts` 23 passed; full e2e (excluding the untracked real-CLI smoke) 36 passed; `npx tsc -b` clean. e2e approved by Samet (2026-12-04).
+- Task 9 reviews done (Neon high: 10 high, 10 medium, 3 low; reviewer-critical: 2 high, 5 medium, 7 low); the merged fix round runs next.
+
 ## 2026-12-04 — Phase 5 Task 9: separate worktrees and change review
 
 - Commit: see git log: feat(core): isolate role worktrees and review changes before merge.

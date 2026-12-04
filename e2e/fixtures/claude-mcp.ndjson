@@ -1,0 +1,11 @@
+{"dir":"note","text":"Synthetic Claude MCP parent or child, two ordinary turns, including a resumed child."}
+{"dir":"in","msg":{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}}
+{"dir":"out","msg":{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}}
+{"dir":"in","msg":{"type":"user"}}
+{"dir":"mcp"}
+{"dir":"out","msg":{"type":"assistant","session_id":"00000000-0000-4000-8000-000000000011","message":{"id":"reply-first","role":"assistant","content":[{"type":"text","text":"Synthetic turn finished."}]}}}
+{"dir":"out","msg":{"type":"result","subtype":"success","session_id":"00000000-0000-4000-8000-000000000011","is_error":false}}
+{"dir":"in","msg":{"type":"user"}}
+{"dir":"mcp"}
+{"dir":"out","msg":{"type":"assistant","session_id":"00000000-0000-4000-8000-000000000011","message":{"id":"reply-second","role":"assistant","content":[{"type":"text","text":"Synthetic follow-up finished."}]}}}
+{"dir":"out","msg":{"type":"result","subtype":"success","session_id":"00000000-0000-4000-8000-000000000011","is_error":false}}

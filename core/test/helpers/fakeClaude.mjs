@@ -11,6 +11,7 @@
 // Flags (all other argv is only echoed):
 //   --fixture <path>   fixture to replay (required)
 //   --report <path>    append JSON lines: first {argv,cwd,env}, then {stdin:<line>} per received line
+//   --mcp-report <path>  report only selected e2e evidence and enable synthetic MCP fixture actions
 //   --exit-after <n>   after n fixture `out` lines: write `boom` to stderr and exit with code 3
 //   --garbage          write a non-JSON line before every `out` line
 //   --ignore-eof       never exit on stdin EOF (tests close() kill path)
@@ -30,6 +31,7 @@ const flag = (name) => {
 }
 const fixture = flag('--fixture')
 const report = flag('--report')
+const mcpReport = flag('--mcp-report')
 const exitAfter = flag('--exit-after') !== undefined ? Number(flag('--exit-after')) : Infinity
 const garbage = argv.includes('--garbage')
 const ignoreEof = argv.includes('--ignore-eof')
@@ -43,13 +45,8 @@ if (!fixture) {
   process.exit(2)
 }
 
-const steps = readFileSync(fixture, 'utf8')
-  .split('\n')
-  .filter((l) => l.trim().length > 0)
-  .map((l) => JSON.parse(l))
-
 const ENV_KEYS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'ELECTRON_RUN_AS_NODE']
-if (report) {
+if (report && !mcpReport) {
   const env = {}
   for (const k of ENV_KEYS) env[k] = process.env[k] ?? null
   appendFileSync(report, JSON.stringify({ argv, cwd: process.cwd(), env }) + '\n')
@@ -62,6 +59,7 @@ const queue = []
 let eof = false
 let wake = null
 let partial = ''
+let mcp
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => {
   partial += chunk
@@ -70,12 +68,15 @@ process.stdin.on('data', (chunk) => {
     const line = partial.slice(0, i).replace(/\r$/, '')
     partial = partial.slice(i + 1)
     if (!line) continue
-    if (report) appendFileSync(report, JSON.stringify({ stdin: line }) + '\n')
+    if (report && !mcpReport) appendFileSync(report, JSON.stringify({ stdin: line }) + '\n')
+    let msg
     try {
-      queue.push(JSON.parse(line))
+      msg = JSON.parse(line)
     } catch {
-      /* ignore non-JSON input */
+      continue
     }
+    if (msg && typeof msg === 'object') mcp?.observe(msg)
+    queue.push(msg)
   }
   if (wake) wake()
 })
@@ -105,7 +106,6 @@ async function waitFor(expected) {
 }
 
 let exitCode = 0
-for (const s of steps) if (s.dir === 'exit' && typeof s.code === 'number') exitCode = s.code
 
 async function finish() {
   if (ignoreEof) {
@@ -128,13 +128,23 @@ function spawnGrandchild() {
 }
 
 async function main() {
-  await write(process.stdout, JSON.stringify({ type: 'fake_argv', argv, cwd: process.cwd() }) + '\n')
+  const steps = readFileSync(fixture, 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line))
+  for (const s of steps) if (s.dir === 'exit' && typeof s.code === 'number') exitCode = s.code
+  if (mcpReport) {
+    const { createFakeMcp } = await import('./fakeMcpClient.mjs')
+    mcp = createFakeMcp(argv, 'claude')
+    for (const msg of queue) if (msg && typeof msg === 'object') mcp.observe(msg)
+  } else {
+    await write(process.stdout, JSON.stringify({ type: 'fake_argv', argv, cwd: process.cwd() }) + '\n')
+  }
   let outCount = 0
   for (const s of steps) {
     if (s.dir === 'in') {
       const got = await waitFor(s.msg)
       if (!got) return finish()
       if (s.msg.type === 'control_request') idMap.set(s.msg.request_id, got.request_id)
+    } else if (s.dir === 'mcp') {
+      await mcp?.delegate()
     } else if (s.dir === 'out') {
       if (garbage) await write(process.stdout, `garbage line ${outCount} {not json\n`)
       let line
@@ -164,6 +174,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  process.stderr.write(`fakeClaude: ${err && err.stack ? err.stack : err}\n`)
+  process.stderr.write(mcpReport ? 'fakeClaude: synthetic replay failed\n' : `fakeClaude: ${err && err.stack ? err.stack : err}\n`)
   process.exit(2)
 })

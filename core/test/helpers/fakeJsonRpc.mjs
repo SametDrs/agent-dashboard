@@ -48,6 +48,8 @@ if (argv.includes('--exit-after')) {
   }
 }
 const garbage = argv.includes('--garbage')
+const mcpReport = flag('--mcp-report')
+const e2e = mcpReport || flag('--report') // --report is consumed by the e2e stdin preload.
 
 function matches(expected, got) {
   if (expected.method !== undefined) {
@@ -60,12 +62,17 @@ function matches(expected, got) {
 
 async function main() {
   const steps = readFileSync(fixture, 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line))
+  const mcp = mcpReport ? (await import('./fakeMcpClient.mjs')).createFakeMcp(argv, 'jsonrpc') : undefined
   const stdin = process.stdin[Symbol.asyncIterator]()
   const queue = []
+  let replaying = true
   const reader = createLineReader(line => {
     let msg
     try { msg = JSON.parse(line) } catch { return }
-    if (msg && typeof msg === 'object' && !Array.isArray(msg)) queue.push(msg)
+    if (msg && typeof msg === 'object' && !Array.isArray(msg)) {
+      mcp?.observe(msg)
+      if (replaying) queue.push(msg)
+    }
   })
   let eof = false
   async function waitFor(expected) {
@@ -90,7 +97,9 @@ async function main() {
     process.exit(3)
   }
   if (exitAfter <= 0) await fail()
-  await write(process.stdout, JSON.stringify({ method: 'fake/argv', params: { argv, cwd: process.cwd() } }))
+  if (!e2e) {
+    await write(process.stdout, JSON.stringify({ method: 'fake/argv', params: { argv, cwd: process.cwd() } }))
+  }
 
   let count = 0
   const clientIds = new Map()
@@ -104,6 +113,8 @@ async function main() {
         continue
       }
       if (step.msg.method !== undefined && step.msg.id !== undefined) clientIds.set(step.msg.id, got.id)
+    } else if (step.dir === 'mcp') {
+      await mcp?.delegate()
     } else if (step.dir === 'out') {
       let msg = step.msg
       if (msg?.method === undefined && clientIds.has(msg?.id)) {
@@ -122,10 +133,16 @@ async function main() {
     // Note rows contain recording metadata only.
   }
   // Real CLIs stay alive between turns and exit when the client closes stdin.
-  while (!(await stdin.next()).done) { /* discard remaining input */ }
+  replaying = false
+  for (;;) {
+    const { done, value } = await stdin.next()
+    if (done) break
+    if (mcp) reader.push(value)
+  }
+  if (mcp && !eof) reader.end()
 }
 
 main().catch(err => {
-  process.stderr.write(`fakeJsonRpc: ${err.message}\n`)
+  process.stderr.write(e2e ? 'fakeJsonRpc: synthetic replay failed\n' : `fakeJsonRpc: ${err.message}\n`)
   process.exit(2)
 })

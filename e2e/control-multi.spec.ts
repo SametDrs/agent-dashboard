@@ -1,7 +1,7 @@
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { execFile } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -18,18 +18,40 @@ const recordings = path.join(root, 'core', 'test', 'fixtures');
 const synthetic = path.join(import.meta.dirname, 'fixtures');
 const claudeHandoff = path.join(synthetic, 'claude-handoff.ndjson');
 
-// Log the fake's PID and the stdin lines it consumes. The replayer matches methods
-// and IDs but does not record incoming parameters or check approval results.
-const reportStdin = (newThreadFallback?: string) => `data:text/javascript,${encodeURIComponent(String.raw`
+// Keep the fields the pre-MCP replays assert. In particular, ACP startup params
+// can now contain a complete Dashboard lease and must never be logged wholesale.
+const reportStdin = (cwd: string, newThreadFallback?: string) => `data:text/javascript,${encodeURIComponent(String.raw`
   import { appendFileSync, existsSync } from 'node:fs';
+  import path from 'node:path';
   import { StringDecoder } from 'node:string_decoder';
   const argv = process.argv.slice(2);
   const report = argv[argv.indexOf('--report') + 1];
+  const expectedCwd = ${JSON.stringify(cwd)};
   const fallback = ${JSON.stringify(newThreadFallback ?? null)};
   // The self hand-off launches a second app-server in the same app launch.
   if (fallback && existsSync(report)) process.argv[process.argv.indexOf('--fixture') + 1] = fallback;
   const record = value => appendFileSync(report, JSON.stringify(value) + '\n');
-  record({ pid: process.pid, cwd: process.cwd() });
+  const normalize = value => process.platform === 'win32' ? path.normalize(value).toLowerCase() : path.normalize(value);
+  const cwdMatches = value => typeof value === 'string' && normalize(value) === normalize(expectedCwd);
+  record({ pid: process.pid, cwdMatches: cwdMatches(process.cwd()) });
+  const cleanText = text => text
+    .replace(/\bBearer\s+[\w.~+/=-]+|\b[0-9a-f]{64}\b/gi, '[redacted]')
+    .replace(/\b\w+:\/\/\S+|(?:\b[A-Za-z]:[\\/]|\\\\)[^\r\n]+|(?<![\w/])\/[^\s]+/g, '[redacted]');
+  const recordInput = ({ method, id, params, result }) => {
+    if (typeof method === 'string') {
+      const { threadId, sessionId, excludeTurns, approvalPolicy, cwd, input } = params ?? {};
+      record({ method, params: { threadId, sessionId, excludeTurns, approvalPolicy,
+        cwdMatches: cwd === undefined ? undefined : cwdMatches(cwd),
+        input: method === 'turn/start' && Array.isArray(input) ? input.map(({ type, text, text_elements }) => ({
+          type, text: typeof text === 'string' ? cleanText(text) : undefined,
+          text_elements: Array.isArray(text_elements) && !text_elements.length ? [] : undefined,
+        })) : undefined,
+      } });
+    } else if (result?.decision || result?.outcome) {
+      const outcome = result.outcome;
+      record({ id, result: { decision: result.decision, outcome: outcome && { outcome: outcome.outcome, optionId: outcome.optionId } } });
+    }
+  };
   const iterate = process.stdin[Symbol.asyncIterator];
   process.stdin[Symbol.asyncIterator] = async function* () {
     const decoder = new StringDecoder('utf8');
@@ -37,7 +59,7 @@ const reportStdin = (newThreadFallback?: string) => `data:text/javascript,${enco
     for await (const chunk of iterate.call(this)) {
       const lines = (pending + decoder.write(chunk)).split('\n');
       pending = lines.pop();
-      for (const line of lines) if (line.trim()) record(JSON.parse(line));
+      for (const line of lines) if (line.trim()) recordInput(JSON.parse(line));
       yield chunk;
     }
   };
@@ -69,7 +91,8 @@ const [codex] = providers;
 const claude = { label: 'Claude' } as const;
 const sessionRequests = ['thread/start', 'thread/resume', 'session/new', 'session/resume', 'session/load'];
 interface Setup { home: string; userData: string; cwd: string }
-interface ReportLine { pid?: number; cwd?: string; argv?: string[]; stdin?: string; method?: string; params?: Record<string, unknown> }
+interface ReportLine { pid?: number; method?: string; params?: Record<string, unknown>; call?: string; id?: string; nativeId?: string }
+interface McpReplay { provider: McpProvider['label']; fixture: string; role?: McpRole; followUp?: boolean }
 const dirs: string[] = [];
 const apps = new Set<ElectronApplication>();
 
@@ -96,10 +119,12 @@ const gitConfig = (home: string) => path.join(home, 'gitconfig');
 function isolatedEnvironment(home: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined || /^(?:GIT_.*|AD_E2E_.*_COMMAND|ELECTRON_RENDERER_URL|PATH)$/i.test(key)) continue;
+    if (value === undefined || /^(?:GIT_.*|AD_E2E_.*_COMMAND|ELECTRON_RENDERER_URL|PATH|HOME|USERPROFILE|CODEX_HOME|CLAUDE_CONFIG_DIR|GEMINI_CLI_HOME)$/i.test(key)) continue;
     env[key] = value;
   }
   env.PATH = [home, path.dirname(gitExecutable)].join(path.delimiter);
+  env.HOME = home;
+  env.USERPROFILE = home;
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_CONFIG_GLOBAL = gitConfig(home);
   return env;
@@ -116,20 +141,29 @@ async function setup(): Promise<Setup> {
   return { home, userData, cwd };
 }
 
-async function launch({ home, userData }: Setup,
-  replay?: { provider: Provider; fixture: string; newThreadFallback?: string }, claudeFixture?: string) {
+async function launch({ home, userData, cwd }: Setup,
+  replay?: { provider: Provider; fixture: string; newThreadFallback?: string } | { fakes: McpReplay[] }, claudeFixture?: string) {
   const env = isolatedEnvironment(home);
   const reports = await mkdtemp(path.join(userData, 'reports-'));
-  const report = path.join(reports, `${replay?.provider.label ?? 'missing'}.jsonl`);
-  const claudeReport = path.join(reports, 'Claude.jsonl');
-  if (replay) {
+  const reportFor = (label: McpProvider['label']) => path.join(reports, `${label}.jsonl`);
+  const report = replay && 'provider' in replay ? reportFor(replay.provider.label) : path.join(reports, 'missing.jsonl');
+  const claudeReport = reportFor('Claude');
+  if (replay && 'fakes' in replay) {
+    for (const { provider, fixture, role, followUp } of replay.fakes) {
+      env[`AD_E2E_${provider.toUpperCase()}_COMMAND`] = JSON.stringify([
+        process.execPath, provider === 'Claude' ? fakeClaude : fake,
+        '--fixture', fixture, '--mcp-report', reportFor(provider), '--expected-cwd', cwd,
+        ...(role ? ['--mcp-role', role] : []), ...(followUp ? ['--mcp-follow-up'] : []),
+      ]);
+    }
+  } else if (replay) {
     env[replay.provider.env] = JSON.stringify([
-      process.execPath, '--import', reportStdin(replay.newThreadFallback), fake, '--fixture', replay.fixture, '--report', report,
+      process.execPath, '--import', reportStdin(cwd, replay.newThreadFallback), fake, '--fixture', replay.fixture, '--report', report,
     ]);
   }
   if (claudeFixture) {
     env.AD_E2E_CLAUDE_COMMAND = JSON.stringify([
-      process.execPath, fakeClaude, '--fixture', claudeFixture, '--report', claudeReport,
+      process.execPath, fakeClaude, '--fixture', claudeFixture, '--mcp-report', claudeReport, '--expected-cwd', cwd,
     ]);
   }
   const app = await electron.launch({
@@ -139,7 +173,7 @@ async function launch({ home, userData }: Setup,
   apps.add(app);
   const page = await app.firstWindow();
   await expect(page.locator('.ws')).toHaveText('connected');
-  return { app, page, report, claudeReport };
+  return { app, page, report, claudeReport, reportFor };
 }
 
 async function close(app: ElectronApplication) {
@@ -481,8 +515,8 @@ test('Claude hands off to Codex without closing the source', async () => {
   expect(targetTurn.params).toMatchObject({
     input: [{ type: 'text', text: expectedSummary, text_elements: [] }], approvalPolicy: 'on-request',
   });
-  expect(await rpcRequest(report, 'thread/start')).toMatchObject({ params: { cwd: work.cwd, approvalPolicy: 'on-request' } });
-  expect((await readReport(report))[0]).toMatchObject({ cwd: work.cwd });
+  expect(await rpcRequest(report, 'thread/start')).toMatchObject({ params: { cwdMatches: true, approvalPolicy: 'on-request' } });
+  expect((await readReport(report))[0]).toMatchObject({ cwdMatches: true });
   const openSessionTabs = sessionTabs(page);
   const source = openSessionTabs.and(page.getByRole('tab', { name: /Record the hand-off context · Claude · idle/ }));
   const target = openSessionTabs.and(page.getByRole('tab', { name: / · Codex · / }));
@@ -492,14 +526,8 @@ test('Claude hands off to Codex without closing the source', async () => {
   await source.click();
   await expect(source).toHaveAttribute('aria-selected', 'true');
   await expect(log.locator('.msg.user')).toHaveText([prompt]);
-  const sourceReport = await readReport(claudeReport);
-  expect(sourceReport[0]).toMatchObject({ cwd: work.cwd });
-  const sourceTurns = sourceReport.flatMap(({ stdin }) => {
-    if (!stdin) return [];
-    const input = JSON.parse(stdin);
-    return input.type === 'user' ? [input.message.content] : [];
-  });
-  expect(sourceTurns).toEqual([prompt]);
+  await expectEvidence(claudeReport, 'launch', { cwdMatches: true });
+  await expectEvidence(claudeReport, 'user', { prompt: 'handoff', prefixed: false });
 });
 
 test('external reader session resumes in app with confirmation when uncertain and disappears from read-only list', async () => {
@@ -528,11 +556,7 @@ test('external reader session resumes in app with confirmation when uncertain an
   await expect(chat(page).locator('.msg.assistant')).toHaveText(['Claude notes reviewed.']);
   expect(await readReport(claudeReport)).toEqual([]);
   await say(page, 'Continue the Claude notes');
-  await expect.poll(async () => {
-    const argv = (await readReport(claudeReport))[0]?.argv;
-    if (!argv?.includes('--resume')) return undefined;
-    return argv[argv.indexOf('--resume') + 1];
-  }).toBe(externalClaudeId);
+  await expectEvidence(claudeReport, 'launch', { nativeId: externalClaudeId, resumed: true });
   await expect(chat(page).getByText(/Turn finished/)).toBeVisible();
 
   await openHistory(page, work.cwd);
@@ -557,7 +581,7 @@ test('external reader session resumes in app with confirmation when uncertain an
   expect(await readReport(report)).toEqual([]);
   await say(page, 'Continue the Codex notes');
   expect(await rpcRequest(report, codex.resumeMethod)).toMatchObject({
-    params: { threadId: externalCodexId, cwd: work.cwd, excludeTurns: true },
+    params: { threadId: externalCodexId, cwdMatches: true, excludeTurns: true },
   });
   expect(await rpcRequest(report, codex.turnMethod)).toMatchObject({ params: { threadId: externalCodexId } });
   await expect(log.getByText('Session resumed', { exact: true })).toBeVisible();
@@ -594,7 +618,7 @@ test('external session hands off to another provider with git diff summary', asy
   expect(summary).toContain('User: Review the scratch workspace\n\nAssistant: The local notes are ready.\n\nWorkspace diff:\n');
   expect(summary).toMatch(/^tracked\.txt +\| +1 \+$/m);
   expect(summary).toContain('\nUntracked files:\nuntracked.txt');
-  expect(await rpcRequest(report, 'thread/start')).toMatchObject({ params: { cwd: work.cwd, approvalPolicy: 'on-request' } });
+  expect(await rpcRequest(report, 'thread/start')).toMatchObject({ params: { cwdMatches: true, approvalPolicy: 'on-request' } });
   await expect(sessionTabs(page)).toHaveAccessibleName(/ · Codex · /);
   await expect(sessionTabs(page)).toHaveAttribute('aria-selected', 'true');
   await expect(chat(page).getByText(/Turn finished/)).toBeVisible();
@@ -625,7 +649,7 @@ test('failed native resume self-hands-off once and does not loop', async () => {
   await expect(chat(second.page).locator('.msg.user')).toHaveText([initialPrompt]);
   await say(second.page, queuedPrompt);
   expect(await rpcRequest(second.report, codex.resumeMethod)).toMatchObject({ params: { threadId: nativeId, excludeTurns: true } });
-  expect(await rpcRequest(second.report, 'thread/start')).toMatchObject({ params: { cwd: work.cwd } });
+  expect(await rpcRequest(second.report, 'thread/start')).toMatchObject({ params: { cwdMatches: true } });
   expect(await rpcRequest(second.report, codex.turnMethod)).toMatchObject({
     params: {
       threadId: replacementId,
@@ -668,4 +692,224 @@ test('failed native resume self-hands-off once and does not loop', async () => {
   expect(requests.filter(line => line.pid)).toHaveLength(1);
   expect(requests.filter(line => line.method && sessionRequests.includes(line.method)).map(line => line.method))
     .toEqual(['thread/resume']);
+});
+
+const mcpProviders = [claude, ...providers] as const;
+type McpProvider = (typeof mcpProviders)[number];
+type McpRole = 'scout' | 'coder';
+const childProvider = { scout: claude, coder: codex } as const;
+const providerId = { Claude: 'claude', Codex: 'codex', agy: 'agy' } as const;
+const delegationPrompt = 'Delegate the scratch task';
+const childTask = 'Inspect the synthetic notes';
+const followUp = 'Check the synthetic notes again';
+const childResult = 'Synthetic turn finished.';
+const followUpResult = 'Synthetic follow-up finished.';
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const childTree = (page: Page) => page.getByRole('region', { name: 'Child agents' });
+const childRow = (page: Page, role: McpRole) => childTree(page).getByRole('button', { name: new RegExp(`^${role} ·`) });
+const spawnCard = (page: Page) => page.getByRole('group', { name: 'Child agent approval' });
+const pendingBadge = (page: Page) => page.getByRole('button', { name: '1 pending approval', exact: true });
+
+async function launchMcp(work: Setup, parent: McpProvider, role: McpRole,
+  options: { delegate?: boolean; followUp?: boolean; parentFixture?: string } = {}) {
+  const child = childProvider[role];
+  const fixture = (provider: McpProvider) => path.join(synthetic, `${providerId[provider.label]}-mcp.ndjson`);
+  const started = await launch(work, { fakes: [
+    { provider: parent.label, fixture: options.parentFixture ?? fixture(parent),
+      role: options.delegate ? role : undefined, followUp: options.followUp },
+    { provider: child.label, fixture: fixture(child) },
+  ] });
+  return { ...started, parentReport: started.reportFor(parent.label), childReport: started.reportFor(child.label) };
+}
+
+async function expectEvidence(report: string, call: string, ...results: object[]) {
+  await expect.poll(async () => (await readReport(report)).filter(line => line.call === call))
+    .toMatchObject(results.map(result => ({ call, ...result })));
+}
+
+async function fakePid(report: string) {
+  let pid: number | undefined;
+  await expect.poll(async () => {
+    pid = (await readReport(report)).find(line => line.call === 'launch')?.pid;
+    return pid ?? 0;
+  }).toBeGreaterThan(0);
+  expect(alive(pid!)).toBe(true);
+  return pid!;
+}
+
+async function selectChild(page: Page, role: McpRole) {
+  const row = childRow(page, role);
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(row).toHaveAttribute('aria-current', 'true');
+}
+
+async function endParent(page: Page) {
+  await page.getByLabel('Session menu', { exact: true }).click();
+  await page.getByRole('button', { name: 'End session', exact: true }).click();
+  await expect(sessionTabs(page)).toHaveCount(0);
+}
+
+async function freshHome(work: Setup) {
+  const home = await makeEmptyHome();
+  dirs.push(home);
+  await writeFile(gitConfig(home), '');
+  return { ...work, home };
+}
+
+for (const parent of mcpProviders) {
+  test.describe(`${parent.label} MCP`, () => {
+    test('fake parent delegates to a cross-provider child through MCP', async () => {
+      const work = await setup();
+      const role = parent.label === 'Claude' ? 'coder' : 'scout';
+      const { app, page, parentReport, childReport } = await launchMcp(work, parent, role, { delegate: true, followUp: true });
+      await newSession(page, work.cwd, parent);
+      await say(page, delegationPrompt);
+
+      const injection = parent.label === 'agy' ? 'session/new' : 'launch';
+      await expectEvidence(parentReport, injection, { mcpCount: 1, cwdMatches: true });
+      if (parent.label === 'agy') await expectEvidence(parentReport, 'session/prompt', { prompt: 'delegate', prefixed: true });
+      else await expectEvidence(parentReport, parent.label === 'Codex' ? 'thread/start' : 'launch', { nativeInstructions: true });
+      await expectEvidence(parentReport, 'tools/list', { count: 5, matches: true });
+      await expectEvidence(parentReport, 'list_roles', { role, provider: providerId[childProvider[role].label], workingFolder: 'shared' });
+      await expectEvidence(parentReport, 'spawn_agent', { id: expect.stringMatching(uuid), state: 'starting' });
+      const id = (await readReport(parentReport)).find(line => line.call === 'spawn_agent')?.id;
+      await expectEvidence(parentReport, 'wait_agent',
+        { id, state: 'completed', timedOut: false, result: 'initial' },
+        { id, state: 'completed', timedOut: false, result: 'follow-up' });
+      await expectEvidence(parentReport, 'get_agent_status', { id, state: 'completed', error: null, result: 'initial' });
+      await expectEvidence(parentReport, 'send_to_agent', { id, accepted: true });
+      await expect(chat(page).getByText(/Turn finished/)).toHaveCount(1);
+
+      const row = childRow(page, role);
+      await expect(row).toHaveAccessibleName(`${role} · ${childTask} · completed`);
+      await expect(row.locator('..')).toContainText(childProvider[role].label);
+      await selectChild(page, role);
+      await expect(chat(page).locator('.msg.user')).toHaveText([childTask, followUp]);
+      await expect(chat(page).locator('.msg.assistant:not(.delta)')).toHaveText([childResult, followUpResult]);
+      await expectEvidence(childReport, 'launch', { cwdMatches: true, mcpCount: 0 });
+      if (role === 'coder') await expectEvidence(childReport, 'thread/start', { cwdMatches: true });
+      await expectEvidence(childReport, childProvider[role] === claude ? 'user' : 'turn/start',
+        { prompt: 'task', prefixed: false }, { prompt: 'follow-up', prefixed: false });
+
+      const pids = await Promise.all([fakePid(parentReport), fakePid(childReport)]);
+      await close(app);
+      await expect.poll(() => pids.filter(alive)).toEqual([]);
+    });
+  });
+}
+
+test('pending spawn survives renderer reload and denies without launching', async () => {
+  const work = await setup();
+  const { page, parentReport, childReport } = await launchMcp(work, claude, 'coder', { delegate: true });
+  await page.getByRole('button', { name: /Settings/ }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await settings.getByLabel('Spawn approval policy').selectOption('always');
+  await settings.getByRole('button', { name: 'Close', exact: true }).click();
+  await newSession(page, work.cwd, claude);
+  await say(page, delegationPrompt);
+  await expect(spawnCard(page)).toContainText(childTask);
+  await expect(pendingBadge(page)).toBeVisible();
+  const reserved = { id: expect.stringMatching(uuid), state: 'pending-approval' };
+  await expectEvidence(parentReport, 'spawn_agent', reserved);
+  const deniedId = (await readReport(parentReport)).find(line => line.call === 'spawn_agent')?.id;
+  expect(await readReport(childReport)).toEqual([]);
+
+  await page.reload();
+  await pendingBadge(page).click();
+  await expect(spawnCard(page)).toContainText(childTask);
+  await spawnCard(page).getByRole('button', { name: 'Deny', exact: true }).click();
+  await expect(pendingBadge(page)).toHaveCount(0);
+  await expect(spawnCard(page)).toHaveCount(0);
+  await expectEvidence(parentReport, 'wait_agent', { id: deniedId, state: 'cancelled', error: 'approval-denied', timedOut: false });
+  await expect(chat(page).getByText(/Turn finished/)).toHaveCount(1);
+  expect(await readReport(childReport)).toEqual([]);
+
+  await say(page, delegationPrompt);
+  await expect(pendingBadge(page)).toBeVisible();
+  await expectEvidence(parentReport, 'spawn_agent', { ...reserved, id: deniedId }, reserved);
+  const [, approved] = (await readReport(parentReport)).filter(line => line.call === 'spawn_agent');
+  expect(approved.id).not.toBe(deniedId);
+  expect(await readReport(childReport)).toEqual([]);
+  await spawnCard(page).getByRole('button', { name: 'Approve', exact: true }).click();
+  await expect(pendingBadge(page)).toHaveCount(0);
+  await expect(spawnCard(page)).toHaveCount(0);
+  await expectEvidence(parentReport, 'wait_agent', { id: deniedId, state: 'cancelled' },
+    { id: approved.id, state: 'completed', timedOut: false, result: 'initial' });
+  await selectChild(page, 'coder');
+  await expect(chat(page).locator('.msg.user')).toHaveText([childTask]);
+  const pids = await Promise.all([fakePid(parentReport), fakePid(childReport)]);
+  await page.getByRole('button', { name: 'Back to parent', exact: true }).click();
+  await endParent(page);
+  await expect.poll(() => pids.filter(alive)).toEqual([]);
+});
+
+test('relaunch retains parent and child ownership and resumes lazily', async () => {
+  const work = await setup();
+  const first = await launchMcp(work, codex, 'scout', { delegate: true });
+  await newSession(first.page, work.cwd, codex);
+  const parentTab = await sessionTabs(first.page).getAttribute('id');
+  await say(first.page, delegationPrompt);
+  await expectEvidence(first.parentReport, 'wait_agent', { state: 'completed', result: 'initial' });
+  await expect(chat(first.page).getByText(/Turn finished/)).toHaveCount(1);
+  await selectChild(first.page, 'scout');
+  await expect(chat(first.page).locator('.msg.user')).toHaveText([childTask]);
+  await expect(chat(first.page).locator('.msg.assistant:not(.delta)')).toHaveText([childResult]);
+  await expectEvidence(first.childReport, 'launch', { nativeId: expect.stringMatching(uuid), resumed: false, mcpCount: 0 });
+  const nativeId = (await readReport(first.childReport)).find(line => line.call === 'launch')?.nativeId;
+  const pids = await Promise.all([fakePid(first.parentReport), fakePid(first.childReport)]);
+  await close(first.app);
+  await expect.poll(() => pids.filter(alive)).toEqual([]);
+
+  const second = await launchMcp(await freshHome(work), codex, 'scout');
+  await expect(sessionTabs(second.page)).toHaveAttribute('id', parentTab!);
+  await selectChild(second.page, 'scout');
+  await expect(chat(second.page).locator('.msg.user')).toHaveText([childTask]);
+  await expect(chat(second.page).locator('.msg.assistant:not(.delta)')).toHaveText([childResult]);
+  expect(await readReport(second.parentReport)).toEqual([]);
+  expect(await readReport(second.childReport)).toEqual([]);
+  await say(second.page, followUp);
+  await expectEvidence(second.childReport, 'launch', { nativeId, resumed: true, cwdMatches: true, mcpCount: 0, nativeInstructions: false });
+  await expectEvidence(second.childReport, 'user', { prompt: 'follow-up', prefixed: true });
+  await expect(chat(second.page).locator('.msg.user')).toHaveText([childTask, followUp]);
+  await expect(chat(second.page).locator('.msg.assistant:not(.delta)')).toHaveText([childResult, childResult]);
+  expect(await readReport(second.parentReport)).toEqual([]);
+  const childPid = await fakePid(second.childReport);
+  await close(second.app);
+  await expect.poll(() => alive(childPid)).toBe(false);
+});
+
+test('unsupported injection shows why and manual role launch still works', async () => {
+  const agy = providers[1];
+  const work = await setup();
+  const first = await launchMcp(work, agy, 'scout');
+  await newSession(first.page, work.cwd, agy);
+  await say(first.page, 'Save the synthetic agy context');
+  await expect(chat(first.page).getByText(/Turn finished/)).toHaveCount(1);
+  const parentPid = await fakePid(first.parentReport);
+  await close(first.app);
+  await expect.poll(() => alive(parentPid)).toBe(false);
+
+  const resumed = await freshHome(work);
+  const second = await launchMcp(resumed, agy, 'scout', { parentFixture: agy.resume });
+  await say(second.page, 'Continue the synthetic agy context');
+  await expect(second.page.getByText('Dashboard MCP tools are unavailable in this CLI session.', { exact: true })).toBeVisible();
+  await expect(chat(second.page).getByText(/Turn finished/)).toHaveCount(2);
+  await expectEvidence(second.parentReport, 'session/load', { mcpCount: 0 });
+  await expectEvidence(second.parentReport, 'session/prompt', { prompt: 'agy-load', prefixed: false });
+  await second.page.getByLabel('Session menu', { exact: true }).click();
+  await second.page.getByRole('button', { name: 'Start a child agent', exact: true }).click();
+  const launcher = second.page.getByRole('dialog', { name: 'Start a child agent', exact: true });
+  await launcher.getByLabel('Role', { exact: true }).selectOption({ label: 'scout · Claude' });
+  await launcher.getByLabel('Task', { exact: true }).fill(childTask);
+  await launcher.getByRole('button', { name: 'Start agent', exact: true }).click();
+  await expect(launcher).toHaveCount(0);
+  await selectChild(second.page, 'scout');
+  await expect(chat(second.page).locator('.msg.user')).toHaveText([childTask]);
+  await expect(chat(second.page).locator('.msg.assistant:not(.delta)')).toHaveText([childResult]);
+  await expectEvidence(second.childReport, 'launch', { mcpCount: 0 });
+  const pids = await Promise.all([fakePid(second.parentReport), fakePid(second.childReport)]);
+  await close(second.app);
+  await expect.poll(() => pids.filter(alive)).toEqual([]);
+  expect((await readdir(resumed.home)).filter(name => ['.claude', '.codex', '.gemini'].includes(name))).toEqual([]);
 });
