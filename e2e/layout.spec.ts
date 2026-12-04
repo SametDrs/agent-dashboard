@@ -158,6 +158,32 @@ test('saved layout survives renderer reload', async () => {
   await expect(panel(page, 'office')).toBeVisible();
 });
 
+for (const action of ['reload', 'quit'] as const) {
+  test(`the final debounced layout survives ${action}`, async () => {
+    const profile = await setup();
+    const { app, page } = await launch(profile);
+    await chooseTemplate(page, 'Simple');
+    await expect.poll(async () => (await snapshot(app)).currentLayout).toEqual({ template: 'simple' });
+
+    // Freeze renderer timers before the edit so the debounce cannot win the race.
+    await page.clock.install();
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.pauseAt(now + 1000);
+    await button(tab(page, 'Chat'), 'Close Chat').evaluate((close: HTMLButtonElement) => close.click());
+    await expect(tab(page, 'Chat')).toHaveCount(0);
+    expect((await snapshot(app)).currentLayout).toEqual({ template: 'simple' });
+
+    const reopened = action === 'quit' ? (await relaunch(app, profile)).page : page;
+    if (action === 'reload') {
+      await page.reload();
+      await page.clock.resume();
+    }
+    await expect(panel(reopened, 'agents')).toBeVisible();
+    await expect(tab(reopened, 'Chat')).toHaveCount(0);
+    await expect(tab(reopened, 'Office')).toHaveCount(0);
+  });
+}
+
 test('closed chat panel cannot hide an approval', async () => {
   const profile = await setup();
   const { app, page } = await launch(profile);
@@ -193,11 +219,15 @@ test('drag a panel into another group', async () => {
   const { app, page } = await launch(profile);
   await chooseTemplate(page, 'Mixed');
   await expect(tab(chatTabs(page), 'Diff')).toHaveCount(0);
-  const source = await bounds(tab(page, 'Diff'));
+  const sourceTab = tab(page, 'Diff');
+  await sourceTab.scrollIntoViewIfNeeded();
+  const source = await bounds(sourceTab);
   const target = await bounds(panel(page, 'chat'));
   const x = target.x + target.width / 2;
   const y = target.y + target.height / 2;
-  await page.mouse.move(source.x + source.width / 4, source.y + source.height / 2);
+  const point = { x: source.x + source.width / 4, y: source.y + source.height / 2 };
+  expect(await sourceTab.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), point)).toBe(true);
+  await page.mouse.move(point.x, point.y);
   await page.mouse.down();
   await page.mouse.move(x, y, { steps: 20 });
   // Chromium can require a second move over the drop target to deliver dragover.

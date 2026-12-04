@@ -100,6 +100,24 @@ test('sanitizeLayout returns null for malformed input', () => {
   }
 });
 
+test('restored geometry has visible groups and safe dimensions', () => {
+  const doc = layoutDoc(branch(leaf('first', ['chat']), leaf('second', ['diff'])), ['chat', 'diff']);
+  const [first, second] = doc.dock.grid.root.data as GridNode[];
+  Object.assign(first, { size: -5 });
+  Object.assign(first.data, { minimumWidth: 100000, maximumHeight: 0 });
+  Object.assign(doc.dock.panels.chat, { maximumWidth: 0, minimumHeight: 100000 });
+  Object.assign(doc.dock.grid, { maximizedNode: { location: [42] } });
+  const cleaned = sanitizeLayout(doc)!;
+  const api = createDock();
+  api.fromJSON(cleaned.dock as unknown as SerializedDockview);
+  expect(api.getPanel('chat')!.group.width).toBeGreaterThan(0);
+  expect(api.getPanel('chat')!.group.height).toBeGreaterThan(0);
+  expect(cleaned.dock.grid).not.toHaveProperty('maximizedNode');
+  first.visible = false;
+  second.visible = false;
+  expect(sanitizeLayout(doc)).toBeNull();
+});
+
 test.each([
   { contentComponent: 'diff' }, { contentComponent: undefined }, { tabComponent: 'diff' },
   { renderer: 'chat' }, { view: { content: { id: 'diff' } } },

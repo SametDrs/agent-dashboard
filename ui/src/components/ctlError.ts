@@ -1,11 +1,11 @@
-import type { CtlError, CtlReplyMsg, Provider } from '@shared/types';
+import type { CtlError, ExternalSessionCtlError, ExternalSessionReplyMsg, Provider } from '@shared/types';
 import type { T } from '../i18n';
 import { providerName } from './SessionGrid';
 
-const known: Record<CtlError, true> = {
+const known: Record<CtlError | ExternalSessionCtlError, true> = {
   'cli-not-found': true, 'invalid-cwd': true, 'invalid-input': true, 'unknown-session': true,
   'unknown-workspace': true, 'unknown-role': true, 'role-name-taken': true,
-  ended: true, 'spawn-failed': true, busy: true, unsupported: true, 'confirm-required': true,
+  ended: true, 'spawn-failed': true, busy: true, unsupported: true, 'confirm-required': true, 'session-owned-by-run': true,
 };
 
 function isProvider(value: string | undefined): value is Provider {
@@ -13,7 +13,7 @@ function isProvider(value: string | undefined): value is Provider {
 }
 
 /** Text for a failed ctlReply. Core's `detail` is appended as plain text when present. */
-export function replyErrorText(reply: CtlReplyMsg, t: T) {
+export function replyErrorText(reply: ExternalSessionReplyMsg, t: T) {
   if (reply.spawnError === 'provider-disabled' || reply.spawnError === 'depth-limit' ||
       reply.spawnError === 'unsupported-role-policy' || reply.spawnError === 'worktree-unavailable') {
     return t(`role.spawnError.${reply.spawnError}`);
@@ -39,7 +39,7 @@ export function requestErrorText(error: unknown, t: T) {
 export interface Failure { text: string; settings: boolean; rejected?: boolean }
 
 /** Runs a session command and returns what to show when it failed, or null when it succeeded. */
-export async function runCommand(run: () => Promise<CtlReplyMsg>, t: T): Promise<Failure | null> {
+export async function runCommand(run: () => Promise<ExternalSessionReplyMsg>, t: T): Promise<Failure | null> {
   try {
     const reply = await run();
     return reply.ok ? null : { text: replyErrorText(reply, t), settings: reply.error === 'cli-not-found' };

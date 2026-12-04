@@ -77,3 +77,46 @@ test('save as, rename and delete round-trip with localized errors', async () => 
     app.unmount();
   }
 });
+
+test('a pending editor keeps keyboard focus and returns it to the name field on failure', async () => {
+  const doc = { v: 1 as const, dock: {} };
+  let reply!: (value: Awaited<ReturnType<typeof requestLayout>>) => void;
+  vi.mocked(requestLayout).mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  render(<LayoutMenu ready connected layouts={[]} closedPanels={[]} getDoc={() => doc}
+    onLoad={vi.fn()} onTemplate={vi.fn()} onReset={vi.fn()} onReveal={vi.fn()} onSaved={vi.fn()} onDeleted={vi.fn()} />);
+  const menu = screen.getByRole('button', { name: 'Layout' });
+  fireEvent.click(menu);
+  fireEvent.click(screen.getByRole('button', { name: 'Save as…' }));
+  const dialog = screen.getByRole('dialog');
+  const button = within(dialog).getByRole('button', { name: 'Save' });
+  button.focus();
+  fireEvent.click(button);
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement?.matches(':disabled')).toBe(false);
+  fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  reply({ type: 'ctlReply', requestId: 1, ok: false, error: 'layout-name-invalid' });
+  await within(dialog).findByRole('alert');
+  expect(document.activeElement).toBe(within(dialog).getByRole('textbox'));
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+  expect(document.activeElement).toBe(menu);
+});
+
+test('puts load and save failures beside their respective action', async () => {
+  const layout = { id: 'saved', name: 'Saved', updatedAt: 1 };
+  vi.mocked(requestLayout).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: false, error: 'layout-not-found' });
+  render(<LayoutMenu ready connected layouts={[layout]} loadedLayout={layout} closedPanels={[]}
+    getDoc={() => ({ v: 1, dock: {} })} onLoad={async () => 'layout.loadFailed' as const}
+    onTemplate={vi.fn()} onReset={vi.fn()} onReveal={vi.fn()} onSaved={vi.fn()} onDeleted={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
+  const row = screen.getByRole('group', { name: 'Saved' });
+  const load = within(row).getByRole('button', { name: 'Saved' });
+  fireEvent.click(load);
+  expect(await within(row).findByRole('alert')).toBeTruthy();
+  expect(document.activeElement).toBe(load);
+  const save = screen.getByRole('button', { name: 'Save' });
+  fireEvent.click(save);
+  const alert = await screen.findByRole('alert');
+  expect(save.parentElement?.contains(alert)).toBe(true);
+  expect(document.activeElement).toBe(save);
+});

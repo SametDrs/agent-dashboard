@@ -148,6 +148,7 @@ export const en = {
   'workspace.runningChildren': '{n} running children',
   'workspace.runningChildren.one': '{n} running child',
   'workspace.childPending': 'Child approval pending',
+  'workspace.childStuck': 'Child agent stuck',
   'workspace.add': 'Add workspace',
   'workspace.recent': 'Recent folders',
   'workspace.recentEmpty': 'No recent folders.',
@@ -234,6 +235,7 @@ export const en = {
   'ctl.error.timeout': 'No answer from the core. Try again.',
   'ctl.error.disconnected': 'The core is not connected.',
   'ctl.error.confirm-required': 'Confirm that the external session is no longer running before resuming it.',
+  'ctl.error.session-owned-by-run': 'This session belongs to a worktree agent run.',
   'ctl.error.worktree-unavailable': 'The worktree could not be reviewed or resolved.',
   'ctl.error.worktree-stale': 'The changes have moved on. Refresh the preview before resolving them.',
   'ctl.error.worktree-conflict': 'Changes conflict with the original checkout.',
@@ -392,7 +394,7 @@ export const en = {
   'role.failure.spawn-failed': 'The child agent could not start.',
   'role.failure.worktree-unavailable': 'Separate worktrees are currently unavailable.',
   'worktree.title': 'Review worktree changes',
-  'worktree.pending': 'Worktrees awaiting review',
+  'worktree.orphaned': 'Worktree runs from ended sessions',
   'worktree.review': 'Review changes',
   'worktree.loading': 'Preparing the preview…',
   'worktree.attributed': 'Changes by {role}',
@@ -463,6 +465,7 @@ export const en = {
   'layout.error.layout-too-large': 'The layout exceeds the 256 KiB size limit.',
   'layout.error.layout-limit': 'You can save up to 50 layouts.',
   'layout.error.layout-not-found': 'This saved layout no longer exists.',
+  'layout.error.layout-storage-failed': 'The layout could not be accessed in storage.',
 } as const;
 
 export type MessageKey = keyof typeof en;

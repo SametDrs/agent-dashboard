@@ -3,6 +3,7 @@ import path from 'node:path';
 import { APP_NAME } from '../../shared/appInfo';
 import { startCore, type CoreHandle } from './coreProcess';
 import { handlePickFolder, PICK_FOLDER_CHANNEL } from './pickFolder';
+import { closeWindowForQuit } from './quitWindow';
 import { connectWindow, createWindow, notifyDisconnected } from './window';
 
 app.setName(APP_NAME);
@@ -14,6 +15,8 @@ let core: CoreHandle | undefined;
 let starting: Promise<CoreHandle | undefined> | undefined;
 let win: BrowserWindow | undefined;
 let quitting = false;
+let closingWindow = false;
+let readyToQuit = false;
 /** Aborting stops a core that is still starting (before-quit during startup). */
 const startAbort = new AbortController();
 
@@ -23,24 +26,29 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => {
+    if (quitting) return;
     const w = liveWindow();
     if (!w) return;
     if (w.isMinimized()) w.restore();
     w.focus();
   });
   app.on('before-quit', e => {
+    if (readyToQuit) return;
+    e.preventDefault();
     if (quitting) return;
     quitting = true;
-    e.preventDefault();
-    startAbort.abort();
-    // A core still starting is stopped via startAbort; `starting` settles once it is down.
-    void (starting ?? Promise.resolve(core))
+    if (!core) startAbort.abort();
+    void closeWindowForQuit(liveWindow(), { allowClose: () => { closingWindow = true; } })
+      .catch(error => console.error('window close failed:', error))
+      .then(() => starting ?? core)
       .then(handle => handle?.shutdown())
       .catch(error => console.error('shutdown failed:', error))
-      // Quit normally (quitting is set, so before-quit returns early): app.exit(0) intermittently hung the process on Windows.
-      .finally(() => app.quit());
+      .finally(() => {
+        readyToQuit = true;
+        app.quit();
+      });
   });
-  app.on('window-all-closed', () => app.quit());
+  app.on('window-all-closed', () => { if (!quitting) app.quit(); });
   void app.whenReady().then(async () => {
     // before-quit shuts down whatever `starting` resolves to, so it must be set before any later quit.
     if (quitting) return;
@@ -61,6 +69,11 @@ if (!app.requestSingleInstanceLock()) {
     if (!core || quitting) return;
     console.log('core ready');
     win = createWindow(() => core);
+    win.on('close', event => {
+      if (closingWindow) return;
+      event.preventDefault();
+      if (!quitting) app.quit();
+    });
     win.on('closed', () => { win = undefined; });
   });
 }

@@ -1,22 +1,24 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import type { LayoutCtlError, LayoutDoc, LayoutReplyMsg, LayoutView, TemplateId } from '@shared/types';
+import type { LayoutCtlError, LayoutDoc, LayoutReplyMsg, LayoutStorageError, LayoutView, TemplateId } from '@shared/types';
 import { requestLayout } from '../coreStore';
 import { useT, type MessageKey } from '../i18n';
 import { panelTitleKey, type PanelId } from '../layout/panels';
 import { requestErrorKey } from './ctlError';
 
 const templates: readonly TemplateId[] = ['mixed', 'office', 'simple'];
-const layoutErrors: Record<LayoutCtlError, MessageKey> = {
+const layoutErrors: Record<LayoutCtlError | LayoutStorageError, MessageKey> = {
   'layout-name-invalid': 'layout.error.layout-name-invalid',
   'layout-name-taken': 'layout.error.layout-name-taken',
   'layout-too-large': 'layout.error.layout-too-large',
   'layout-limit': 'layout.error.layout-limit',
   'layout-not-found': 'layout.error.layout-not-found',
+  'layout-corrupt': 'layout.restoreFailed',
+  'layout-storage-failed': 'layout.error.layout-storage-failed',
 };
 
-export function layoutErrorKey(error: LayoutReplyMsg['error']): MessageKey {
+export function layoutErrorKey(error: LayoutReplyMsg<LayoutStorageError>['error']): MessageKey {
   if (!error) return 'ctl.error.unknown';
   return error === 'invalid-input' ? 'ctl.error.invalid-input' : layoutErrors[error] ?? 'ctl.error.unknown';
 }
@@ -37,6 +39,7 @@ interface LayoutMenuProps {
 }
 
 type LayoutDialog = { kind: 'saveAs' } | { kind: 'rename' | 'delete'; layout: LayoutView };
+type Action = { kind: 'load'; id: string } | { kind: 'save' };
 
 export function LayoutMenu({ layouts, loadedLayout, ready, connected, closedPanels, getDoc, onTemplate, onReset, onLoad,
   onReveal, onSaved, onDeleted }: LayoutMenuProps) {
@@ -48,7 +51,11 @@ export function LayoutMenu({ layouts, loadedLayout, ready, connected, closedPane
   const [dialog, setDialog] = useState<LayoutDialog>();
   const [name, setName] = useState('');
   const [error, setError] = useState<MessageKey>();
+  const [actionError, setActionError] = useState<{ action: Action; message: MessageKey; button: HTMLButtonElement }>();
   const [busy, setBusy] = useState(false);
+  const activeDialog = useRef<LayoutDialog>();
+  const errorText = useRef<HTMLParagraphElement>(null);
+  const actionErrorId = useId();
   const canUseSaved = ready && connected && !busy;
 
   useEffect(() => {
@@ -60,12 +67,21 @@ export function LayoutMenu({ layouts, loadedLayout, ready, connected, closedPane
     return () => document.removeEventListener('pointerdown', outside);
   }, [open, dialog]);
 
+  useLayoutEffect(() => {
+    if (!open || busy || !actionError) return;
+    const button = actionError.button;
+    if (button.isConnected && !button.disabled) button.focus();
+    else trigger.current?.focus();
+    errorText.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [actionError, busy, open]);
+
   function closeMenu() {
     setOpen(false);
     trigger.current?.focus();
   }
 
   function closeDialog() {
+    activeDialog.current = undefined;
     setDialog(undefined);
     setError(undefined);
   }
@@ -73,25 +89,33 @@ export function LayoutMenu({ layouts, loadedLayout, ready, connected, closedPane
   function openDialog(next: LayoutDialog) {
     setName(next.kind === 'rename' ? next.layout.name : '');
     setError(undefined);
+    setActionError(undefined);
+    activeDialog.current = next;
     setDialog(next);
     setOpen(false);
   }
 
-  async function run(action: () => Promise<MessageKey | null>) {
+  async function run(operation: () => Promise<MessageKey | null>, control?: { action: Action; button: HTMLButtonElement }) {
     if (!canUseSaved) return;
+    const editor = activeDialog.current;
     setBusy(true);
     setError(undefined);
+    setActionError(undefined);
+    let failure: MessageKey | null;
     try {
-      const failure = await action();
-      if (failure) setError(failure);
-      else {
-        closeDialog();
-        closeMenu();
-      }
-    } catch (failure) {
-      setError(requestErrorKey(failure));
+      failure = await operation();
+    } catch (error) {
+      failure = requestErrorKey(error);
     } finally {
       setBusy(false);
+    }
+    if (editor && activeDialog.current !== editor) return;
+    if (failure) {
+      if (control) setActionError({ ...control, message: failure });
+      else setError(failure);
+    } else {
+      closeDialog();
+      closeMenu();
     }
   }
 
@@ -119,6 +143,10 @@ export function LayoutMenu({ layouts, loadedLayout, ready, connected, closedPane
     });
   }
 
+  const failedAction = actionError?.action;
+  const failedLoadId = failedAction?.kind === 'load' ? failedAction.id : undefined;
+  const inlineError = actionError && <p className="layout-error" role="alert" id={actionErrorId} ref={errorText}>{t(actionError.message)}</p>;
+
   return <div className="layout-menu" ref={root}
     onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
     onKeyDown={event => {
@@ -129,8 +157,9 @@ export function LayoutMenu({ layouts, loadedLayout, ready, connected, closedPane
       }
     }}>
     <button type="button" className="btn" ref={trigger} aria-expanded={open} aria-controls={popupId}
-      onClick={() => { setError(undefined); setOpen(value => !value); }}>{t('layout.menu')}</button>
+      onClick={() => { setActionError(undefined); setOpen(value => !value); }}>{t('layout.menu')}</button>
     <div className="layout-menu-popover" id={popupId} hidden={!open}>
+      {((failedLoadId && !layouts.some(layout => layout.id === failedLoadId)) || (failedAction?.kind === 'save' && !loadedLayout)) && inlineError}
       <h3>{t('layout.templates')}</h3>
       <div className="layout-menu-row">
         {templates.map(id => <button type="button" className="btn" key={id} disabled={!ready || busy}
@@ -139,21 +168,29 @@ export function LayoutMenu({ layouts, loadedLayout, ready, connected, closedPane
       <button type="button" className="btn" disabled={!ready || busy}
         onClick={() => { closeMenu(); onReset(); }}>{t('layout.resetTemplate')}</button>
       <h3>{t('layout.saved')}</h3>
+      <div className="layout-menu-row layout-save-row">
+        <button type="button" className="btn" disabled={!canUseSaved}
+          onClick={() => openDialog({ kind: 'saveAs' })}>{t('layout.saveAs')}</button>
+        {loadedLayout && <button type="button" className="btn" disabled={!canUseSaved}
+          aria-describedby={failedAction?.kind === 'save' ? actionErrorId : undefined}
+          onClick={event => { void run(() => save(loadedLayout), { action: { kind: 'save' }, button: event.currentTarget }); }}>
+          {t('layout.save')}
+        </button>}
+        {loadedLayout && failedAction?.kind === 'save' && inlineError}
+      </div>
       {layouts.map(layout => <div className="layout-menu-row layout-saved-row" key={layout.id} role="group" aria-label={layout.name}>
         <button type="button" className="btn layout-saved-name" disabled={!canUseSaved}
           aria-current={layout.id === loadedLayout?.id || undefined} title={layout.name}
-          onClick={() => { void run(() => onLoad(layout.id)); }}>{layout.name}</button>
+          aria-describedby={failedLoadId === layout.id ? actionErrorId : undefined}
+          onClick={event => { void run(() => onLoad(layout.id), { action: { kind: 'load', id: layout.id }, button: event.currentTarget }); }}>
+          {layout.name}
+        </button>
         <button type="button" className="btn" disabled={!canUseSaved}
           onClick={() => openDialog({ kind: 'rename', layout })}>{t('layout.rename')}</button>
         <button type="button" className="btn" disabled={!canUseSaved}
           onClick={() => openDialog({ kind: 'delete', layout })}>{t('layout.delete')}</button>
+        {failedLoadId === layout.id && inlineError}
       </div>)}
-      <div className="layout-menu-row">
-        <button type="button" className="btn" disabled={!canUseSaved}
-          onClick={() => openDialog({ kind: 'saveAs' })}>{t('layout.saveAs')}</button>
-        {loadedLayout && <button type="button" className="btn" disabled={!canUseSaved}
-          onClick={() => { void run(() => save(loadedLayout)); }}>{t('layout.save')}</button>}
-      </div>
       <h3>{t('layout.panels')}</h3>
       <div className="layout-menu-row">
         {closedPanels.map(id => <button type="button" className="btn" key={id} disabled={busy} onClick={() => {
@@ -162,7 +199,6 @@ export function LayoutMenu({ layouts, loadedLayout, ready, connected, closedPane
         }}>{t('layout.reopenPanel', { panel: t(panelTitleKey(id)) })}</button>)}
         {!closedPanels.length && <p>{t('layout.allPanelsOpen')}</p>}
       </div>
-      {!dialog && error && <p className="layout-error" role="alert">{t(error)}</p>}
     </div>
     {dialog && <LayoutEditor key={dialog.kind} dialog={dialog} name={name} onName={value => { setName(value); setError(undefined); }}
       error={error} busy={busy} connected={connected} onClose={closeDialog} onSubmit={submit} restoreFocus={() => trigger.current?.focus()} />}
@@ -188,7 +224,6 @@ function LayoutEditor({ dialog, name, onName, error, busy, connected, onClose, o
       element.setAttribute('inert', '');
       element.setAttribute('aria-hidden', 'true');
     }
-    form.current?.querySelector<HTMLElement>('input, button')?.focus();
     return () => {
       for (const { element, inert, hidden } of background) {
         element.toggleAttribute('inert', inert);
@@ -199,19 +234,24 @@ function LayoutEditor({ dialog, name, onName, error, busy, connected, onClose, o
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (busy) form.current?.focus();
+    else form.current?.querySelector<HTMLElement>('input, button')?.focus();
+  }, [busy]);
+
   function handleKey(event: KeyboardEvent) {
     if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
       event.preventDefault();
       event.stopPropagation();
-      if (!busy) onClose();
+      onClose();
     }
     if (event.key === 'Tab') {
       const controls = form.current?.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)');
       const first = controls?.[0];
       const last = controls?.[controls.length - 1];
-      if (!first || !last || document.activeElement === (event.shiftKey ? first : last)) {
+      if (!first || !last || document.activeElement === form.current || document.activeElement === (event.shiftKey ? first : last)) {
         event.preventDefault();
-        (event.shiftKey ? last : first)?.focus();
+        ((event.shiftKey ? last : first) ?? form.current)?.focus();
       }
     }
   }
@@ -220,7 +260,7 @@ function LayoutEditor({ dialog, name, onName, error, busy, connected, onClose, o
     <div className={deleting ? 'settings danger' : 'settings'} role="dialog" aria-modal="true"
       aria-labelledby={heading} aria-describedby={deleting ? description : undefined} onKeyDown={handleKey}>
       <div className="sh"><h3 id={heading}>{t(`layout.${dialog.kind}`)}</h3></div>
-      <form className="sb layout-editor" ref={form} onSubmit={onSubmit} aria-busy={busy}>
+      <form className="sb layout-editor" ref={form} tabIndex={-1} onSubmit={onSubmit} aria-busy={busy}>
         {deleting ? <p id={description}>{t('layout.deleteConfirm', { name: dialog.layout.name })}</p>
           : <label>{t('layout.name')}<input value={name} onChange={event => onName(event.target.value)} disabled={busy}
             aria-invalid={!!error} aria-describedby={error ? errorId : undefined} /></label>}

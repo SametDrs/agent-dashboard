@@ -53,10 +53,10 @@ export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChild
   const tabs = workspace ? sessions.filter(item => item.workspaceId === workspace.id && !item.parentId) : [];
   const pendingCounts = new Map<string, number>();
   const pendingByRoot = new Map<string, number>();
-  const childStatus = new Map<string, { running: number; pending: boolean }>();
-  function updateChildren(rootId: string, running: boolean, pending: boolean) {
-    const previous = childStatus.get(rootId) ?? { running: 0, pending: false };
-    childStatus.set(rootId, { running: previous.running + Number(running), pending: previous.pending || pending });
+  const childStatus = new Map<string, { running: number; pending: boolean; stuck: boolean }>();
+  function updateChildren(rootId: string, running: boolean, pending: boolean, stuck = false) {
+    const previous = childStatus.get(rootId) ?? { running: 0, pending: false, stuck: false };
+    childStatus.set(rootId, { running: previous.running + Number(running), pending: previous.pending || pending, stuck: previous.stuck || stuck });
   }
   for (const item of sessions) {
     const rootId = item.parentId ?? item.id;
@@ -75,7 +75,10 @@ export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChild
   for (const item of tabs) {
     if (!item.nativeId) continue;
     for (const child of nativeChildren) {
-      if (child.sessionId === `${item.provider}:${item.nativeId}`) updateChildren(item.id, child.status === 'run', false);
+      if (child.sessionId === `${item.provider}:${item.nativeId}`) {
+        const stuck = child.status === 'stuck';
+        updateChildren(item.id, child.status === 'run' || stuck, false, stuck);
+      }
     }
   }
   const disabled = !connected || busy;
@@ -201,6 +204,7 @@ export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChild
             const pending = pendingByRoot.get(item.id) ?? 0;
             const children = childStatus.get(item.id);
             const childLabel = children && [t('workspace.runningChildren', { n: children.running }),
+              children.stuck ? t('workspace.childStuck') : '',
               children.pending ? t('workspace.childPending') : ''].filter(Boolean).join(' · ');
             return <button type="button" role="tab" className="workspace-tab" key={item.id} id={`workspace-session-${item.id}`}
               aria-selected={selected} aria-controls={selected && sessionPanelMounted ? 'workspace-session-panel' : undefined}
@@ -212,6 +216,7 @@ export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChild
               {children && <span className="workspace-child-chip" aria-hidden="true" title={childLabel}>
                 <span className="workspace-child-count">{children.running}</span>
                 {children.pending && <span className="workspace-child-pending">⚠</span>}
+                {children.stuck && <span className="workspace-child-stuck">⏱</span>}
               </span>}
               {pending > 0 && <span className="workspace-count" aria-hidden="true">{pending}</span>}
             </button>;

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@te
 import { createDockview, type DockviewApi } from 'dockview';
 import type { PropsWithChildren } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import type { AgentRunView, PendingApproval, Workspace } from '@shared/types';
+import type { Agent, AgentRunView, PendingApproval, Workspace } from '@shared/types';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import { App } from '../App';
 import { controlledSession } from '../components/testSession';
@@ -303,11 +303,17 @@ test('child chip shows running children and pending spawn with the agents panel 
   const child = controlledSession({ id: 'child', parentId: first.id, title: 'Child', workspaceId: workspace.id, status: 'running' });
   const waiting: AgentRunView = { id: 'waiting', parentId: first.id, roleId: 'role', role: 'editor', provider: 'codex',
     taskPreview: 'Update docs', workspaceId: workspace.id, sessionId: null, state: 'pending-approval', error: null, result: null, updatedAt: 1 };
-  vi.mocked(useCore).mockReturnValue({ ...snapshot, controlled: [first, child], agentRuns: [waiting] });
+  const stuck: Agent = {
+    id: 'codex:native-child', provider: 'codex', model: null, task: 'Read docs', now: '', status: 'stuck', longToolCall: true,
+    tokens: null, steps: 0, startedAt: 1, lastEventAt: 1, endedAt: null, sessionId: `${first.provider}:${first.nativeId}`,
+    link: 'exact', cwd: first.cwd, diff: { files: 0, added: 0, removed: 0 },
+  };
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, controlled: [first, child], agentRuns: [waiting], agents: [stuck] });
   render(<App />);
   act(() => dock().getPanel('agents')!.api.close());
-  const tab = within(screen.getByRole('tab', { name: /First session.*1 running child.*Child approval pending/ }));
-  expect(tab.getByText('1', { selector: '.workspace-child-count' })).toBeTruthy();
+  const tab = within(screen.getByRole('tab', { name: /First session.*2 running children.*Child agent stuck.*Child approval pending/ }));
+  expect(tab.getByText('2', { selector: '.workspace-child-count' })).toBeTruthy();
+  expect(tab.getByText('⏱', { selector: '.workspace-child-stuck' })).toBeTruthy();
   expect(tab.getByText('⚠', { selector: '.workspace-child-pending' })).toBeTruthy();
 });
 

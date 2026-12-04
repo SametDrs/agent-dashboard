@@ -66,6 +66,20 @@ test('worktree child folders never create a sidebar group', () => {
   const tree = within(agentsPanel.getByRole('region', { name: 'Child agents' }));
   fireEvent.click(tree.getByRole('button', { name: 'Worktree transcript' }));
   expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(within(screen.getByRole('dialog')).queryByRole('button', { name: 'Resume in app' })).toBeNull();
+  expect(within(screen.getByRole('dialog')).queryByRole('button', { name: /Hand off to/ })).toBeNull();
+});
+
+test('keeps an owned reader under its orphaned run after the parent ends', () => {
+  const child = session('Worktree transcript', '/worktrees/review', { agentRunId: reviewRun.id, liveness: 'stopped' });
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings, workspaces: [firstWorkspace],
+    sessions: [child], agentRuns: [reviewRun] });
+  render(<App />);
+  const run = screen.getByRole('button', { name: 'Review changes' }).closest('li')!;
+  fireEvent.click(within(run).getByRole('button', { name: 'Worktree transcript' }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.queryByRole('button', { name: 'Resume in app' })).toBeNull();
+  expect(dialog.queryByRole('button', { name: /Hand off to/ })).toBeNull();
 });
 
 test('reviews a child patch explicitly and displays conflicts without closing review', async () => {
@@ -410,11 +424,15 @@ const layoutDock = (): DockviewApi => vi.mocked(createDockview).mock.results.at(
 const currentWrites = () => vi.mocked(requestLayout).mock.calls.map(([message]) => message)
   .filter(message => message.type === 'ctlLayoutSetCurrent');
 
-function sampleLayout(): LayoutDoc {
+function sampleLayout(withDiff = false): LayoutDoc {
   const element = document.createElement('div');
   const api = createDockview(element, { createComponent: () => ({ element: document.createElement('div'), init() {} }) });
   api.layout(1200, 800);
   api.addPanel({ id: 'chat', component: 'chat' });
+  if (withDiff) {
+    api.addPanel({ id: 'diff', component: 'diff', position: { referencePanel: 'chat', direction: 'right' } });
+    api.getPanel('chat')!.group.api.setSize({ width: 800 });
+  }
   const doc = { v: 1 as const, dock: { ...api.toJSON() } };
   api.dispose();
   return doc;
@@ -496,6 +514,143 @@ test('restores the current layout from the snapshot', async () => {
     expect(currentWrites()).toHaveLength(0);
     app.unmount();
   }
+});
+
+test('reset uses the saved origin, while empty dock reset uses Mixed', () => {
+  const doc = sampleLayout();
+  doc.dock.originTemplate = 'simple';
+  vi.mocked(useCore).mockReturnValue({ ...layoutSnapshot, currentLayout: { doc } });
+  render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Reset to template' }));
+  expect(layoutDock().getPanel('office')).toBeUndefined();
+  act(() => { layoutDock().getPanel('diff')!.api.close(); });
+  fireEvent(window, new Event('beforeunload'));
+  expect(currentWrites().at(-1)).toMatchObject({ current: { doc: { dock: { originTemplate: 'simple' } } } });
+  act(() => { for (const panel of layoutDock().panels) panel.api.close(); });
+  fireEvent.click(screen.getByRole('button', { name: 'Reset layout' }));
+  expect(layoutDock().getPanel('office')).toBeDefined();
+});
+
+test('language changes and proportional viewport resize keep a saved reference', async () => {
+  const doc = sampleLayout(true);
+  let resize!: () => void;
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private readonly callback: () => void) {}
+    observe(element: HTMLElement) { if (element.classList.contains('dock-surface')) resize = this.callback; }
+    unobserve() {}
+    disconnect() {}
+  });
+  vi.mocked(useCore).mockReturnValue({ ...layoutSnapshot, currentLayout: { doc, layoutId: savedLayout.id } });
+  vi.mocked(requestLayout).mockResolvedValue({ type: 'ctlReply', requestId: 1, ok: true, layout: doc });
+  const { rerender } = render(<App />);
+  await waitFor(() => expect(layoutDock().panels).toHaveLength(2));
+  vi.mocked(useCore).mockReturnValue({ ...layoutSnapshot, settings: { ...settings, language: 'tr' } });
+  rerender(<App />);
+  act(() => { layoutDock().layout(1500, 1000); });
+  fireEvent(window, new Event('beforeunload'));
+  expect(currentWrites()).toHaveLength(0);
+
+  let resolveSave!: (reply: Awaited<ReturnType<typeof requestLayout>>) => void;
+  vi.mocked(requestLayout).mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve; }));
+  fireEvent.click(screen.getByRole('button', { name: 'Yerleşim' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Kaydet' }));
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(120);
+  act(() => resize());
+  await act(async () => { resolveSave({ type: 'ctlReply', requestId: 2, ok: true, layoutId: savedLayout.id }); });
+  fireEvent(window, new Event('beforeunload'));
+  expect(currentWrites()).toHaveLength(1);
+  expect(currentWrites()[0]).toMatchObject({ current: { layoutId: savedLayout.id } });
+});
+
+test('hidden-document flush reports a Turkish size error once and retries on reconnect', async () => {
+  vi.useFakeTimers();
+  try {
+    const state = { ...layoutSnapshot, settings: { ...settings, language: 'tr' as const } };
+    vi.mocked(useCore).mockReturnValue(state);
+    vi.mocked(requestLayout).mockResolvedValue({ type: 'ctlReply', requestId: 1, ok: false, error: 'layout-too-large' });
+    const { rerender } = render(<App />);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    act(() => { layoutDock().getPanel('office')!.api.close(); });
+    await act(async () => { fireEvent(document, new Event('visibilitychange')); });
+    const message = 'Yerleşim 256 KiB boyut sınırını aşıyor.';
+    expect(screen.getByText(message)).toBeTruthy();
+    fireEvent(window, new Event('beforeunload'));
+    expect(currentWrites()).toHaveLength(1);
+    act(() => { vi.advanceTimersByTime(2500); });
+    expect(screen.queryByText(message)).toBeNull();
+    vi.mocked(useCore).mockReturnValue({ ...state, connected: false });
+    rerender(<App />);
+    vi.mocked(useCore).mockReturnValue({ ...state, snapshotEpoch: 2 });
+    await act(async () => { rerender(<App />); });
+    expect(currentWrites()).toHaveLength(2);
+    expect(currentWrites()[1]).toEqual(currentWrites()[0]);
+    expect(screen.queryByText(message)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('retries a disconnected named restore and focuses the requested approval after applying it', async () => {
+  const doc = sampleLayout();
+  const serialized = doc.dock as unknown as ReturnType<DockviewApi['toJSON']>;
+  const group = serialized.grid.root.data as typeof serialized.grid.root[];
+  Object.assign(group[0].data, { views: ['diff'], activeView: 'diff' });
+  serialized.panels = { diff: { id: 'diff', contentComponent: 'diff' } };
+  const state = { ...layoutSnapshot, workspaces: [firstWorkspace],
+    controlled: [controlledWith('parent', 'Parent', [{ id: 'p1', createdAt: 1 }])],
+    currentLayout: { layoutId: savedLayout.id, doc } };
+  let rejectFirst!: (error: Error) => void;
+  let resolveSecond!: (reply: Awaited<ReturnType<typeof requestLayout>>) => void;
+  vi.mocked(requestLayout)
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }))
+    .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+  vi.mocked(useCore).mockReturnValue(state);
+  const { rerender } = render(<App />);
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+  fireEvent.click(screen.getByRole('button', { name: '1 pending approval' }));
+  vi.mocked(useCore).mockReturnValue({ ...state, connected: false });
+  rerender(<App />);
+  await act(async () => { rejectFirst(new Error('disconnected')); });
+  vi.mocked(useCore).mockReturnValue({ ...state, snapshotEpoch: 2 });
+  rerender(<App />);
+  expect(requestLayout).toHaveBeenCalledTimes(2);
+  await act(async () => { resolveSecond({ type: 'ctlReply', requestId: 2, ok: true, layout: doc }); });
+  expect(layoutDock().getPanel('diff')).toBeDefined();
+  expect(screen.getByText('run p1')).toBeTruthy();
+  expect(document.activeElement?.getAttribute('data-slot')).toBe('approvals');
+  expect(focus.mock.contexts.filter(element => (element as HTMLElement).dataset.slot === 'approvals')).toHaveLength(1);
+});
+
+test.each(['snapshot', 'saved'] as const)('reports a corrupt %s layout without deleting saved layouts', async source => {
+  const doc = sampleLayout();
+  vi.mocked(useCore).mockReturnValue({
+    ...layoutSnapshot, currentLayoutCorrupt: source === 'snapshot',
+    currentLayout: source === 'saved' ? { layoutId: savedLayout.id, doc } : null,
+  });
+  vi.mocked(requestLayout).mockResolvedValue({ type: 'ctlReply', requestId: 1, ok: false, error: 'layout-corrupt' });
+  render(<App />);
+  expect(await screen.findByText('The layout could not be restored. Mixed was applied.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
+  expect(screen.getByRole('button', { name: 'Focus' })).toBeTruthy();
+  expect(vi.mocked(requestLayout).mock.calls.every(([message]) => message.type === 'ctlLayoutGet')).toBe(true);
+});
+
+test.each([true, false])('keeps the document when a saved id disappears (during restore: %s)', async missing => {
+  const doc = sampleLayout();
+  const state = { ...layoutSnapshot, currentLayout: { layoutId: savedLayout.id, doc } };
+  vi.mocked(useCore).mockReturnValue(missing ? { ...state, layouts: [] } : state);
+  vi.mocked(requestLayout).mockResolvedValue({ type: 'ctlReply', requestId: 1, ok: true, layout: doc });
+  const { rerender } = render(<App />);
+  await waitFor(() => expect(layoutDock().panels.map(panel => panel.id)).toEqual(['chat']));
+  if (!missing) {
+    vi.mocked(useCore).mockReturnValue({ ...state, layouts: [] });
+    rerender(<App />);
+  }
+  fireEvent(window, new Event('beforeunload'));
+  expect(currentWrites().at(-1)).toMatchObject({ current: { doc: { dock: { panels: { chat: {} } } } } });
+  expect(currentWrites().at(-1)).not.toHaveProperty('current.layoutId');
+  expect(layoutDock().panels.map(panel => panel.id)).toEqual(['chat']);
 });
 
 test('broken current layout falls back to Mixed', async () => {
@@ -795,6 +950,15 @@ test('a stopped external session opens confirmation when core requests it', asyn
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+test('shows a localized error if core discovers ownership after external Resume is offered', async () => {
+  vi.mocked(useCore).mockReturnValue(externalSnapshot);
+  vi.mocked(request).mockResolvedValue({ type: 'ctlReply', requestId: 1, ok: false, error: 'session-owned-by-run' });
+  render(<App />);
+  pickExternal();
+  fireEvent.click(screen.getByRole('button', { name: 'Resume in app' }));
+  expect(await screen.findByText('This session belongs to a worktree agent run.')).toBeTruthy();
 });
 
 test('an external resume stays locked across reader selections until its reply settles', async () => {

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ClientMsg, ServerMsg } from '../../shared/types';
+import { FLUSH_LAYOUT, LAYOUT_FLUSHED } from '../layoutQuit';
 
 const maxQueued = 100;
 const maxPending = 10_000;
@@ -12,6 +13,7 @@ const queue: ClientMsg[] = [];
 /** Server messages that arrived while nobody listened (e.g. the snapshot before React subscribed). */
 const pending: ServerMsg[] = [];
 let flushScheduled = false;
+let flushLayoutBeforeQuit: (() => Promise<void>) | undefined;
 
 function call<T>(cb: (value: T) => void, value: T) {
   try { cb(value); } catch (error) { console.error('core listener failed:', error); }
@@ -83,8 +85,15 @@ ipcRenderer.on('core-disconnected', () => {
   setConnected(false);
 });
 
-// Close our end promptly instead of waiting for GC, so core releases this client.
+// Close our end promptly instead of waiting for GC, so core releases this client. The page flushes its
+// final layout write in a capturing pagehide listener, which runs before this one.
 window.addEventListener('pagehide', () => closePort());
+
+ipcRenderer.on(FLUSH_LAYOUT, async () => {
+  try { await flushLayoutBeforeQuit?.(); }
+  catch (error) { console.error('flushing layout before quit failed:', error); }
+  finally { ipcRenderer.send(LAYOUT_FLUSHED); }
+});
 
 contextBridge.exposeInMainWorld('core', {
   send(msg: ClientMsg) {
@@ -108,5 +117,10 @@ contextBridge.exposeInMainWorld('core', {
     // Always report the current state, so a late subscriber also learns about a disconnect.
     call(cb, port !== undefined);
     return () => { connectionListeners.delete(cb); };
+  },
+  onBeforeQuit(cb: () => Promise<void>) {
+    requireFunction(cb);
+    flushLayoutBeforeQuit = cb;
+    return () => { if (flushLayoutBeforeQuit === cb) flushLayoutBeforeQuit = undefined; };
   },
 });

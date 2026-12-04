@@ -18,7 +18,7 @@ interface WorkspaceHistoryProps {
   providers?: ProviderInfo[];
   enabledProviders?: ServerSettings['enabledProviders'];
   controlledLinks?: ControlledLinks;
-  externalActions?: (targetId: string, entry: WorkspaceHistoryEntry) => Omit<ExternalActions, 'providers'>;
+  externalActions?: (targetId: string, entry: WorkspaceHistoryEntry) => Omit<ExternalActions, 'providers'> | undefined;
   externalResumePending?: boolean;
   hasExternalResume?: () => boolean;
   onEntries?: (entries: WorkspaceHistoryEntry[] | undefined) => void;

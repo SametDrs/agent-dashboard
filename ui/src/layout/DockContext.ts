@@ -32,7 +32,7 @@ export interface DockView {
   nativeChildren: Agent[];
   worktreeReaders: Session[];
   agentRuns: AgentRunView[];
-  orphanedReviews: AgentRunView[];
+  orphanedRuns: AgentRunView[];
   limitCards: ComponentProps<typeof LimitCards>;
   daily: DailyTokens[];
   snapshotEpoch: number;

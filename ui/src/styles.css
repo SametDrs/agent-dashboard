@@ -264,6 +264,8 @@
   .layout-editor p{overflow-wrap:anywhere}
   .layout-editor .layout-menu-row{justify-content:flex-end}
   .layout-error{color:#ff8991}
+  .layout-saved-row .layout-error{grid-column:1/-1}
+  .layout-save-row .layout-error{flex-basis:100%}
   .workspace-bar{display:grid;gap:8px;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 10px}
   .workspace-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
   .workspace-tabs{display:flex;align-items:stretch;gap:4px;flex:1 1 150px;min-width:0;overflow-x:auto;padding:3px;scrollbar-width:thin}
@@ -278,6 +280,7 @@
   .workspace-count{flex:none;border:1px solid #f5a52466;border-radius:99px;padding:0 6px;color:var(--warn);font:11px/1.5 var(--mono)}
   .workspace-child-chip{display:flex;gap:4px;align-items:center;flex:none;border:1px solid var(--line);border-radius:99px;background:var(--panel);padding:0 6px;color:var(--run);font:11px/1.5 var(--mono)}
   .workspace-child-pending{color:var(--warn)}
+  .workspace-child-stuck{color:var(--warn)}
   .workspace-actions,.workspace-editor{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
   .workspace-editor{padding:8px;border:1px solid var(--line);border-radius:8px;color:var(--muted)}
   .workspace-rename input{min-width:100px;max-width:100%}

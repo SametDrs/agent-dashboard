@@ -22,6 +22,7 @@ import { canReviewWorktree, WorktreeReview } from './components/WorktreeReview';
 import { DockContext, type Dialog, type DockView } from './layout/DockContext';
 import { DockHost, type DockHandle } from './layout/DockHost';
 import { createLayoutPersister } from './layout/persist';
+import { layoutOrigin, sameLayout, withLayoutOrigin } from './layout/persistable';
 import type { PanelId } from './layout/panels';
 import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
 import { onEvent, onHandoffDone, requestLayout, send, useCore } from './coreStore';
@@ -181,7 +182,7 @@ function AppBody() {
   const tRef = useRef(t);
   tRef.current = t;
   const { agents, sessions, limits, daily, settings, connected, snapshotEpoch, controlled, providers: providerInfo, workspaces,
-    roles: storedRoles, agentRuns, layouts, currentLayout } = useCore();
+    roles: storedRoles, agentRuns, layouts, currentLayout, currentLayoutCorrupt } = useCore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [childId, setChildId] = useState<string | null>(null);
   const [showReader, setShowReader] = useState(false);
@@ -190,24 +191,27 @@ function AppBody() {
   const [now, setNow] = useState(Date.now);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [approvalToShow, setApprovalToShow] = useState<DockView['approvalToShow']>(null);
+  const requestedApproval = useRef<DockView['approvalToShow']>(null);
+  const pendingApprovalExists = useRef<(approval: NonNullable<DockView['approvalToShow']>) => boolean>(() => false);
   const [chatPanelMounted, setChatPanelMounted] = useState(false);
   const approvalStore = useApprovalStore(controlled);
   const approvalShown = useCallback((reveal: NonNullable<DockView['approvalToShow']>) => {
+    if (requestedApproval.current === reveal) requestedApproval.current = null;
     setApprovalToShow(current => current === reveal ? null : current);
   }, []);
   const dock = useRef<DockHandle>();
-  const firstDockDoc = useRef('');
-  const lastDockDoc = useRef('');
-  const restoreStarted = useRef(false);
+  const firstDockDoc = useRef<LayoutDoc>();
+  const lastDockDoc = useRef<LayoutDoc>();
   const layoutReady = useRef(false);
   const layoutGeneration = useRef(0);
+  const layoutRevision = useRef(0);
+  const saveRevision = useRef<number>();
   const template = useRef<TemplateId>('mixed');
+  const savedLayouts = useRef(layouts);
+  savedLayouts.current = layouts;
   const [restored, setRestored] = useState(false);
   const [loadedLayoutId, setLoadedLayoutId] = useState<string>();
   const [closedPanels, setClosedPanels] = useState<PanelId[]>([]);
-  const [layoutPersister] = useState(() => createLayoutPersister(current => {
-    void requestLayout({ type: 'ctlLayoutSetCurrent', current }).catch(() => {});
-  }));
   const [historyEntries, setHistoryEntries] = useState<WorkspaceHistoryEntry[]>();
   const background = useRef<HTMLDivElement>(null);
   const historyBackground = useRef<HTMLDivElement>(null);
@@ -220,6 +224,10 @@ function AppBody() {
     clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(''), 2500);
   }, []);
+  const [layoutPersister] = useState(() => createLayoutPersister(async current => {
+    const reply = await requestLayout({ type: 'ctlLayoutSetCurrent', current });
+    return reply?.error === 'layout-too-large' ? reply.error : reply?.ok === true;
+  }, 500, () => showToast(tRef.current('layout.error.layout-too-large'))));
 
   const syncClosedPanels = useCallback((handle: DockHandle) => {
     const closed = handle.closedPanels();
@@ -228,7 +236,7 @@ function AppBody() {
   }, []);
 
   const rememberDock = useCallback((handle: DockHandle) => {
-    lastDockDoc.current = JSON.stringify(handle.toDoc());
+    lastDockDoc.current = withLayoutOrigin(handle.toDoc(), template.current);
     syncClosedPanels(handle);
   }, [syncClosedPanels]);
 
@@ -240,77 +248,126 @@ function AppBody() {
 
   const onLayoutChange = useCallback((doc: LayoutDoc) => {
     if (dock.current) syncClosedPanels(dock.current);
-    const serialized = JSON.stringify(doc);
-    if (!layoutReady.current || serialized === lastDockDoc.current) return;
-    lastDockDoc.current = serialized;
+    const current = withLayoutOrigin(doc, template.current);
+    const prior = lastDockDoc.current;
+    if (!layoutReady.current) return;
+    lastDockDoc.current = current;
+    if (prior && sameLayout(prior, current)) return;
+    layoutRevision.current++;
     // Uncommitted changes restore from their own document, independently of the saved copy.
-    layoutPersister.schedule({ doc });
+    layoutPersister.schedule({ doc: current });
   }, [layoutPersister, syncClosedPanels]);
+
+  const onDockResize = useCallback((doc: LayoutDoc) => {
+    if (layoutReady.current) lastDockDoc.current = withLayoutOrigin(doc, template.current);
+  }, []);
 
   const flushLayout = useCallback(() => {
     // Dockview can deliver its layout event in a microtask after the current UI action.
     if (layoutReady.current && dock.current) onLayoutChange(dock.current.toDoc());
-    layoutPersister.flush();
+    return layoutPersister.flush();
   }, [layoutPersister, onLayoutChange]);
 
   useLayoutEffect(() => {
     const handle = dock.current;
-    if (!snapshotEpoch || restoreStarted.current || !handle) return;
-    restoreStarted.current = true;
-    const generation = layoutGeneration.current;
+    if (!connected || !snapshotEpoch || layoutReady.current || !handle) return;
+    let active = true;
 
     const finish = () => {
       rememberDock(handle);
       layoutReady.current = true;
+      const reveal = requestedApproval.current;
+      if (reveal && pendingApprovalExists.current(reveal)) {
+        handle.reveal('chat', false);
+        onLayoutChange(handle.toDoc());
+      } else if (reveal) {
+        approvalShown(reveal);
+      }
       setRestored(true);
     };
 
     const broken = () => {
+      template.current = 'mixed';
       handle.applyTemplate('mixed');
       showToast(tRef.current('layout.restoreFailed'));
       finish();
     };
 
-    if (!currentLayout || 'template' in currentLayout) {
+    const load = (doc: LayoutDoc, id?: string, embeddedOrigin?: TemplateId) => {
+      if (!handle.load(doc)) {
+        broken();
+        return false;
+      }
+      template.current = layoutOrigin(doc) ?? embeddedOrigin ?? 'mixed';
+      setLoadedLayoutId(id);
+      finish();
+      return true;
+    };
+
+    if (currentLayoutCorrupt) {
+      broken();
+    } else if (!currentLayout || 'template' in currentLayout) {
       template.current = currentLayout?.template ?? 'mixed';
-      if (currentLayout || JSON.stringify(handle.toDoc()) !== firstDockDoc.current) handle.applyTemplate(template.current);
+      if (currentLayout || (firstDockDoc.current && !sameLayout(handle.toDoc(), firstDockDoc.current))) {
+        handle.applyTemplate(template.current);
+      }
       finish();
     } else if (currentLayout.layoutId) {
       const id = currentLayout.layoutId;
-      void requestLayout({ type: 'ctlLayoutGet', id }).then(reply => {
-        if (layoutGeneration.current !== generation) return;
-        if (!reply.ok || !reply.layout || !handle.load(reply.layout)) {
-          broken();
-        } else {
-          setLoadedLayoutId(id);
-          finish();
-        }
-      }, () => { if (layoutGeneration.current === generation) broken(); });
-    } else if (handle.load(currentLayout.doc)) {
-      finish();
+      const loadEmbedded = () => {
+        if (load(currentLayout.doc)) layoutPersister.schedule({ doc: lastDockDoc.current! });
+      };
+      if (!savedLayouts.current.some(layout => layout.id === id)) loadEmbedded();
+      else void requestLayout({ type: 'ctlLayoutGet', id }).then(reply => {
+        if (!active) return;
+        if (reply.error === 'layout-not-found' || !savedLayouts.current.some(layout => layout.id === id)) loadEmbedded();
+        else if (reply.error === 'layout-corrupt') broken();
+        else if (reply.ok && reply.layout) load(reply.layout, id, layoutOrigin(currentLayout.doc));
+        else broken();
+      }, error => {
+        if (active && !(error instanceof Error && error.message === 'disconnected')) broken();
+      });
     } else {
-      broken();
+      load(currentLayout.doc);
     }
-  }, [currentLayout, snapshotEpoch, rememberDock, showToast]);
+    return () => { active = false; };
+  }, [connected, currentLayout, currentLayoutCorrupt, snapshotEpoch, approvalShown, layoutPersister, onLayoutChange, rememberDock, showToast]);
 
-  useEffect(() => {
-    window.addEventListener('pagehide', flushLayout);
+  useLayoutEffect(() => {
+    layoutGeneration.current++;
+  }, [connected, snapshotEpoch]);
+
+  useLayoutEffect(() => {
+    const flushHidden = () => { if (document.visibilityState === 'hidden') void flushLayout(); };
+    const stopQuit = window.core?.onBeforeQuit?.(() => {
+      void flushLayout();
+      return layoutPersister.flushBeforeQuit();
+    });
+    window.addEventListener('beforeunload', flushLayout);
+    window.addEventListener('pagehide', flushLayout, { capture: true });
+    document.addEventListener('visibilitychange', flushHidden);
     return () => {
-      window.removeEventListener('pagehide', flushLayout);
+      stopQuit?.();
+      window.removeEventListener('beforeunload', flushLayout);
+      window.removeEventListener('pagehide', flushLayout, { capture: true });
+      document.removeEventListener('visibilitychange', flushHidden);
       layoutGeneration.current++;
       layoutReady.current = false;
-      layoutPersister.flush();
+      void layoutPersister.flush();
     };
   }, [flushLayout, layoutPersister]);
 
   function chooseTemplate(id: TemplateId) {
     const handle = dock.current;
     if (!handle) return;
-    flushLayout();
-    if (layoutReady.current) layoutGeneration.current++;
+    void flushLayout();
+    if (layoutReady.current) {
+      layoutGeneration.current++;
+      layoutRevision.current++;
+    }
     handle.applyTemplate(id);
-    rememberDock(handle);
     template.current = id;
+    rememberDock(handle);
     setLoadedLayoutId(undefined);
     if (layoutReady.current) layoutPersister.schedule({ template: id });
   }
@@ -319,34 +376,60 @@ function AppBody() {
     const handle = dock.current;
     if (!handle) return 'layout.loadFailed';
     const generation = ++layoutGeneration.current;
-    flushLayout();
+    void flushLayout();
     const reply = await requestLayout({ type: 'ctlLayoutGet', id });
     if (generation !== layoutGeneration.current) return null;
-    if (!reply.ok) return layoutErrorKey(reply.error);
+    if (!reply.ok && reply.error !== 'layout-corrupt') return layoutErrorKey(reply.error);
+    if (reply.error === 'layout-corrupt') {
+      chooseTemplate('mixed');
+      showToast(tRef.current('layout.restoreFailed'));
+      return 'layout.restoreFailed';
+    }
     if (!reply.layout) return 'layout.loadFailed';
-    flushLayout();
-    if (!handle.load(reply.layout)) return 'layout.loadFailed';
+    void flushLayout();
+    if (!handle.load(reply.layout)) {
+      chooseTemplate('mixed');
+      showToast(tRef.current('layout.restoreFailed'));
+      return 'layout.restoreFailed';
+    }
+    layoutRevision.current++;
+    template.current = layoutOrigin(reply.layout) ?? 'mixed';
     rememberDock(handle);
-    setLoadedLayoutId(id);
-    layoutPersister.schedule({ layoutId: id, doc: handle.toDoc() });
+    const layoutId = savedLayouts.current.some(layout => layout.id === id) ? id : undefined;
+    setLoadedLayoutId(layoutId);
+    layoutPersister.schedule({ ...(layoutId && { layoutId }), doc: lastDockDoc.current! });
     return null;
   }
 
-  function savedCurrentLayout(id: string, savedDoc: LayoutDoc) {
+  function getDocForSave() {
     const doc = dock.current?.toDoc();
     if (!doc) return;
-    setLoadedLayoutId(id);
-    lastDockDoc.current = JSON.stringify(doc);
-    layoutPersister.schedule(lastDockDoc.current === JSON.stringify(savedDoc) ? { layoutId: id, doc } : { doc });
+    onLayoutChange(doc);
+    saveRevision.current = layoutRevision.current;
+    return withLayoutOrigin(doc, template.current);
   }
 
-  function deletedLayout(id: string) {
-    if (loadedLayoutId !== id || !dock.current) return;
-    const doc = dock.current.toDoc();
-    lastDockDoc.current = JSON.stringify(doc);
-    setLoadedLayoutId(undefined);
-    layoutPersister.schedule({ doc });
+  function savedCurrentLayout(id: string, savedDoc: LayoutDoc) {
+    const handle = dock.current;
+    if (!handle) return;
+    onLayoutChange(handle.toDoc());
+    const doc = lastDockDoc.current!;
+    setLoadedLayoutId(id);
+    const matchesSave = saveRevision.current === layoutRevision.current || sameLayout(doc, savedDoc);
+    layoutPersister.schedule(matchesSave ? { layoutId: id, doc } : { doc });
   }
+
+  const deletedLayout = useCallback((id: string) => {
+    if (loadedLayoutId !== id || !dock.current) return;
+    rememberDock(dock.current);
+    setLoadedLayoutId(undefined);
+    layoutPersister.schedule({ doc: lastDockDoc.current! });
+  }, [loadedLayoutId, layoutPersister, rememberDock]);
+
+  useLayoutEffect(() => {
+    if (connected && loadedLayoutId && !layouts.some(layout => layout.id === loadedLayoutId)) deletedLayout(loadedLayoutId);
+    layoutPersister.setConnection(connected && snapshotEpoch ? snapshotEpoch : null);
+  }, [connected, snapshotEpoch, layouts, loadedLayoutId, deletedLayout, layoutPersister]);
   const projectsRoot = settings?.projectsRoot ?? null;
   const enabledProviders = settings?.enabledProviders ?? DEFAULT_SETTINGS.enabledProviders;
   const providers = useMemo(() => providerInfo.filter(info => info.enabled !== false && enabledProviders[info.provider] !== false),
@@ -417,7 +500,8 @@ function AppBody() {
   const worktreeRun = dialog?.type === 'worktree' ? agentRuns.find(run => run.id === dialog.id) : undefined;
   const worktreeResolved = worktreeRun?.worktree === 'merged' || worktreeRun?.worktree === 'discarded';
   const worktreeBusy = useRef(false);
-  const orphanedReviews = agentRuns.filter(run => canReviewWorktree(run) && !rootSessions.some(root => root.id === run.parentId) &&
+  const orphanedRuns = agentRuns.filter(run => (canReviewWorktree(run) || worktreeReaders.some(reader => reader.agentRunId === run.id)) &&
+    !rootSessions.some(root => root.id === run.parentId) &&
     (workspaceId === null || run.workspaceId === workspaceId || !activeWorkspaces.some(item => item.id === run.workspaceId)));
   const staleDialog = dialog?.type === 'role' ? !launcherParent : dialog?.type === 'worktree' ? !worktreeRun || worktreeResolved
     : dialog && 'tab' in dialog && (
@@ -428,6 +512,7 @@ function AppBody() {
   const visibleChat = useRef({ id: chatId });
   const endedChat = useRef<{ sourceId: string; targetId: string } | null>(null);
   function pickReader(id: string | null) {
+    clearRequestedApproval();
     dock.current?.reveal('chat');
     if (!showReader || id !== selectedId) external.leave();
     endedChat.current = null;
@@ -438,6 +523,7 @@ function AppBody() {
     setSelectedId(id);
   }
   function pickWorkspace(id: string) {
+    clearRequestedApproval();
     dock.current?.reveal('chat');
     if (connected && id === workspaceId) send({ type: 'refreshWorktreeAvailability', workspaceId: id });
     external.leave();
@@ -451,6 +537,7 @@ function AppBody() {
     selectSession(id);
   }
   function selectSession(id: string) {
+    clearRequestedApproval();
     external.leave();
     endedChat.current = null;
     if (id !== chatId) visibleChat.current = { id: null };
@@ -463,8 +550,14 @@ function AppBody() {
     [visibleSessions],
   );
   const pendingCount = pendingAll.length;
+  pendingApprovalExists.current = reveal => pendingAll.some(item => item.id === reveal.id && item.sessionId === reveal.sessionId);
+  function clearRequestedApproval() {
+    requestedApproval.current = null;
+    setApprovalToShow(null);
+  }
   function changeDialog(next: Dialog | null) {
     if (dialog?.type === 'worktree' && worktreeBusy.current) return;
+    if (next) clearRequestedApproval();
     external.leave();
     if (next?.type === 'agent' || next?.type === 'session') {
       const { id, type } = next;
@@ -480,11 +573,14 @@ function AppBody() {
     if (!oldest) return;
     dock.current?.reveal('chat');
     selectSession(oldest.sessionId);
-    setApprovalToShow({ id: oldest.id, sessionId: oldest.sessionId });
+    const reveal = { id: oldest.id, sessionId: oldest.sessionId };
+    requestedApproval.current = reveal;
+    setApprovalToShow(reveal);
     closeDialog();
   }
 
   function selectSessionFromDialog(id: string, resumed = false) {
+    clearRequestedApproval();
     dock.current?.reveal('chat');
     endedChat.current = null;
     // The history action retains the controlled state from when Resume was clicked.
@@ -551,13 +647,14 @@ function AppBody() {
   const readerSession = selectedId === null ? undefined : sessionsById.get(selectedId);
   const terminalSession = dialog?.type === 'session' ? sessionsById.get(dialog.id) : undefined;
   const externalCandidate = terminalSession ?? (!dialog && !chatId ? readerSession : undefined);
-  const visibleExternal = externalCandidate && enabledProviders[externalCandidate.provider] !== false ? externalCandidate : undefined;
+  const visibleExternal = externalCandidate && !externalCandidate.agentRunId &&
+    enabledProviders[externalCandidate.provider] !== false ? externalCandidate : undefined;
   const externalSources = new Map<string, ExternalSource>();
   if (visibleExternal) externalSources.set(visibleExternal.id, readerSource(visibleExternal));
   if (historyOpen) {
     for (const entry of historyEntries ?? []) {
       const id = entry.targetId;
-      if (entry.source === 'external' && id && enabledProviders[entry.provider] !== false) {
+      if (entry.source === 'external' && id && !sessionsById.get(id)?.agentRunId && enabledProviders[entry.provider] !== false) {
         externalSources.set(id, historySource(id, entry, sessionsById.get(id)));
       }
     }
@@ -584,7 +681,7 @@ function AppBody() {
     setHistoryEntries(entries);
   }, [leaveExternalView]);
   function readerActions(session: Session | undefined): ExternalActions | undefined {
-    if (session && enabledProviders[session.provider] !== false && !links.has(session.id)) {
+    if (session && !session.agentRunId && enabledProviders[session.provider] !== false && !links.has(session.id)) {
       return { ...external.actionsFor(readerSource(session), providers), providers };
     }
   }
@@ -711,8 +808,9 @@ function AppBody() {
   const limitCards = { limits, now, threshold, agyIntervalMin: settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin,
     connected, claudeActive, codexActive, enabledProviders };
   const dockView: DockView = {
-    chatId, activeSessionId, chatSession, chatRoot, approvalToShow, approvalShown, setChatPanelMounted, selected, active, links, today, workspaces,
-    visibleSessions, nativeChildren, worktreeReaders, agentRuns, orphanedReviews, limitCards, daily, snapshotEpoch,
+    chatId, activeSessionId, chatSession, chatRoot, approvalToShow: restored || !snapshotEpoch ? approvalToShow : null,
+    approvalShown, setChatPanelMounted, selected, active, links, today, workspaces,
+    visibleSessions, nativeChildren, worktreeReaders, agentRuns, orphanedRuns, limitCards, daily, snapshotEpoch,
     readerActions: readerActions(dialog || selected?.virtual ? undefined : selected?.session),
     terminalTargetId: !staleDialog && dialog && 'tab' in dialog ? target?.id : undefined,
     changeDialog, pickSession, pickReader, openRole,
@@ -733,14 +831,16 @@ function AppBody() {
             <LimitCards {...limitCards} />
           </div>
           <LayoutMenu layouts={layouts} loadedLayout={layouts.find(layout => layout.id === loadedLayoutId)}
-            ready={restored} connected={connected} closedPanels={closedPanels} getDoc={() => dock.current?.toDoc()}
+            ready={restored} connected={connected} closedPanels={closedPanels}
+            getDoc={getDocForSave}
             onTemplate={chooseTemplate} onReset={() => chooseTemplate(template.current)} onLoad={loadSavedLayout}
             onReveal={id => dock.current?.reveal(id)} onSaved={savedCurrentLayout} onDeleted={deletedLayout} />
         </div>
         <ComposerStateContext.Provider value={composerState}>
           <ApprovalStateContext.Provider value={approvalStore}>
             <DockContext.Provider value={dockView}>
-              <DockHost initial={null} onChange={onLayoutChange} onReady={onDockReady} onReset={() => chooseTemplate(template.current)} />
+              <DockHost initial={null} onChange={onLayoutChange} onResize={onDockResize}
+                onReady={onDockReady} onReset={() => chooseTemplate('mixed')} />
             </DockContext.Provider>
           </ApprovalStateContext.Provider>
         </ComposerStateContext.Provider>
@@ -769,7 +869,10 @@ function AppBody() {
       <WorkspaceHistory workspace={historyWorkspace} connected={connected} snapshotEpoch={snapshotEpoch}
         onClose={closeDialog} onResumed={id => selectSessionFromDialog(id, true)} providers={providers} enabledProviders={enabledProviders} controlledLinks={links}
         onEntries={updateHistoryEntries} externalResumePending={external.resuming} hasExternalResume={external.hasExternalResume}
-        externalActions={(id, entry) => external.actionsFor(historySource(id, entry, sessionsById.get(id)), providers)} />
+        externalActions={(id, entry) => {
+          const reader = sessionsById.get(id);
+          if (!reader?.agentRunId) return external.actionsFor(historySource(id, entry, reader), providers);
+        }} />
     </div>}
     {confirmingResume && <ExternalResumeConfirm reopened={confirmingReopen} onCancel={cancelConfirmation} onConfirm={confirmResumeAction} />}
   </>;

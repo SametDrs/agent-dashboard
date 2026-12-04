@@ -20,13 +20,14 @@ export interface DockHandle {
   applyTemplate(id: TemplateId): void;
   load(doc: LayoutDoc): boolean;
   toDoc(): LayoutDoc;
-  reveal(id: PanelId): void;
+  reveal(id: PanelId, focus?: boolean): void;
   closedPanels(): PanelId[];
 }
 
 interface DockHostProps {
   initial: CurrentLayout | null;
   onChange(doc: LayoutDoc): void;
+  onResize?(doc: LayoutDoc): void;
   onReady(api: DockHandle): void;
   onReset?(): void;
 }
@@ -65,16 +66,16 @@ function dockMessages(translate: () => T): DockviewMessages {
   };
 }
 
-export function DockHost({ initial, onChange, onReady, onReset }: DockHostProps) {
+export function DockHost({ initial, onChange, onResize, onReady, onReset }: DockHostProps) {
   const t = useT();
   const container = useRef<HTMLDivElement>(null);
   const handle = useRef<DockHandle>();
   const initialLayout = useRef(initial);
-  const callbacks = useRef({ onChange, onReady, t });
+  const callbacks = useRef({ onChange, onResize, onReady, t });
   const [api, setApi] = useState<DockviewApi | null>(null);
   const [mounts, setMounts] = useState<PanelMount[]>([]);
 
-  useLayoutEffect(() => { callbacks.current = { onChange, onReady, t }; }, [onChange, onReady, t]);
+  useLayoutEffect(() => { callbacks.current = { onChange, onResize, onReady, t }; }, [onChange, onResize, onReady, t]);
 
   useLayoutEffect(() => {
     const host = container.current!;
@@ -115,10 +116,7 @@ export function DockHost({ initial, onChange, onReady, onReset }: DockHostProps)
     for (const region of host.querySelectorAll('[aria-live][role="alert"], [aria-live][role="status"]')) {
       region.removeAttribute('role');
     }
-    const layout = () => { if (!disposed) dock.layout(host.clientWidth, host.clientHeight); };
-    const resize = new ResizeObserver(layout);
-    resize.observe(host);
-    layout();
+    dock.layout(host.clientWidth, host.clientHeight);
 
     function updateTitles() {
       for (const id of PANEL_IDS) dock.getPanel(id)?.api.setTitle(callbacks.current.t(panelTitleKey(id)));
@@ -165,7 +163,7 @@ export function DockHost({ initial, onChange, onReady, onReset }: DockHostProps)
         return true;
       },
       toDoc: () => disposed ? finalDoc : { v: 1, dock: { ...dock.toJSON() } },
-      reveal(id) {
+      reveal(id, focus = true) {
         if (disposed) return;
         const group = dock.activeGroup;
         const panel = dock.getPanel(id) ?? dock.addPanel({ id, component: id, title: callbacks.current.t(panelTitleKey(id)),
@@ -173,7 +171,7 @@ export function DockHost({ initial, onChange, onReady, onReset }: DockHostProps)
         if (!panel.group.api.isVisible && dock.hasMaximizedGroup()) dock.exitMaximizedGroup();
         if (!panel.group.api.isVisible) panel.group.api.setVisible(true);
         panel.api.setActive();
-        elements.get(panel.api)?.element.focus({ preventScroll: true });
+        if (focus) elements.get(panel.api)?.element.focus({ preventScroll: true });
       },
       closedPanels: () => disposed ? [] : PANEL_IDS.filter(id => !dock.getPanel(id)),
     };
@@ -183,6 +181,17 @@ export function DockHost({ initial, onChange, onReady, onReset }: DockHostProps)
     else if ('template' in start) next.applyTemplate(start.template);
     reconcileMounts();
     const changed = dock.onDidLayoutChange(() => { if (!disposed) callbacks.current.onChange(next.toDoc()); });
+    const resize = new ResizeObserver(() => {
+      if (disposed) return;
+      const { clientWidth: width, clientHeight: height } = host;
+      if (width === dock.width && height === dock.height) return;
+      // Capture edits that share the observer's turn, then take the new viewport
+      // as the baseline even if Dockview clamped a split to a group minimum.
+      callbacks.current.onChange(next.toDoc());
+      dock.layout(width, height);
+      callbacks.current.onResize?.(next.toDoc());
+    });
+    resize.observe(host);
     setApi(dock);
     callbacks.current.onReady(next);
 

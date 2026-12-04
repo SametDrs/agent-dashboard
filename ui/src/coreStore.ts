@@ -1,15 +1,15 @@
 import { useSyncExternalStore } from 'react';
 import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type {
-  Agent, ChatItem, ClientMsg, ControlledSession, CtlReplyMsg, DailyTokens, EventKind, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
-  AgentRunView, CurrentLayout, HandoffDoneMsg, LayoutReplyMsg, LayoutView, RoleView, Workspace, WorktreeReplyMsg,
+  Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, ExternalSessionReplyMsg, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
+  AgentRunView, CurrentLayout, HandoffDoneMsg, LayoutReplyMsg, LayoutStorageError, LayoutView, RoleView, Workspace, WorktreeReplyMsg,
 } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
 type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
 /** Timeline of one subscribed controlled session. */
 export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string }
-export type CtlReply = CtlReplyMsg;
+export type CtlReply = ExternalSessionReplyMsg;
 type ServerCtlReply = Extract<ServerMsg, { type: 'ctlReply' }>;
 type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlExternalResume' | 'ctlExternalHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
   | 'ctlWorkspaceList' | 'ctlWorkspaceRecent' | 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive'
@@ -300,7 +300,7 @@ export function createCoreStore(transport: Transport) {
     },
     /** Sends a session command and resolves with its ctlReply (ok or not). Rejects with timeout or disconnected. */
     request<T extends CtlRequest | WorktreeRequest | LayoutRequest>(message: T):
-      Promise<T extends LayoutRequest ? LayoutReplyMsg : T extends WorktreeRequest ? WorktreeReplyMsg : CtlReply> {
+      Promise<T extends LayoutRequest ? LayoutReplyMsg<LayoutStorageError> : T extends WorktreeRequest ? WorktreeReplyMsg : CtlReply> {
       if (!state.connected) return Promise.reject(new Error('disconnected'));
       const requestId = ++lastRequestId;
       const timeout = message.type === 'ctlAgentWorktreeResolve' ? 600_000

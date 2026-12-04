@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6 phase-end review, round B (renderer, preload, main)
+
+- Writer: Codex Sol high. Manager kept the preload `pagehide` port close (Codex had removed it) and made the renderer's `pagehide` layout flush a capturing listener so it runs first; the preload test checks send-before-close.
+- Quit: main asks the renderer to flush (`FLUSH_LAYOUT` → `LAYOUT_FLUSHED`, 750 ms bound) and closes the window before core shutdown; the renderer also flushes on `beforeunload` and on hidden visibility.
+- `sanitizeLayout` repairs size constraints, requires a visible group and drops dangling maximized refs; restore attempts are per connection and a badge reveal before restore is re-applied; `currentLayoutCorrupt`/`layout-corrupt` show `layout.restoreFailed`; unacknowledged writes resend on reconnect; title/viewport-only changes keep the template or saved-layout origin; stale saved ids are cleared without losing the doc; owned readers hide Resume/Hand off and stay under their orphaned run; empty-dock reset applies Mixed; menu errors sit next to their action; stuck children count on the chip; two pending-write e2e cases added (not run).
+- Tests: ui + app 382 passed, `tsc -b` clean.
+
 ## 2026-12-05 — Phase 6 phase-end review, round A (core)
 
 - Reviewer: Codex Sol high (read-only, whole phase: 2 high, 12 medium, 8 low). Skipped: treating a pruned stored layout as a failed restore (the plan prunes and loads). Fixes in two rounds; round A writer: Codex Sol high.
