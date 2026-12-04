@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { RoleInput, RoleView } from '@shared/types';
 import { request } from '../coreStore';
 import { useT } from '../i18n';
+import { BypassConfirm } from './BypassConfirm';
 import { permissionModes, roleNamePattern } from './Composer';
 import { runCommand } from './ctlError';
 import { providerName } from './SessionGrid';
@@ -10,6 +11,17 @@ const newRole: RoleInput = {
   name: '', provider: 'claude', model: null, effort: null, instructions: '',
   permissionMode: 'ask', workingFolder: 'shared', appearanceId: null, allowedTools: null,
 };
+
+function validRole({ name, model, effort, instructions, appearanceId, allowedTools }: RoleInput) {
+  const noNul = (value: string) => !value.includes('\0');
+  return name.length <= 64 && roleNamePattern.test(name) &&
+    (model === null || (model.length <= 256 && !/^[\s-]/.test(model) && noNul(model))) &&
+    (effort === null || (effort.length <= 32 && noNul(effort))) &&
+    instructions.length <= 8000 && noNul(instructions) &&
+    (appearanceId === null || (appearanceId.length <= 64 && noNul(appearanceId))) &&
+    (allowedTools === null || (allowedTools.length <= 32 &&
+      allowedTools.every(tool => tool.length > 0 && tool.length <= 80 && noNul(tool))));
+}
 
 export function RoleSettings({ roles, disabled }: { roles: RoleView[]; disabled: boolean }) {
   const t = useT();
@@ -44,19 +56,22 @@ function RoleEditor({ id, role, disabled, onClose }: { id: string | null; role: 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmBypass, setConfirmBypass] = useState(false);
   const submitting = useRef(false);
+
+  useLayoutEffect(() => { if (disabled) setConfirmBypass(false); }, [disabled]);
 
   function update<K extends keyof RoleInput>(key: K, value: RoleInput[K]) {
     setDraft(current => ({ ...current, [key]: value }));
   }
 
   async function save(removeId?: string) {
-    if (disabled || submitting.current) return;
-    const name = draft.name.trim();
+    if (disabled || submitting.current || confirmBypass || confirmDelete !== (removeId !== undefined)) return;
     const allowedTools = !restricted ? null : tools === initialTools && role.allowedTools !== null
       ? role.allowedTools : tools.split(/\r?\n/).map(tool => tool.trim()).filter(Boolean);
-    if (!removeId && (!roleNamePattern.test(name) || (draft.model && /^[\s-]/.test(draft.model)) ||
-        (allowedTools && (allowedTools.length > 32 || allowedTools.some(tool => tool.length > 80))))) {
+    const input = { ...draft, name: draft.name.trim(), allowedTools, model: draft.model?.trim() || null,
+      effort: draft.effort?.trim() || null, appearanceId: draft.appearanceId?.trim() || null };
+    if (!removeId && (draft.name.length > 256 || !validRole(input))) {
       setError(t('ctl.error.invalid-input'));
       return;
     }
@@ -64,7 +79,7 @@ function RoleEditor({ id, role, disabled, onClose }: { id: string | null; role: 
     setBusy(true);
     setError('');
     const failure = await runCommand(() => removeId ? request({ type: 'ctlRoleDelete', id: removeId }) :
-      request({ type: 'ctlRoleSave', id, role: { ...draft, name, effort: draft.effort?.trim() || null, allowedTools } }), t);
+      request({ type: 'ctlRoleSave', id, role: input }), t);
     submitting.current = false;
     setBusy(false);
     if (failure) setError(failure.text);
@@ -72,7 +87,7 @@ function RoleEditor({ id, role, disabled, onClose }: { id: string | null; role: 
   }
 
   return <form className="role-editor" onSubmit={event => { event.preventDefault(); void save(); }}>
-    <fieldset disabled={disabled || busy}>
+    <fieldset disabled={disabled || busy || confirmDelete}>
       <legend>{t(id ? 'role.edit' : 'role.add', { name: role.name })}</legend>
       <label>{t('role.name')}<input autoFocus required maxLength={64} className="num wide" value={draft.name}
         onChange={event => update('name', event.currentTarget.value)} /></label>
@@ -84,7 +99,11 @@ function RoleEditor({ id, role, disabled, onClose }: { id: string | null; role: 
       <label>{t('composer.effort')}<input className="num wide" maxLength={32} value={draft.effort ?? ''} placeholder={t('chat.default')}
         onChange={event => update('effort', event.currentTarget.value || null)} /></label>
       <label>{t('composer.permission')}<select value={draft.permissionMode}
-        onChange={event => update('permissionMode', event.currentTarget.value as RoleInput['permissionMode'])}>
+        onChange={event => {
+          const mode = event.currentTarget.value as RoleInput['permissionMode'];
+          if (mode === 'bypass') setConfirmBypass(true);
+          else update('permissionMode', mode);
+        }}>
         {permissionModes.map(mode => <option key={mode.value} value={mode.value}>{t(mode.label)}</option>)}
       </select></label>
       <label>{t('role.workingFolder')}<select value={draft.workingFolder}
@@ -102,12 +121,20 @@ function RoleEditor({ id, role, disabled, onClose }: { id: string | null; role: 
         onChange={event => update('instructions', event.currentTarget.value)} /></label>
     </fieldset>
     {error && <p className="cerr" role="alert">{error}</p>}
-    {confirmDelete && <p>{t('role.confirmDelete', { name: role.name })}</p>}
-    <div className="role-actions">
+    {id && confirmDelete ? <div>
+      <p role="alert">{t('role.confirmDelete', { name: role.name })}</p>
+      <div className="role-actions">
+        <button type="button" className="btn" autoFocus disabled={busy} onClick={() => setConfirmDelete(false)}>{t('new.cancel')}</button>
+        <button type="button" className="btn btn-danger" disabled={disabled || busy}
+          onClick={() => void save(id)}>{t('role.deleteConfirm')}</button>
+      </div>
+    </div> : <div className="role-actions">
       {id && <button type="button" className="btn btn-danger" disabled={disabled || busy}
-        onClick={() => confirmDelete ? void save(id) : setConfirmDelete(true)}>{t(confirmDelete ? 'role.deleteConfirm' : 'role.delete')}</button>}
-      <button type="button" className="btn" disabled={busy} onClick={() => confirmDelete ? setConfirmDelete(false) : onClose()}>{t('new.cancel')}</button>
-      <button type="submit" className="btn primary" disabled={disabled || busy || confirmDelete}>{t('role.save')}</button>
-    </div>
+        onClick={() => { setError(''); setConfirmDelete(true); }}>{t('role.delete')}</button>}
+      <button type="button" className="btn" disabled={busy} onClick={onClose}>{t('new.cancel')}</button>
+      <button type="submit" className="btn primary" disabled={disabled || busy}>{t('role.save')}</button>
+    </div>}
+    {confirmBypass && !disabled && <BypassConfirm provider={draft.provider} onCancel={() => setConfirmBypass(false)}
+      onConfirm={() => { setConfirmBypass(false); update('permissionMode', 'bypass'); }} />}
   </form>;
 }

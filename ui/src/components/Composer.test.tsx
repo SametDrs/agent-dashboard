@@ -5,7 +5,7 @@ import { onHandoffDone, request } from '../coreStore';
 import type { CtlReply } from '../coreStore';
 import { LanguageContext } from '../i18n';
 import { Composer, parseComposerCommand } from './Composer';
-import { useComposerState } from './composerState';
+import { ComposerStateContext, useComposerState } from './composerState';
 import { controlledSession } from './testSession';
 
 vi.mock('../coreStore', () => ({
@@ -87,6 +87,30 @@ test('role command is local and preserves provider commands', async () => {
   expect(screen.getByRole('alert').textContent).toContain('tek satırda kullan');
   await act(async () => { enter('/compact'); });
   expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlSend', sessionId: 'c1', text: '/compact' });
+});
+
+test('a child cannot launch another role from its composer', () => {
+  const onRole = vi.fn();
+  render(<Composer session={controlledSession({ parentId: 'parent' })} onSettings={() => {}} onRole={onRole} />);
+  expect(enter('/role editor Update docs').value).toBe('/role editor Update docs');
+  expect(screen.getByRole('alert').textContent).toBe('Only parent sessions can start child agents.');
+  expect(onRole).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+});
+
+test('a disconnected role command reports the error and preserves the draft', () => {
+  const onRole = vi.fn();
+  function DisconnectedComposer() {
+    const composer = useComposerState({ connected: false });
+    return <ComposerStateContext.Provider value={composer}>
+      <Composer session={controlledSession()} onSettings={() => {}} onRole={onRole} />
+    </ComposerStateContext.Provider>;
+  }
+  render(<DisconnectedComposer />);
+  expect(enter('/role editor').value).toBe('/role editor');
+  expect(screen.getByRole('alert').textContent).toBe('The core is not connected.');
+  expect(onRole).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
 });
 
 test('the parser reserves only exact app command names', () => {

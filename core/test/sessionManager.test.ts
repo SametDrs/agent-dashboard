@@ -219,7 +219,7 @@ test('returns the reservation id before approval and start', async () => {
   if (!gated.ok) throw new Error(gated.error);
   expect(agents.get(gated.id)).toMatchObject({ sessionId: null, parentId });
   const card = lastState(parentId).pending[0];
-  expect(card).toMatchObject({ kind: 'spawn', spawn: { agentId: gated.id, reason: ['always'] } });
+  expect(card).toMatchObject({ kind: 'spawn', spawn: { agentId: gated.id, reason: ['always'], bypass: false } });
   expect(fake.starts).toHaveLength(1);
   expect(manager.approve(parentId, card.id, { decision: 'allowSession' })).toBe('invalid-input');
   expect(manager.approve(parentId, card.id, { decision: 'allow' })).toBeNull();
@@ -308,6 +308,7 @@ test('binds approval and deferred startup to the root generation and releases th
   if (!revoked.ok) throw new Error(revoked.error);
   expect(revoked.state).toBe('pending-approval');
   const staleCard = lastState(parentId).pending[0];
+  expect(staleCard.spawn).toMatchObject({ agentId: revoked.id, bypass: true });
   manager.revokeRoleSpawns(parentId, mcp.generation);
   expect(manager.approve(parentId, staleCard.id, { decision: 'allow' })).toBeNull();
   expect(manager.requestRoleSpawn(mcp, 'reviewer', 'Revoked')).toEqual({ ok: false, error: 'ended' });
@@ -417,7 +418,7 @@ test('threshold requires approval for a bypass role even with a cheap model and 
   const role: Role = { ...childRole, model: 'sonnet', effort: 'low', permissionMode: 'bypass' };
   const { manager, fake, caller, parentId } = await spawnSetup('threshold', 1, role);
   expect(manager.requestRoleSpawn(caller, 'reviewer', 'Review')).toMatchObject({ ok: true, state: 'pending-approval' });
-  expect(lastState(parentId).pending).toEqual([expect.objectContaining({ kind: 'spawn', spawn: expect.objectContaining({ reason: ['always'] }) })]);
+  expect(lastState(parentId).pending).toEqual([expect.objectContaining({ kind: 'spawn', spawn: expect.objectContaining({ reason: ['always'], bypass: true }) })]);
   await Promise.resolve();
   expect(fake.starts).toHaveLength(1);
 });

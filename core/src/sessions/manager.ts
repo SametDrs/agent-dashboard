@@ -831,7 +831,8 @@ export class SessionManager {
         const card: PendingApproval = {
           id: SPAWN_APPROVAL_PREFIX + id, sessionId: caller.parentId, kind: 'spawn', tool: 'spawn_agent',
           summary: roleName, detail: '', canAllowSession: false, createdAt: now,
-          spawn: { agentId: id, role: roleName, provider, model, effort, taskPreview: agentTaskPreview(task), reason },
+          spawn: { agentId: id, role: roleName, provider, model, effort, taskPreview: agentTaskPreview(task), reason,
+            bypass: policy.requiresBypassConfirmation },
         };
         const timer = setTimeout(() => this.cancelSpawn(spawn, 'approval-expired'), SPAWN_APPROVAL_MS);
         spawn.approval = { card, deadline: now + SPAWN_APPROVAL_MS, timer };

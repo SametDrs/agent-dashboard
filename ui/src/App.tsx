@@ -152,7 +152,7 @@ function SessionHeader({ selected, active, onOpen, externalActions }: {
 }
 
 type Dialog = { type: 'settings' | 'usage' } | { type: 'new'; initialCwd: string } | { type: 'history'; workspaceId: string } |
-  { type: 'agent' | 'session' | 'childDiff'; id: string; tab: TerminalTab } |
+  { type: 'agent' | 'session' | 'childDiff'; id: string; tab: TerminalTab; closeOnEnd?: boolean; parentId?: string } |
   { type: 'role'; sessionId: string; name?: string; task?: string; draft?: string };
 
 interface WorkspaceSelection {
@@ -195,7 +195,7 @@ function validateSelection(selection: WorkspaceSelection, workspaces: Workspace[
     ? selection : { workspaceId, sessionIds };
 }
 
-function terminalTarget(dialog: Dialog | null, agents: Agent[], sessions: Session[], now: number, t: T): TerminalTarget | null {
+function terminalTarget(dialog: Dialog | null, agents: Agent[], sessions: Session[], now: number, t: T): (TerminalTarget & { endedAt: number | null }) | null {
   if (dialog?.type === 'agent') {
     const agent = agents.find(item => item.id === dialog.id);
     if (!agent) return null;
@@ -240,6 +240,12 @@ function AppBody() {
   const [sound, setSound] = useState(loadSoundSettings);
   const soundRef = useRef(sound);
   const [toast, setToast] = useState('');
+  const toastTimer = useRef<ReturnType<typeof setTimeout>>();
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), 2500);
+  }, []);
   const projectsRoot = settings?.projectsRoot ?? null;
   const enabledProviders = settings?.enabledProviders ?? DEFAULT_SETTINGS.enabledProviders;
   const providers = useMemo(() => providerInfo.filter(info => info.enabled !== false && enabledProviders[info.provider] !== false),
@@ -296,12 +302,19 @@ function AppBody() {
   const activeSessionId = chatId && (!requestedOpenSession || requestedWorkspace) ? sessionId : null;
   const chatSession = visibleSessions.find(item => item.id === chatId);
   const chatRoot = chatSession?.parentId ? rootSessions.find(item => item.id === chatSession.parentId) : chatSession;
-  const diffSession = dialog?.type === 'childDiff' ? visibleSessions.find(item => item.id === dialog.id && item.nativeId) : undefined;
+  const diffSession = dialog?.type === 'childDiff' ? visibleSessions.find(item => item.id === dialog.id && item.nativeId &&
+    rootSessions.some(root => root.id === item.parentId)) : undefined;
+  const readerTarget = terminalTarget(dialog, visibleAgents, sessions, now, t);
   const target = diffSession ? {
     id: `${diffSession.provider}:${diffSession.nativeId}`, provider: diffSession.provider,
     model: diffSession.resolvedModel ?? diffSession.model, task: diffSession.title,
     tokens: null, duration: '—', project: projectName(diffSession.cwd),
-  } : terminalTarget(dialog, visibleAgents, sessions, now, t);
+  } : readerTarget && enabledProviders[readerTarget.provider] !== false ? readerTarget : null;
+  const launcherParent = dialog?.type === 'role' && chatSession?.id === dialog.sessionId ? chatRoot : undefined;
+  const staleDialog = dialog?.type === 'role' ? !launcherParent : dialog && 'tab' in dialog && (
+    !target || (dialog.closeOnEnd && readerTarget?.endedAt != null) ||
+    (dialog.parentId !== undefined && !rootSessions.some(root => root.id === dialog.parentId))
+  );
   // Explicit navigation invalidates the current chat before React commits the next view.
   const visibleChat = useRef({ id: chatId });
   const endedChat = useRef<{ sourceId: string; targetId: string } | null>(null);
@@ -328,14 +341,19 @@ function AppBody() {
     setChildId(null);
     setRequestedTab({ type: 'session', id });
   }
-  // Pending approvals of all controlled sessions, oldest first.
+  // Pending approvals of visible controlled sessions, oldest first.
   const pendingAll = useMemo(
-    () => openSessions.flatMap(item => item.pending.map(approval => ({ ...approval, sessionId: item.id }))).sort((a, b) => a.createdAt - b.createdAt),
-    [openSessions],
+    () => visibleSessions.flatMap(item => item.pending.map(approval => ({ ...approval, sessionId: item.id }))).sort((a, b) => a.createdAt - b.createdAt),
+    [visibleSessions],
   );
   const pendingCount = pendingAll.length;
   function changeDialog(next: Dialog | null) {
     external.leave();
+    if (next?.type === 'agent' || next?.type === 'session') {
+      const { id, type } = next;
+      const source = (type === 'agent' ? visibleAgents : sessions).find(item => item.id === id);
+      next = { ...next, closeOnEnd: source?.endedAt === null };
+    }
     setDialog(next);
   }
   const closeDialog = () => changeDialog(null);
@@ -397,6 +415,7 @@ function AppBody() {
   }
 
   const historyOpen = historyWorkspace !== undefined;
+  const roleOpen = dialog?.type === 'role' && !!launcherParent;
   // The active list can lose this row while an action from the selected reader is still running.
   const readerSession = selectedId === null ? undefined : sessionsById.get(selectedId);
   const terminalSession = dialog?.type === 'session' ? sessionsById.get(dialog.id) : undefined;
@@ -442,16 +461,22 @@ function AppBody() {
   useLayoutEffect(() => {
     const app = background.current;
     const history = historyBackground.current;
-    for (const [element, hidden] of [[app, historyOpen || confirmingResume], [history, confirmingResume]] as const) {
+    for (const [element, hidden] of [[app, historyOpen || roleOpen || confirmingResume], [history, confirmingResume]] as const) {
       element?.toggleAttribute('inert', hidden);
       if (hidden) element?.setAttribute('aria-hidden', 'true');
       else element?.removeAttribute('aria-hidden');
     }
-  }, [historyOpen, confirmingResume]);
+  }, [historyOpen, roleOpen, confirmingResume]);
 
   useEffect(() => {
     if (dialog?.type === 'history' && !historyOpen) setDialog(null);
   }, [dialog, historyOpen]);
+
+  useEffect(() => {
+    if (!staleDialog) return;
+    setDialog(current => current === dialog ? null : current);
+    showToast(tRef.current('ctl.error.ended'));
+  }, [dialog, staleDialog, showToast]);
 
   useEffect(() => {
     if (!resume || !awaitingOpenSession) return;
@@ -500,11 +525,8 @@ function AppBody() {
   }, []);
 
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
     const stop = onEvent(({ kind, msg }, current) => {
-      setToast(eventMessage(msg, tRef.current));
-      clearTimeout(timer);
-      timer = setTimeout(() => setToast(''), 2500);
+      showToast(eventMessage(msg, tRef.current));
       playEventSound(kind, soundRef.current, current.agents.some(isLive));
     });
     function onGesture(event: Event) {
@@ -514,11 +536,11 @@ function AppBody() {
     document.addEventListener('keydown', onGesture, true);
     return () => {
       stop();
-      clearTimeout(timer);
+      clearTimeout(toastTimer.current);
       document.removeEventListener('click', onGesture, true);
       document.removeEventListener('keydown', onGesture, true);
     };
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -561,7 +583,7 @@ function AppBody() {
         onPick={pickReader} onSettings={openSettings} showingChat={chatId !== null} />
       <main tabIndex={-1}>
         <div className="dashboard-top">
-          <WorkspaceBar workspaces={workspaces} controlled={controlled} connected={connected} enabledProviders={enabledProviders}
+          <WorkspaceBar workspaces={workspaces} sessions={visibleSessions} connected={connected}
             workspaceId={workspaceId} sessionId={activeSessionId} onWorkspace={pickWorkspace}
             onSession={pickSession} onNew={() => changeDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
             onHistory={() => { if (workspace) changeDialog({ type: 'history', workspaceId: workspace.id }); }} />
@@ -581,7 +603,7 @@ function AppBody() {
                 changeDialog({ type: 'new', initialCwd: sourceWorkspace?.path ?? chatSession?.cwd ?? '' });
               }}>
               {chatRoot && <ChildAgentTree parent={chatRoot} runs={agentRuns} children={visibleSessions} native={nativeChildren}
-                selectedId={chatId} onChild={pickSession} onNative={id => changeDialog({ type: 'agent', id, tab: 'conv' })} />}
+                selectedId={chatId} onChild={pickSession} onNative={id => changeDialog({ type: 'agent', id, tab: 'conv', parentId: chatRoot.id })} />}
             </ChatView>
           </ComposerStateContext.Provider>}
         </div>
@@ -593,22 +615,22 @@ function AppBody() {
             <SessionGrid entries={active} onPick={pickReader} controlled={links} onPickChat={pickSession} />}
         </>}
       </main>
-      {target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab}
+      {!staleDialog && target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab}
         onClose={closeDialog} externalActions={readerActions(terminalSession)} />}
       {dialog?.type === 'settings' && <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
         roles={roles} onClose={closeDialog} onUsage={() => changeDialog({ type: 'usage' })} />}
       {dialog?.type === 'new' && <NewSession connected={connected} providers={providerInfo} enabledProviders={enabledProviders} initialCwd={dialog.initialCwd}
         onClose={closeDialog} onSettings={openSettings} onCreated={selectSessionFromDialog} />}
-      {dialog?.type === 'role' && <RoleLauncher sessionId={dialog.sessionId} roles={roles} name={dialog.name} initialTask={dialog.task}
-        disabled={!connected || chatSession?.id !== dialog.sessionId || chatSession.handoffPending}
-        onClose={closeDialog} onSpawned={() => {
-          if (dialog.draft !== undefined) composerState.setDraft(dialog.sessionId, current => current === dialog.draft ? '' : current);
-          setDialog(current => current === dialog ? null : current);
-        }} />}
       {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
       <PendingBadge count={pendingCount} onOpen={() => { pickSession(pendingAll[0].sessionId); closeDialog(); }} />
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
+    {dialog?.type === 'role' && launcherParent && <RoleLauncher sessionId={dialog.sessionId} roles={roles} name={dialog.name} initialTask={dialog.task}
+      disabled={!connected || launcherParent.handoffPending}
+      onClose={closeDialog} onSpawned={() => {
+        if (dialog.draft !== undefined) composerState.setDraft(dialog.sessionId, current => current === dialog.draft ? '' : current);
+        setDialog(current => current === dialog ? null : current);
+      }} />}
     {historyWorkspace && <div ref={historyBackground}>
       <WorkspaceHistory workspace={historyWorkspace} connected={connected} snapshotEpoch={snapshotEpoch}
         onClose={closeDialog} onResumed={id => selectSessionFromDialog(id, true)} providers={providers} enabledProviders={enabledProviders} controlledLinks={links}

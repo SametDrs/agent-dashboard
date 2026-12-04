@@ -6,6 +6,7 @@ import { runCommand } from './ctlError';
 import type { Failure } from './ctlError';
 import { diffLineClass } from './DiffView';
 import { providerName } from './SessionGrid';
+import { BypassConfirm } from './BypassConfirm';
 
 interface ShellInfo { command: string; cwd: string; reason: string; parsed: boolean }
 interface EditInfo { diff: string; reason: string }
@@ -134,6 +135,7 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState('');
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [confirmBypass, setConfirmBypass] = useState(false);
   const answering = useRef(false);
   const { kind } = approval;
   const spawn = kind === 'spawn' ? approval.spawn : undefined;
@@ -142,7 +144,7 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
   const edit = parseEdit(approval);
 
   async function answer(body: ApprovalAnswer) {
-    if (answering.current || reasonTooLong) return;
+    if (answering.current || (body.decision === 'deny' && reasonTooLong)) return;
     answering.current = true;
     setBusy(true);
     setFailure(null);
@@ -172,6 +174,7 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
         </dl>
         <p className="asummary">{spawn.taskPreview}</p>
         <p className="cmuted">{spawn.reason.map(reason => t(`role.approval.${reason}`)).join(' · ')}</p>
+        {spawn.bypass && <p className="cerr">{t('bypass.warning', { provider: providerName[spawn.provider] })}</p>}
       </>}
       {shell && (
         <div className="ashell">
@@ -198,7 +201,7 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
       <div className="cbar">
         {kind === 'tool' && <button type="button" className="btn primary" disabled={busy} onClick={() => void answer({ decision: 'allow' })}>{t('approval.allow')}</button>}
         {spawn && <button type="button" className="btn primary" disabled={busy}
-          onClick={() => void answer({ decision: 'allow' })}>{t('role.approval.approve')}</button>}
+          onClick={() => { if (spawn.bypass) setConfirmBypass(true); else void answer({ decision: 'allow' }); }}>{t('role.approval.approve')}</button>}
         {kind === 'tool' && approval.canAllowSession && <button type="button" className="btn" disabled={busy} onClick={() => void answer({ decision: 'allowSession' })}>{t('approval.allowSession')}</button>}
         {kind === 'plan' && <button type="button" className="btn primary" disabled={busy} onClick={() => void answer({ decision: 'allow' })}>{t('approval.approvePlan')}</button>}
         {kind !== 'question' || !questions.length ? null : <span className="cspace" />}
@@ -206,6 +209,8 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
           onChange={event => setReason(event.currentTarget.value)} />
         <button type="button" className="btn btn-danger" disabled={busy || reasonTooLong} onClick={() => void deny()}>{kind === 'plan' ? t('approval.keepPlanning') : t('approval.deny')}</button>
       </div>
+      {spawn?.bypass && confirmBypass && <BypassConfirm provider={spawn.provider} onCancel={() => setConfirmBypass(false)}
+        onConfirm={() => { setConfirmBypass(false); void answer({ decision: 'allow' }); }} />}
     </div>
   );
 }

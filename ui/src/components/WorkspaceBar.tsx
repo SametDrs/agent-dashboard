@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import type { ControlledSession, ServerSettings, Workspace } from '@shared/types';
+import type { ControlledSession, Workspace } from '@shared/types';
 import { request } from '../coreStore';
 import type { CtlRequest } from '../coreStore';
 import { useT } from '../i18n';
@@ -10,9 +10,8 @@ import { projectName, providerName } from './SessionGrid';
 
 interface WorkspaceBarProps {
   workspaces: Workspace[];
-  controlled: ControlledSession[];
+  sessions: ControlledSession[];
   connected: boolean;
-  enabledProviders?: ServerSettings['enabledProviders'];
   workspaceId: string | null;
   sessionId: string | null;
   onWorkspace: (workspaceId: string) => void;
@@ -38,7 +37,7 @@ function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
   tabs[next].click();
 }
 
-export function WorkspaceBar({ workspaces, controlled, connected, enabledProviders, workspaceId, sessionId,
+export function WorkspaceBar({ workspaces, sessions, connected, workspaceId, sessionId,
   onWorkspace, onSession, onNew, onHistory }: WorkspaceBarProps): React.JSX.Element {
   const t = useT();
   const [editor, setEditor] = useState<WorkspaceEditor | null>(null);
@@ -47,8 +46,7 @@ export function WorkspaceBar({ workspaces, controlled, connected, enabledProvide
   const activeRun = useRef<symbol | null>(null);
   const folders = workspaces.filter(item => !item.archived);
   const workspace = folders.find(item => item.id === workspaceId);
-  const sessions = controlled.filter(item => item.endedAt === null);
-  const tabs = workspace ? sessions.filter(item => item.workspaceId === workspace.id && !item.parentId && enabledProviders?.[item.provider] !== false) : [];
+  const tabs = workspace ? sessions.filter(item => item.workspaceId === workspace.id && !item.parentId) : [];
   const pendingCounts = new Map<string, number>();
   const pendingByRoot = new Map<string, number>();
   for (const item of sessions) {

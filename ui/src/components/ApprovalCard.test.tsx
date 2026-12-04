@@ -15,11 +15,15 @@ function approval(patch: Partial<PendingApproval> = {}): PendingApproval {
   };
 }
 
+function spawnApproval(bypass = false): PendingApproval {
+  return approval({ kind: 'spawn', spawn: { agentId: 'child', role: 'reviewer', provider: 'codex', bypass,
+    model: 'gpt-5', effort: 'high', taskPreview: 'Review the guide', reason: ['threshold', 'capacity'] } });
+}
+
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 test('spawn approval shows role details and permits only a one-shot decision', async () => {
-  render(<ApprovalCard approval={approval({ kind: 'spawn', spawn: { agentId: 'child', role: 'reviewer', provider: 'codex',
-    model: 'gpt-5', effort: 'high', taskPreview: 'Review the guide', reason: ['threshold', 'capacity'] } })} />);
+  render(<ApprovalCard approval={spawnApproval()} />);
   for (const value of ['reviewer', 'Codex', 'gpt-5', 'high', 'Review the guide']) expect(screen.getByText(value)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Allow for this session' })).toBeNull();
   const button = screen.getByRole('button', { name: 'Approve' });
@@ -27,6 +31,34 @@ test('spawn approval shows role details and permits only a one-shot decision', a
   await waitFor(() => expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlApprove', sessionId: 'c1', approvalId: 'a1', answer: { decision: 'allow' } }));
   fireEvent.click(button);
   expect(request).toHaveBeenCalledTimes(1);
+});
+
+test('bypass approval warns and requires explicit confirmation even with an oversized denial reason', async () => {
+  render(<ApprovalCard approval={spawnApproval(true)} />);
+  expect(screen.getByText(/Codex will run every tool without asking/)).toBeTruthy();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Reason (optional)' }), { target: { value: 'x'.repeat(4001) } });
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Deny' }).disabled).toBe(true);
+  const approve = screen.getByRole('button', { name: 'Approve' });
+  fireEvent.click(approve);
+  expect(request).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(request).not.toHaveBeenCalled();
+  fireEvent.click(approve);
+  fireEvent.click(screen.getByRole('button', { name: 'Turn on full auto' }));
+  await waitFor(() => expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlApprove', sessionId: 'c1', approvalId: 'a1', answer: { decision: 'allow' } }));
+});
+
+test('a failed spawn decision re-enables the card for retry', async () => {
+  vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: false, error: 'busy' });
+  render(<ApprovalCard approval={spawnApproval()} />);
+  const approve = screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' });
+  fireEvent.click(approve);
+  expect(approve.disabled).toBe(true);
+  expect((await screen.findByRole('alert')).textContent).toMatch(/busy/i);
+  expect(approve.disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Deny' }).disabled).toBe(false);
+  fireEvent.click(approve);
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
 });
 
 test('tool card sends allow/allowSession/deny with reason', () => {

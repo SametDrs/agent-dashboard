@@ -12,6 +12,8 @@ vi.mock('../coreStore', () => ({ send: vi.fn(), request: vi.fn(async () => ({ ty
 
 const snapshot = { ...DEFAULT_SETTINGS, projectsRoot: 'C:/original' };
 const props = { connected: true, sound: DEFAULT_SOUND, onSoundChange: vi.fn(), onClose: vi.fn(), onUsage: vi.fn() };
+const activeRole: RoleView = { id: 'r1', name: 'editor', provider: 'claude', model: null, effort: null,
+  instructions: '', allowedTools: null, permissionMode: 'ask', workingFolder: 'shared', appearanceId: null, inactiveReason: null };
 
 function editRoot(value: string) {
   const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Projects folder' });
@@ -21,6 +23,104 @@ function editRoot(value: string) {
 }
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); });
+
+test.each([
+  ['missing', 'This role no longer exists.'],
+  ['inactive', 'Provider is disabled.'],
+])('role launcher keeps a %s role local and requires a nonblank task', (name, message) => {
+  render(<RoleLauncher sessionId="c1" roles={[activeRole, { ...activeRole, id: 'r2', name: 'inactive', inactiveReason: 'provider-disabled' }]}
+    name={name} initialTask="Update docs" onClose={() => {}} />);
+  expect(screen.getByRole('alert').textContent).toBe(message);
+  expect(screen.queryByRole('option', { name: /inactive/ })).toBeNull();
+  fireEvent.change(screen.getByRole('combobox', { name: 'Role' }), { target: { value: activeRole.id } });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Task' }), { target: { value: '   ' } });
+  const start = screen.getByRole<HTMLButtonElement>('button', { name: 'Start agent' });
+  expect(start.disabled).toBe(true);
+  fireEvent.submit(start.closest('form')!);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test('creating a role trims optional fields and requires confirmation to select full auto', async () => {
+  const { container } = render(<Settings {...props} settings={snapshot} />);
+  fireEvent.click(screen.getByRole('button', { name: 'New role' }));
+  fireEvent.change(screen.getByLabelText('Role name'), { target: { value: ' editor ' } });
+  fireEvent.change(screen.getByLabelText('Model'), { target: { value: '   ' } });
+  fireEvent.change(screen.getByLabelText('Appearance'), { target: { value: '   ' } });
+  const permissions = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Permissions' });
+  permissions.focus();
+  fireEvent.change(permissions, { target: { value: 'bypass' } });
+  expect(container.hasAttribute('inert')).toBe(true);
+  const confirmation = within(screen.getByRole('alertdialog'));
+  const cancel = confirmation.getByRole('button', { name: 'Cancel' });
+  const confirm = confirmation.getByRole('button', { name: 'Turn on full auto' });
+  expect(document.activeElement).toBe(cancel);
+  fireEvent.keyDown(cancel, { key: 'Tab', shiftKey: true });
+  expect(document.activeElement).toBe(confirm);
+  fireEvent.keyDown(confirm, { key: 'Tab' });
+  expect(document.activeElement).toBe(cancel);
+  fireEvent.keyDown(cancel, { key: 'Escape' });
+  expect(permissions.value).toBe('ask');
+  expect(document.activeElement).toBe(permissions);
+  expect(container.hasAttribute('inert')).toBe(false);
+  fireEvent.change(permissions, { target: { value: 'bypass' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Turn on full auto' }));
+  expect(request).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save role' })); });
+  const { id, inactiveReason, ...role } = activeRole;
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlRoleSave', id: null, role: { ...role, permissionMode: 'bypass' } });
+});
+
+test.each([
+  ['Role name', 'a'.repeat(65)], ['Model', '\0'], ['Model', '-flag'], ['Model', 'x'.repeat(257)],
+  ['Effort', '\0'], ['Effort', 'x'.repeat(33)], ['Appearance', '\0'], ['Appearance', 'x'.repeat(65)],
+  ['Instructions', '\0'], ['Instructions', 'x'.repeat(8001)], ['Allowed tools (one per line)', 'Read\0'],
+  ['Allowed tools (one per line)', 'x'.repeat(81)], ['Allowed tools (one per line)', 'Read\n'.repeat(33)],
+])('role editor rejects invalid %s before sending', (label, value) => {
+  render(<Settings {...props} settings={snapshot} roles={[activeRole]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit editor' }));
+  if (label.startsWith('Allowed tools')) fireEvent.click(screen.getByRole('checkbox', { name: 'Restrict tools' }));
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save role' }));
+  expect(screen.getByRole('alert').textContent).toBe('The request was rejected as invalid.');
+  expect(request).not.toHaveBeenCalled();
+});
+
+test('deleting a role uses a separate confirmation and locks the editor', async () => {
+  render(<Settings {...props} settings={snapshot} roles={[activeRole]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit editor' }));
+  const remove = screen.getByRole('button', { name: 'Delete role' });
+  fireEvent.click(remove);
+  fireEvent.click(remove);
+  expect(request).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert').textContent).toContain('editor');
+  expect(screen.getByLabelText('Role name').closest('fieldset')?.disabled).toBe(true);
+  const cancel = screen.getByRole('button', { name: 'Cancel' });
+  expect(document.activeElement).toBe(cancel);
+  fireEvent.click(cancel);
+  expect(screen.getByLabelText('Role name').closest('fieldset')?.disabled).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Delete role' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Confirm deletion' })); });
+  expect(request).toHaveBeenCalledExactlyOnceWith({ type: 'ctlRoleDelete', id: activeRole.id });
+});
+
+test('persists rapid provider toggles and the child agent settings', () => {
+  const view = render(<Settings {...props} settings={snapshot} />);
+  const claude = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Enable Claude' });
+  const codex = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Enable Codex' });
+  act(() => { claude.click(); codex.click(); });
+  const native = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Allow provider-native subagents' });
+  fireEvent.click(native);
+  const mode = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Spawn approval policy' });
+  fireEvent.change(mode, { target: { value: 'always' } });
+  const limit = screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Concurrent agent limit' });
+  fireEvent.change(limit, { target: { value: '12' } });
+  fireEvent.blur(limit);
+  const saved = { ...snapshot, enabledProviders: { ...snapshot.enabledProviders, claude: false, codex: false },
+    nativeSubagents: !snapshot.nativeSubagents, spawnApprovalMode: 'always' as const, concurrentAgentLimit: 12 };
+  expect(send).toHaveBeenLastCalledWith({ type: 'settings', settings: saved });
+  view.rerender(<Settings {...props} settings={saved} />);
+  expect([claude.checked, codex.checked, native.checked, mode.value, limit.valueAsNumber]).toEqual([false, false, saved.nativeSubagents, 'always', 12]);
+});
 
 test('Settings shows disabled and unsupported roles without offering them for spawn', async () => {
   const input = { name: 'editor', provider: 'claude', model: 'sonnet', effort: 'high', instructions: 'Update docs',

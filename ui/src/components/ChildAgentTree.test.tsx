@@ -1,16 +1,60 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
-import type { Agent, AgentRunView, Session } from '@shared/types';
+import type { Agent, AgentFailure, AgentRunView, AgentState, Session } from '@shared/types';
 import { App } from '../App';
 import { initialDashState, request, send, useCore } from '../coreStore';
 import { controlledSession } from './testSession';
+import { ChildAgentTree } from './ChildAgentTree';
+import { LanguageContext } from '../i18n';
 
 vi.mock('../coreStore', async importOriginal => ({
   ...await importOriginal<typeof import('../coreStore')>(), useCore: vi.fn(), request: vi.fn(), send: vi.fn(),
 }));
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+const states: Record<AgentState, string> = {
+  'pending-approval': 'pending approval', starting: 'starting', running: 'running', waiting: 'waiting for approval',
+  idle: 'idle', completed: 'completed', failed: 'failed', cancelled: 'cancelled', ended: 'ended',
+};
+const failures: Record<AgentFailure, string> = {
+  'approval-denied': 'Launch approval was denied.', 'approval-expired': 'Launch approval expired.',
+  cancelled: 'The launch was cancelled.', interrupted: 'The child agent was stopped.', 'provider-disabled': 'Provider is disabled.',
+  'cli-not-found': 'The provider CLI was not found.', 'unsupported-role-policy': 'The provider cannot apply this role’s restrictions.',
+  'spawn-failed': 'The child agent could not start.', 'worktree-unavailable': 'Separate worktrees are currently unavailable.',
+  'turn-failed': 'The child agent’s turn failed.',
+};
+const root = controlledSession({ id: 'root' });
+const entry: AgentRunView = { id: 'run', parentId: root.id, sessionId: null, workspaceId: 'w1', roleId: 'r1',
+  role: 'editor', provider: 'claude', taskPreview: '', state: 'running', result: null, error: null, updatedAt: 1 };
+const tree = { parent: root, children: [], native: [], selectedId: root.id, onChild: vi.fn(), onNative: vi.fn() };
+
+test('renders every child run state and failure', () => {
+  const stateRuns = Object.entries(states).map(([state, label]) => ({ ...entry, id: state, state: state as AgentState, taskPreview: `State ${label}` }));
+  const failedRuns = Object.keys(failures).map(error => ({ ...entry, id: `failure-${error}`, state: 'failed' as const, error: error as AgentFailure }));
+  render(<ChildAgentTree {...tree} runs={[...stateRuns, ...failedRuns]} />);
+  for (const label of Object.values(states)) {
+    expect(within(screen.getByText(`State ${label}`).closest('li')!).getByText(label)).toBeTruthy();
+  }
+  for (const label of Object.values(failures)) expect(screen.getByText(label)).toBeTruthy();
+});
+
+test('child controls identify the task and state for repeat roles and label unnamed children', () => {
+  const first = controlledSession({ id: 'first', parentId: root.id });
+  const second = controlledSession({ id: 'second', parentId: root.id });
+  const unnamed = controlledSession({ id: 'third', title: '', parentId: root.id });
+  render(<LanguageContext.Provider value="tr">
+    <ChildAgentTree {...tree} children={[first, second, unnamed]} runs={[
+      { ...entry, sessionId: first.id, taskPreview: 'Update docs', state: 'pending-approval' },
+      { ...entry, id: 'other-run', sessionId: second.id, taskPreview: 'Review docs', state: 'waiting' },
+    ]} />
+  </LanguageContext.Provider>);
+  fireEvent.click(screen.getByRole('button', { name: /editor.*Update docs.*başlatma onayı bekliyor/ }));
+  fireEvent.click(screen.getByRole('button', { name: /editor.*Review docs.*araç onayı bekliyor/ }));
+  expect(tree.onChild.mock.calls).toEqual([[first.id], [second.id]]);
+  expect(screen.getByRole('button', { name: 'Alt oturum' })).toBeTruthy();
+});
 
 test('child selection stays under the parent tab and native children remain read-only', async () => {
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} });

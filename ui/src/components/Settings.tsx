@@ -112,10 +112,10 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
     return () => window.removeEventListener('keydown', onKey, true);
   }, [confirmBridge]);
 
-  function update(update: Partial<ServerSettings>) {
+  function update(patch: Partial<ServerSettings> | ((base: ServerSettings) => Partial<ServerSettings>)) {
     if (serverDisabled || !settings) return;
     const base = pending.current.at(-1) ?? settings;
-    const next = { ...base, ...update };
+    const next = { ...base, ...(typeof patch === 'function' ? patch(base) : patch) };
     if (sameSettings(base, next)) return;
     pending.current.push(next);
     setCurrent(next);
@@ -198,9 +198,9 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
             return <div className="opt" key={provider}>
               <label htmlFor={id}>{name}</label>
               <Switch id={id} label={t('role.enableProvider', { provider: name })} value={fields.enabledProviders?.[provider] !== false}
-                disabled={serverDisabled} onChange={enabled => update({ enabledProviders: {
-                  ...DEFAULT_SETTINGS.enabledProviders, ...fields.enabledProviders, [provider]: enabled,
-                } })} />
+                disabled={serverDisabled} onChange={enabled => update(base => ({ enabledProviders: {
+                  ...DEFAULT_SETTINGS.enabledProviders, ...base.enabledProviders, [provider]: enabled,
+                } }))} />
             </div>;
           })}
           <h5>{t('role.children')}</h5>

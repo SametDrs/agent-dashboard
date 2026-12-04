@@ -16,7 +16,7 @@ vi.mock('../coreStore', () => ({
 const at = { ts: 1 };
 function setChat(items: ChatItem[], extra: { hasMore?: boolean; delta?: string } = {}, connected = true) {
   state.value = {
-    connected, controlled: [controlledSession()],
+    connected, controlled: [controlledSession()], providers: [],
     chat: { c1: { items, hasMore: false, delta: '', ...extra } },
   };
 }

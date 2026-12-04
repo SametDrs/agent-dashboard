@@ -24,12 +24,14 @@ export function RoleLauncher({ sessionId, roles, name, initialTask, disabled, on
   const named = roles.find(role => role.name.toLowerCase() === name?.toLowerCase());
   const [roleId, setRoleId] = useState(named?.id ?? (name ? '' : active[0]?.id ?? ''));
   const [task, setTask] = useState(initialTask ?? '');
-  const [confirm, setConfirm] = useState<RoleView | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const submitting = useRef(false);
   const attemptedCommand = useRef(false);
   const mounted = useRef(false);
+  const form = useRef<HTMLFormElement>(null);
+  const opener = useRef<Element | null>(null);
   const close = useRef<HTMLButtonElement>(null);
   const taskField = useRef<HTMLTextAreaElement>(null);
   const role = active.find(item => item.id === roleId);
@@ -37,25 +39,32 @@ export function RoleLauncher({ sessionId, roles, name, initialTask, disabled, on
     ? named.inactiveReason ?? (named.workingFolder === 'worktree' ? 'worktree-unavailable' : null) : null;
   const invalid = task.includes('\0') || task.trim().length > maxRoleTask;
   const canSubmit = !disabled && !busy && !!role && !!task.trim() && !invalid;
-  const confirming = !!confirm && role === confirm && canSubmit;
+  const confirming = role?.permissionMode === 'bypass' && role.id === confirmId && canSubmit;
 
   useLayoutEffect(() => {
     mounted.current = true;
-    const opener = document.activeElement;
-    (taskField.current ?? close.current)?.focus();
-    return () => {
-      mounted.current = false;
-      if (opener instanceof HTMLElement && document.activeElement === document.body) opener.focus({ preventScroll: true });
-    };
+    if (!form.current?.contains(document.activeElement)) opener.current = document.activeElement;
+    (taskField.current && !taskField.current.disabled ? taskField.current : close.current)?.focus();
+    return () => { mounted.current = false; };
   }, []);
 
+  useEffect(() => () => {
+    if (!form.current && document.activeElement === document.body && opener.current instanceof HTMLElement) {
+      opener.current.focus({ preventScroll: true });
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (confirmId && !confirming) setConfirmId(null);
+  }, [confirmId, confirming]);
+
   async function spawn(bypassConfirmed = false) {
-    if (submitting.current || !role || !canSubmit) return;
+    if (submitting.current || !role || !canSubmit || (confirming && !bypassConfirmed)) return;
     if (role.permissionMode === 'bypass' && !bypassConfirmed) {
-      setConfirm(role);
+      setConfirmId(role.id);
       return;
     }
-    setConfirm(null);
+    setConfirmId(null);
     submitting.current = true;
     setBusy(true);
     setError('');
@@ -85,7 +94,7 @@ export function RoleLauncher({ sessionId, roles, name, initialTask, disabled, on
   }
 
   return <div className="shade open" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <form className="settings" role="dialog" aria-modal="true" aria-labelledby="role-launch-title" onKeyDown={keepFocus}
+    <form ref={form} className="settings" role="dialog" aria-modal="true" aria-labelledby="role-launch-title" onKeyDown={keepFocus}
       onSubmit={event => { event.preventDefault(); void spawn(); }}>
       <div className="sh">
         <h3 id="role-launch-title">{t('role.launch')}</h3>
@@ -97,25 +106,25 @@ export function RoleLauncher({ sessionId, roles, name, initialTask, disabled, on
         {description && <p className="cerr" role="alert">{t(`role.spawnError.${description}`)}</p>}
         {active.length > 0 && <>
           <label htmlFor="role-choice">{t('role.pick')}</label>
-          <select id="role-choice" value={role?.id ?? ''} disabled={disabled || busy || confirming}
-            onChange={event => { setRoleId(event.currentTarget.value); setError(''); setConfirm(null); }}>
+          <select id="role-choice" value={role?.id ?? ''} disabled={disabled || busy}
+            onChange={event => { setRoleId(event.currentTarget.value); setError(''); setConfirmId(null); }}>
             {!role && <option value="" disabled>{t('role.choose')}</option>}
             {active.map(item => <option key={item.id} value={item.id}>{item.name} · {providerName[item.provider]}</option>)}
           </select>
           <label htmlFor="role-task">{t('role.task')}</label>
           <textarea id="role-task" ref={taskField} rows={4} maxLength={maxRoleTask} value={task}
-            disabled={disabled || busy || confirming} onChange={event => setTask(event.currentTarget.value)} />
+            disabled={disabled || busy} onChange={event => setTask(event.currentTarget.value)} />
           {invalid && <p className="cerr" role="alert">{t('ctl.error.invalid-input')}</p>}
         </>}
         {error && <p className="cerr" role="alert">{error}</p>}
         <div className="role-actions">
           <button type="button" className="btn" onClick={onClose}>{t('new.cancel')}</button>
-          <button type="submit" className="btn primary" disabled={!canSubmit || confirming}
+          <button type="submit" className="btn primary" disabled={!canSubmit}
             aria-busy={busy || undefined}>{t(busy ? 'role.launching' : 'role.start')}</button>
         </div>
       </div>
     </form>
-    {confirming && <BypassConfirm provider={confirm.provider} onCancel={() => { setConfirm(null); taskField.current?.focus(); }}
+    {confirming && <BypassConfirm provider={role.provider} onCancel={() => setConfirmId(null)}
       onConfirm={() => void spawn(true)} />}
   </div>;
 }

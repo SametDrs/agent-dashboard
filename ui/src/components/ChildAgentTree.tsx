@@ -28,12 +28,14 @@ export function ChildAgentTree({ parent, runs, children, native, selectedId, onC
       {ownedRuns.map(run => {
         const child = run.sessionId ? byId.get(run.sessionId) : ownedChildren.find(item => item.agentId === run.id);
         const selected = !!child && child.id === selectedId;
+        const state = t(`role.state.${run.state}`);
         return <li key={run.id}>
           <div className="child-agent-line">
             {child ? <button type="button" className="btn" aria-current={selected || undefined}
+              aria-label={[run.role, run.taskPreview, state].filter(Boolean).join(' · ')}
               onClick={() => onChild(child.id)}>{run.role}</button> : <strong>{run.role}</strong>}
             <span>{providerName[run.provider]}</span>
-            <span>{t(`role.state.${run.state}`)}</span>
+            <span>{state}</span>
           </div>
           {run.taskPreview && <p>{run.taskPreview}</p>}
           {run.error && <p className="cerr">{t(`role.failure.${run.error}`)}</p>}
@@ -41,7 +43,7 @@ export function ChildAgentTree({ parent, runs, children, native, selectedId, onC
       })}
       {extra.map(child => <li key={child.id} className="child-agent-line">
         <button type="button" className="btn" aria-current={child.id === selectedId || undefined}
-          onClick={() => onChild(child.id)}>{child.title || t('role.children')}</button>
+          onClick={() => onChild(child.id)}>{child.title || t('role.childSession')}</button>
         <span>{providerName[child.provider]}</span>
         <span>{t(`chat.status.${child.status}`)}</span>
       </li>)}

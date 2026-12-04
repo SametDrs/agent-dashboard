@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
-import type { Agent, ControlledSession, HandoffDoneMsg, RoleView, ServerMsg, Session, Workspace } from '@shared/types';
+import type { Agent, AgentRunView, ControlledSession, HandoffDoneMsg, PendingApproval, RoleView, ServerMsg, Session, Workspace } from '@shared/types';
 import { App } from './App';
 import { controlledSession } from './components/testSession';
 import { createCoreStore, initialDashState, onHandoffDone, request, useCore } from './coreStore';
@@ -35,13 +35,15 @@ function agent(task: string, cwd: string, sessionId: string | null): Agent {
 const selectionKey = 'ad-workspace-selection';
 const firstWorkspace: Workspace = { id: 'w1', path: '/work/first', name: 'First folder', createdAt: 1, lastUsedAt: 1, archived: false };
 const secondWorkspace: Workspace = { ...firstWorkspace, id: 'w2', path: '/work/second', name: 'Second folder' };
+const bypassRole: RoleView = { id: 'r1', name: 'editor', provider: 'codex', model: null, effort: null, instructions: '',
+  permissionMode: 'bypass', allowedTools: null, workingFolder: 'shared', appearanceId: null, inactiveReason: null };
 
 test('global badge finds a spawn approval after reconnect', async () => {
   const first = controlledWith('first', 'First parent', []);
   const second = controlledWith('second', 'Second parent', []);
   const approve = { id: 'spawn-1', sessionId: second.id, kind: 'spawn' as const, tool: 'spawn_agent',
     summary: '', detail: '', canAllowSession: false, createdAt: 1, spawn: { agentId: 'a1', role: 'editor',
-      provider: 'codex' as const, model: 'gpt-5', effort: 'high', taskPreview: 'Edit the guide', reason: ['always' as const] } };
+      provider: 'codex' as const, model: 'gpt-5', effort: 'high', bypass: false, taskPreview: 'Edit the guide', reason: ['always' as const] } };
   const snapshot = { ...initialDashState, settings, connected: true, snapshotEpoch: 1,
     workspaces: [firstWorkspace, secondWorkspace], controlled: [first, { ...second, workspaceId: secondWorkspace.id,
       cwd: secondWorkspace.path, pending: [approve, { ...approve, id: 'spawn-2', createdAt: 2,
@@ -69,8 +71,7 @@ test('global badge finds a spawn approval after reconnect', async () => {
 test('the role launcher uses the selected parent, preserves a refused command and confirms bypass', async () => {
   const first = controlledWith('first', 'First parent', []);
   const second = controlledWith('second', 'Second parent', []);
-  const role: RoleView = { id: 'r1', name: 'editor', provider: 'codex', model: null, effort: null, instructions: '',
-    permissionMode: 'bypass', allowedTools: null, workingFolder: 'shared', appearanceId: null, inactiveReason: null };
+  const role = bypassRole;
   vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings, roles: [role],
     workspaces: [firstWorkspace], controlled: [first, { ...second, orchestration: 'unsupported-cli' }] });
   vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: false, error: 'busy' })
@@ -88,10 +89,10 @@ test('the role launcher uses the selected parent, preserves a refused command an
   const composer = chat.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
   fireEvent.change(composer, { target: { value: command } });
   fireEvent.keyDown(composer, { key: 'Enter' });
-  const dialog = within(screen.getByRole('dialog', { name: 'Start a child agent' }));
-  expect(dialog.getByRole<HTMLSelectElement>('combobox', { name: 'Role' }).value).toBe('r1');
   expect(request).not.toHaveBeenCalled();
   await act(async () => { fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Turn on full auto' })); });
+  const dialog = within(screen.getByRole('dialog', { name: 'Start a child agent' }));
+  expect(dialog.getByRole<HTMLSelectElement>('combobox', { name: 'Role' }).value).toBe('r1');
   expect(dialog.getByRole('alert').textContent).toContain('busy');
   expect(composer.value).toBe(command);
   fireEvent.click(dialog.getByRole('button', { name: 'Start agent' }));
@@ -103,6 +104,90 @@ test('the role launcher uses the selected parent, preserves a refused command an
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(composer.value).toBe('');
   expect(screen.getByRole('tab', { name: /Second parent/ }).getAttribute('aria-selected')).toBe('true');
+});
+
+test('launcher restores focus and keeps bypass confirmation across a role snapshot refresh', () => {
+  const parent = controlledWith('parent', 'Parent', []);
+  const snapshot = { ...initialDashState, connected: true, settings, roles: [bypassRole], workspaces: [firstWorkspace], controlled: [parent] };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  const view = render(<App />);
+  const message = screen.getByRole('textbox', { name: 'Message' });
+  message.focus();
+  fireEvent.change(message, { target: { value: '/role editor Update docs' } });
+  fireEvent.keyDown(message, { key: 'Enter' });
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, roles: [{ ...bypassRole }] });
+  view.rerender(<App />);
+  const cancel = screen.getByRole('button', { name: 'Cancel' });
+  fireEvent.keyDown(cancel, { key: 'Escape' });
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(view.container.querySelector('.app')?.hasAttribute('inert')).toBe(true);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(view.container.querySelector('.app')?.hasAttribute('inert')).toBe(false);
+  expect(document.activeElement).toBe(message);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test.each(['role', 'childDiff'] as const)('parent end closes the stale %s dialog and releases shortcuts', dialog => {
+  const parent = controlledWith('parent', 'Parent', []);
+  const child = { ...controlledWith('child', 'Child', []), parentId: parent.id };
+  const snapshot = { ...initialDashState, connected: true, settings, roles: [bypassRole], workspaces: [firstWorkspace], controlled: [parent, child] };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  const view = render(<App />);
+  if (dialog === 'role') {
+    const message = screen.getByRole('textbox', { name: 'Message' });
+    fireEvent.change(message, { target: { value: '/role editor Update docs' } });
+    fireEvent.keyDown(message, { key: 'Enter' });
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+  } else {
+    fireEvent.click(screen.getByRole('button', { name: 'Child' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View file changes' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+  }
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, controlled: [{ ...parent, status: 'ended', endedAt: 2 }, child] });
+  view.rerender(<App />);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText('This session has ended.')).toBeTruthy();
+  fireEvent.keyDown(document, { key: ',' });
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
+});
+
+test('only visible approvals count and a child approval appears on its parent tab', () => {
+  const parent = controlledWith('parent', 'Parent', []);
+  const child = { ...controlledWith('child', 'Visible child', [{ id: 'visible', createdAt: 2 }]), parentId: parent.id };
+  const closed = { ...controlledWith('closed', 'Hidden child', [{ id: 'hidden', createdAt: 1 }]), parentId: parent.id, provider: 'codex' as const };
+  const snapshot = { ...initialDashState, connected: true, workspaces: [firstWorkspace], controlled: [parent, child, closed],
+    settings: { ...settings, enabledProviders: { ...settings.enabledProviders, codex: false } } };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  render(<App />);
+  for (const tab of [/First folder/, /Parent/]) {
+    expect(screen.getByRole('tab', { name: tab }).getAttribute('aria-label')).toMatch(/1 pending approval$/);
+  }
+  expect(document.title).toMatch(/^\(1\)(?: |$)/);
+  fireEvent.click(screen.getByRole('button', { name: '1 pending approval' }));
+  expect(screen.getByRole('region', { name: 'Visible child' })).toBeTruthy();
+});
+
+test.each(['approval-expired', 'cancelled'] as const)('a spawn settled as %s removes its card and open bypass confirmation', error => {
+  const spawn: PendingApproval = { id: 'spawn-1', sessionId: 'parent', kind: 'spawn', tool: 'spawn_agent', summary: '', detail: '',
+    canAllowSession: false, createdAt: 1, spawn: { agentId: 'child', role: 'editor', provider: 'codex', model: null,
+      effort: null, taskPreview: 'Update docs', reason: ['always'], bypass: true } };
+  const parent = { ...controlledWith('parent', 'Parent', []), pending: [spawn] };
+  const run: AgentRunView = { id: 'child', parentId: parent.id, roleId: bypassRole.id, role: 'editor', provider: 'codex', taskPreview: 'Update docs',
+    workspaceId: firstWorkspace.id, sessionId: null, state: 'pending-approval', error: null, result: null, updatedAt: 1 };
+  const snapshot = { ...initialDashState, connected: true, settings, workspaces: [firstWorkspace], controlled: [parent], agentRuns: [run] };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  const view = render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+  expect(screen.getByRole('alertdialog')).toBeTruthy();
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, controlled: [{ ...parent, pending: [] }],
+    agentRuns: [{ ...run, state: 'cancelled', error, updatedAt: 2 }] });
+  view.rerender(<App />);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '1 pending approval' })).toBeNull();
+  expect(request).not.toHaveBeenCalled();
 });
 
 test('closed providers disappear from workspace tabs, readers, limits and the new-session picker', () => {
@@ -294,6 +379,24 @@ const externalSnapshot = {
 function pickExternal() {
   fireEvent.click(within(screen.getByRole('complementary')).getByRole('button', { name: /demo/ }));
 }
+
+test.each(['agent', 'session'] as const)('the %s terminal closes when its target is lost', type => {
+  const linked = agent('Linked subagent', externalDemo.cwd, externalDemo.id);
+  const snapshot = { ...externalSnapshot, agents: [linked] };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  const { rerender } = render(<App />);
+  pickExternal();
+  fireEvent.click(screen.getByRole('button', { name: type === 'agent' ? /Open conversation.*Linked subagent/ : /Open main session/ }));
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  vi.mocked(useCore).mockReturnValue(type === 'agent' ? { ...snapshot, agents: [] } : {
+    ...snapshot, sessions: [{ ...externalDemo, endedAt: 2, active: false }],
+  });
+  rerender(<App />);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText('This session has ended.')).toBeTruthy();
+  fireEvent.keyDown(document, { key: ',' });
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
+});
 
 test('resumed external session is hidden from read-only sidebar and grid', () => {
   vi.mocked(useCore).mockReturnValue(externalSnapshot);

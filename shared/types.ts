@@ -188,7 +188,7 @@ export interface PendingApproval {
   questions?: Question[];
   spawn?: {
     agentId: string; role: string; provider: Provider; model: string | null; effort: string | null;
-    taskPreview: string; reason: SpawnApprovalReason[];
+    taskPreview: string; reason: SpawnApprovalReason[]; bypass: boolean;
   };
 }
 export interface Workspace {

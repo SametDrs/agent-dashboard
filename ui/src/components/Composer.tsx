@@ -154,6 +154,8 @@ function ComposerBody({ session, onSettings, providers = [], providersKnown = pr
       case 'role':
         if (!canSpawn) {
           composer.setFailure(id, { text: t('role.spawnError.depth-limit'), settings: false });
+        } else if (!composer.connected) {
+          composer.setFailure(id, { text: t('ctl.error.disconnected'), settings: false });
         } else {
           composer.setFailure(id, null);
           if (parsed.task !== undefined) onRole(parsed.name, parsed.task);
@@ -244,7 +246,10 @@ function ComposerBody({ session, onSettings, providers = [], providersKnown = pr
             <summary aria-label={t('composer.menu')}>⋯</summary>
             <div className="cmenu-actions">
               {canSpawn && <button type="button" className="btn" disabled={sending || blocked || !composer.connected} onClick={() => {
-                if (menu.current) menu.current.open = false;
+                if (menu.current) {
+                  menu.current.querySelector('summary')?.focus();
+                  menu.current.open = false;
+                }
                 onRole();
               }}>{t('role.launch')}</button>}
               {targets.map(info => {
