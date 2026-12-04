@@ -1675,7 +1675,7 @@ test('the renderer store forwards automatic completions without accepting unclai
   const stop = store.onHandoffDone(observed);
   const snapshot = {
     type: 'snapshot', agents: [], sessions: [], limits: initialDashState.limits, daily: [],
-    settings, providers: [], workspaces: [], controlled: [], agentRuns: [], layouts: [], currentLayout: null,
+    settings, providers: [], workspaces: [], controlled: [], agentRuns: [], layouts: [], currentLayout: null, currentLayoutCorrupt: false,
   } satisfies ServerMsg;
   receive(snapshot);
   const done: HandoffDoneMsg = { type: 'handoffDone', requestId: -1, sourceSessionId: 'src', targetSessionId: 'new', error: null };

@@ -21,8 +21,8 @@ export function createWorktreeSessionLinker(runs: readonly { id: string; path: s
     if (worktree) owners.set(worktree.key, owners.has(worktree.key) ? null : run.id);
   }
 
-  return (session: Session): Session => {
-    let folder = normalizeWorkspacePath(session.cwd, platform)?.key;
+  return <T extends Pick<Session, 'agentRunId'> & { cwd: string | null }>(session: T): T => {
+    let folder = session.cwd ? normalizeWorkspacePath(session.cwd, platform)?.key : undefined;
     while (folder) {
       const owner = owners.get(folder);
       if (owner !== undefined) return owner === null ? session : { ...session, agentRunId: owner };

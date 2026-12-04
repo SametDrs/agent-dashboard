@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '../../../shared/types';
 import type {
   AgentFailure, AgentRunView, AgentState, AgentStatusResult, AgentToolError, ApprovalAnswer, ChatItem, ControlledSession, CtlError, CtlStatus,
-  HandoffDoneMsg, OrchestrationAvailability, PendingApproval, PermissionMode, Provider, ProviderCapabilities, Question, RoleView,
+  ExternalSessionCtlError, HandoffDoneMsg, OrchestrationAvailability, PendingApproval, PermissionMode, Provider, ProviderCapabilities, Question, RoleView,
   ServerSettings, SpawnError, WorkspaceHistoryEntry, WorktreeAction, WorktreeError, WorktreePreview,
 } from '../../../shared/types';
 import { createSessionMcp, ORCHESTRATION_INSTRUCTIONS, sessionMcpRedactor } from '../mcp/orchestration';
@@ -47,6 +47,7 @@ const RUNNING_ELSEWHERE = { error: 'busy', detail: 'running-elsewhere' } as cons
 export const MAX_AGENT_WAIT_MS = 20_000;
 const IDLE_AGENT_STATES: ReadonlySet<AgentState> = new Set(['idle', 'completed', 'failed', 'cancelled', 'ended']);
 const EMPTY_PATCH_REVISION = createHash('sha256').digest('hex');
+const maxWorktreeProbes = 2;
 
 type AdapterSource = ProviderAdapter | null | (() => ProviderAdapter | null);
 type ItemBody = ChatItem extends infer T ? T extends ChatItem ? Omit<T, 'seq' | 'ts'> : never : never;
@@ -83,6 +84,7 @@ export interface CreateRequest {
 }
 export interface SetRequest { model?: string; effort?: string; permissionMode?: PermissionMode }
 export type CreateResult = { ok: true; sessionId: string } | { ok: false; error: CtlError; detail?: string };
+type ExternalResumeResult = CreateResult | { ok: false; error: ExternalSessionCtlError; detail?: never };
 type ChildCreateResult = CreateResult | { ok: false; error: 'worktree-unavailable'; detail?: never };
 export type McpCaller = { parentId: string; generation: number };
 export type SpawnCaller = McpCaller | { parentId: string; source: 'renderer' };
@@ -397,7 +399,7 @@ export class SessionManager {
   private readonly closings = new Set<Promise<void>>();
   private readonly externalHandoffs = new Map<string, Handoff>();
   private readonly externalResumes = new Map<string, {
-    confirmed: boolean; abort: AbortController; pending: Promise<CreateResult>;
+    confirmed: boolean; abort: AbortController; pending: Promise<ExternalResumeResult>;
   }>();
   private readonly reopenChecks = new Map<Runtime, { abort: AbortController; pending: Promise<CtlFailure | null> }>();
   private readonly handoffStarts = new Set<Promise<CreateResult>>();
@@ -411,6 +413,8 @@ export class SessionManager {
   private readonly worktreeOperations = new Map<string, Promise<unknown>>();
   private readonly worktreeCheckouts = new Map<string, Promise<unknown>>();
   private readonly worktreeAvailability = new Map<string, { checking?: Promise<boolean>; available?: boolean }>();
+  private readonly waitingWorktreeProbes: (() => void)[] = [];
+  private activeWorktreeProbes = 0;
   private worktreeRecovery?: Promise<void>;
   private readonly resolvingWorktrees = new Set<string>();
   private readonly reviewedWorktrees = new Map<string, string>();
@@ -530,20 +534,31 @@ export class SessionManager {
 
   checkWorktreeAvailability(workspace: string): Promise<boolean> {
     const folder = normalizeWorkspacePath(workspace);
-    if (!this.worktrees || !folder) return Promise.resolve(false);
-    const active = this.worktreeAvailability.get(folder.key);
-    if (active?.checking) return active.checking;
-    const entry = active ?? {};
-    entry.checking = this.worktrees.available(folder.path).then(available => {
-      const changed = entry.available !== available;
+    if (this.closed || !this.worktrees || !folder) return Promise.resolve(false);
+    const entry = this.worktreeAvailability.get(folder.key) ?? {};
+    if (entry.available !== undefined) return Promise.resolve(entry.available);
+    if (entry.checking) return entry.checking;
+    entry.checking = this.probeWorktreeAvailability(folder.path).then(available => {
       entry.available = available;
       delete entry.checking;
-      if (changed && !this.closed) this.safe('publish worktree availability', () =>
+      if (!this.closed) this.safe('publish worktree availability', () =>
         this.opts.worktreeAvailabilityChanged?.(folder.key));
       return available;
     });
     this.worktreeAvailability.set(folder.key, entry);
     return entry.checking;
+  }
+
+  private async probeWorktreeAvailability(folder: string): Promise<boolean> {
+    if (this.activeWorktreeProbes < maxWorktreeProbes) this.activeWorktreeProbes++;
+    else await new Promise<void>(resolve => this.waitingWorktreeProbes.push(resolve));
+    try {
+      return !this.closed && await this.worktrees!.available(folder);
+    } finally {
+      const next = this.waitingWorktreeProbes.shift();
+      if (next) next();
+      else this.activeWorktreeProbes--;
+    }
   }
 
   private openRoot(parentId: string, workspaceId: string | null): Runtime | undefined {
@@ -735,19 +750,19 @@ export class SessionManager {
   private unassignedWorktreePaths(run: AgentRun, tree: AgentWorktree, preview: WorktreePreview): string[] {
     const key = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
     const unassigned = new Map(preview.files.map(file => [key(file.path), file.path]));
-    const cwdPrefix = key(path.relative(tree.path, tree.cwd).split(path.sep).join('/'));
-    const relativeToTree = (file: string, from: string) => {
-      const relative = path.relative(tree.path, path.resolve(from, file));
-      return path.isAbsolute(relative) ? '' : key(relative.split(path.sep).join('/'));
-    };
+    const nestedCwd = path.relative(tree.path, tree.cwd) !== '';
     const attribute = (files: readonly string[] = [], reader = false) => {
       for (const file of files) {
         if (!file || file.includes('\0')) continue;
-        const rootRelative = relativeToTree(file, tree.path);
-        const cwdRelative = relativeToTree(file, tree.cwd);
-        const rootFirst = reader || (cwdPrefix && rootRelative.startsWith(`${cwdPrefix}/`));
-        const [first, second] = rootFirst ? [rootRelative, cwdRelative] : [cwdRelative, rootRelative];
-        if (!unassigned.delete(first)) unassigned.delete(second);
+        if (path.isAbsolute(file)) {
+          if (!normalizeWorkspacePath(file)) continue;
+        } else {
+          // Reader diffs retain the path but do not identify its base within a nested worktree.
+          if ((reader && nestedCwd) || (process.platform === 'win32' && /^[a-z]:/iu.test(file))) continue;
+        }
+        const relative = path.relative(tree.path, path.resolve(tree.cwd, file));
+        if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) continue;
+        unassigned.delete(key(relative.split(path.sep).join('/')));
       }
     };
     let sessionId = run.sessionId;
@@ -1690,11 +1705,12 @@ export class SessionManager {
     return null;
   }
 
-  handoffExternal(targetId: string, provider: Provider, requestId = 0): CtlError | null {
+  handoffExternal(targetId: string, provider: Provider, requestId = 0): CtlError | ExternalSessionCtlError | null {
     if (this.closed) return 'ended';
     if (this.externalHandoffs.has(targetId)) return 'busy';
     const snapshot = this.opts.externalLookup?.(targetId);
     if (!snapshot) return 'unknown-session';
+    if (snapshot.agentRunId) return 'session-owned-by-run';
     const cwd = localTranscriptCwd(snapshot.cwd);
     const folder = cwd && existingWorkspacePath(cwd);
     if (!folder) return 'invalid-cwd';
@@ -1897,7 +1913,7 @@ export class SessionManager {
     });
   }
 
-  resumeExternal(targetId: string, confirm?: boolean): Promise<CreateResult> {
+  resumeExternal(targetId: string, confirm?: boolean): Promise<ExternalResumeResult> {
     if (this.closed) return Promise.resolve({ ok: false, error: 'spawn-failed' });
     const confirmed = confirm === true;
     const existing = this.externalResumes.get(targetId);
@@ -1914,11 +1930,12 @@ export class SessionManager {
     return pending;
   }
 
-  private async performExternalResume(targetId: string, confirmed: boolean, signal: AbortSignal): Promise<CreateResult> {
+  private async performExternalResume(targetId: string, confirmed: boolean, signal: AbortSignal): Promise<ExternalResumeResult> {
     if (this.closed) return { ok: false, error: 'spawn-failed' };
     const { repo, externalLookup } = this.opts;
     const initial = externalLookup?.(targetId);
     if (!initial) return { ok: false, error: 'unknown-session' };
+    if (initial.agentRunId) return { ok: false, error: 'session-owned-by-run' };
     if (!repo.findByNativeId) return { ok: false, error: 'unsupported' };
     if (this.closed) return { ok: false, error: 'spawn-failed' };
     const { provider, nativeId, liveness, mtime } = initial;
@@ -1936,6 +1953,7 @@ export class SessionManager {
     if (!snapshot || snapshot.provider !== provider || snapshot.nativeId !== nativeId) {
       return { ok: false, error: 'unknown-session' };
     }
+    if (snapshot.agentRunId) return { ok: false, error: 'session-owned-by-run' };
     if (this.closed) return { ok: false, error: 'spawn-failed' };
     // A controlled row can have acquired the native id during the process check.
     const record = repo.findByNativeId(provider, nativeId);

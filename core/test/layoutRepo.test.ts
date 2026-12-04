@@ -56,6 +56,41 @@ test('rejects a layout name with a control character', () => {
   expect(() => repo.save(null, 'Office\n', doc)).toThrow(expect.objectContaining({ code: 'layout-name-invalid' }));
 });
 
+test('a stale document save preserves another client’s rename even if the old name is reused', () => {
+  const repo = createLayoutRepo(db);
+  const { id } = repo.save(null, 'Office', doc);
+  const secondDb = openAppDb(dir);
+  try {
+    const second = createLayoutRepo(secondDb);
+    second.rename(id, 'Review');
+    second.save(null, 'Office', doc);
+    secondDb.raw().prepare('UPDATE layouts SET updated_at = 1 WHERE id = ?').run(id);
+    const updated = { v: 1, dock: { changed: true } } as const;
+    const saved = repo.save(id, 'Office', updated);
+    expect(saved).toMatchObject({ id, name: 'Review' });
+    expect(saved.updatedAt).toBeGreaterThan(1);
+    expect(second.get(id)).toEqual(updated);
+    expect(second.list()).toContainEqual(saved);
+  } finally {
+    secondDb.close();
+  }
+});
+
+test('layout names reject lone surrogates and fold Unicode consistently on create and rename', () => {
+  const repo = createLayoutRepo(db);
+  const { id } = repo.save(null, 'Office \u{1F4BB}', doc);
+  for (const invalid of ['bad\uD800', '\uDC00bad']) {
+    expect(() => repo.save(null, invalid, doc)).toThrow(expect.objectContaining({ code: 'layout-name-invalid' }));
+    expect(() => repo.rename(id, invalid)).toThrow(expect.objectContaining({ code: 'layout-name-invalid' }));
+  }
+  repo.save(null, '\u03A3', doc);
+  repo.save(null, '\u00C9tage', doc);
+  for (const equivalent of ['\u03C2', 'E\u0301TAGE']) {
+    expect(() => repo.save(null, equivalent, doc)).toThrow(expect.objectContaining({ code: 'layout-name-taken' }));
+    expect(() => repo.rename(id, equivalent)).toThrow(expect.objectContaining({ code: 'layout-name-taken' }));
+  }
+});
+
 test('saving a layout with an unknown id returns layout-not-found', () => {
   const repo = createLayoutRepo(db);
   expect(() => repo.save('missing', 'Office', doc)).toThrow(expect.objectContaining({ code: 'layout-not-found' }));

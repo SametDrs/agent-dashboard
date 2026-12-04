@@ -15,18 +15,20 @@ const session = {
 } satisfies Session;
 const snapshot: Extract<ServerMsg, { type: 'snapshot' }> = {
   type: 'snapshot', agents: [agent], sessions: [], limits: initialDashState.limits,
-  daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' }, controlled: [], providers: [], workspaces: [], roles: [], agentRuns: [], layouts: [], currentLayout: null,
+  daily: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects' }, controlled: [], providers: [], workspaces: [], roles: [], agentRuns: [], layouts: [], currentLayout: null, currentLayoutCorrupt: false,
 };
 const line = (seq: number): ConvLine => ({ seq, kind: 'out', text: `l${seq}` } as ConvLine);
 
-test('layout broadcasts replace the saved list and a fresh snapshot replaces both layout fields', () => {
+test('layout broadcasts replace the saved list and snapshots replace the current layout and corruption flag', () => {
   const saved = { id: 'focus', name: 'Focus', updatedAt: 1 };
   const state = dashReducer(initialDashState, { ...snapshot, layouts: [saved], currentLayout: { template: 'office' } });
   expect(state).toMatchObject({ layouts: [saved], currentLayout: { template: 'office' } });
   const renamed = { ...saved, name: 'Review' };
   const updated = dashReducer(state, { type: 'layouts', layouts: [renamed] });
   expect(updated).toMatchObject({ layouts: [renamed], currentLayout: { template: 'office' } });
-  expect(dashReducer(updated, snapshot)).toMatchObject({ layouts: [], currentLayout: null });
+  const corrupt = dashReducer(updated, { ...snapshot, currentLayoutCorrupt: true });
+  expect(corrupt).toMatchObject({ layouts: [], currentLayout: null, currentLayoutCorrupt: true });
+  expect(dashReducer(corrupt, snapshot)).toMatchObject({ currentLayout: null, currentLayoutCorrupt: false });
 });
 
 test('agent runs update by id and a new snapshot replaces them', () => {

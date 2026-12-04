@@ -70,35 +70,66 @@ async function connect() {
   return { ...mem, next, inbox: mem.received, send: (msg: ClientMsg) => mem.push(msg) };
 }
 
-test('reader sessions inside a run worktree are linked when the run changes', async () => {
+async function worktreeReader() {
   const worktree = join(dataDir, 'worktrees', 'test-run');
   const cwd = join(worktree, 'src');
-  const readerId = 'claude:worktree-reader';
+  const nativeId = '12345678-1234-4321-8123-123456789abc';
+  const readerId = `claude:${nativeId}`;
   await mkdir(cwd, { recursive: true });
-  await put(join(paths(home).claudeProjects, 'demo', 'worktree-reader.jsonl'), row('worktree prompt', new Date(), cwd));
-  const started = await startHub();
+  await put(join(paths(home).claudeProjects, 'demo', `${nativeId}.jsonl`), row('worktree prompt', new Date(), cwd));
+  return { worktree, readerId };
+}
+
+function registerWorktreeRun(started: CoreHub) {
   const agents = createAgentRepo(started['db']!);
   const runId = 'test-run';
   agents.insert({ id: runId, parentId: 'parent', workspaceId: 'workspace', task: 'Edit', state: 'starting', now: 1,
     role: { id: 'role', name: 'editor', provider: 'claude', effort: null, model: null, instructions: '',
       allowedTools: null, permissionMode: 'ask', workingFolder: 'worktree', appearanceId: null } });
+  const setWorktree = (worktreePath: string | null) => {
+    agents.update(runId, { worktreePath });
+    started['manager']!['publishAgentRun']('parent', runId);
+  };
+  return { runId, setWorktree };
+}
 
+test('reader sessions stay linked across run updates and watcher snapshots after agent removal', async () => {
+  const { worktree, readerId } = await worktreeReader();
+  const rollout = join(paths(home).codexSessions, '2026', '11', '26', 'rollout-test.jsonl');
+  await put(rollout, await readFile(new URL('./fixtures/codex/rollout.jsonl', import.meta.url)));
+  const { runId, setWorktree } = registerWorktreeRun(await startHub());
   const client = await connect();
-  const initial = (await client.next('snapshot')).sessions.find(session => session.id === readerId);
+  const initialSnapshot = await client.next('snapshot');
+  expect(initialSnapshot.agents).toContainEqual(expect.objectContaining({ provider: 'codex' }));
+  const initial = initialSnapshot.sessions.find(session => session.id === readerId);
   expect(initial).toBeDefined();
   expect(initial?.agentRunId).toBeUndefined();
 
-  agents.update(runId, { worktreePath: worktree });
-  started['manager']!['publishAgentRun']('parent', runId);
+  setWorktree(worktree);
   expect(await client.next('session')).toMatchObject({ session: { id: readerId, agentRunId: runId } });
   expect((await (await connect()).next('snapshot')).sessions)
     .toContainEqual(expect.objectContaining({ id: readerId, agentRunId: runId }));
 
-  agents.update(runId, { worktreePath: null });
-  started['manager']!['publishAgentRun']('parent', runId);
+  await rm(rollout);
+  const removalSnapshot = await client.next('snapshot');
+  expect(removalSnapshot.agents.some(agent => agent.provider === 'codex')).toBe(false);
+  expect(removalSnapshot.sessions).toContainEqual(expect.objectContaining({ id: readerId, agentRunId: runId }));
+
+  setWorktree(null);
   const unlinked = await client.next('session');
   expect(unlinked.session.id).toBe(readerId);
   expect(unlinked.session.agentRunId).toBeUndefined();
+});
+
+test('an owned worktree reader cannot resume or hand off as an independent root', async () => {
+  const { worktree, readerId } = await worktreeReader();
+  const { setWorktree } = registerWorktreeRun(await startHub());
+  setWorktree(worktree);
+  const client = await connect();
+  client.send({ type: 'ctlExternalResume', requestId: 1, targetId: readerId, confirm: true });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: false, error: 'session-owned-by-run' });
+  client.send({ type: 'ctlExternalHandoff', requestId: 2, targetId: readerId, provider: 'codex' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: false, error: 'session-owned-by-run' });
 });
 
 test('worktree review controls validate requests and expose only stable errors', async () => {
@@ -859,7 +890,7 @@ test('workspace commands validate and broadcast', async () => {
   expect(await waitCtl(client, s => s.id === sessionId)).toMatchObject({ workspaceId });
 });
 
-test('publishes cached worktree availability and refreshes it on workspace selection', async () => {
+test('publishes cached worktree availability for plain, bare, unborn and committed checkouts', async () => {
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=', ...args], {
     cwd, timeout: 5000, windowsHide: true,
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key))),
@@ -894,14 +925,43 @@ test('publishes cached worktree availability and refreshes it on workspace selec
     expect(lastWorkspaces()).toEqual(expect.arrayContaining(expected.map(workspace => expect.objectContaining(workspace))));
   });
 
-  commit(unborn);
-  const refreshed = { ...expected[2], worktreeAvailable: true };
-  client.send({ type: 'refreshWorktreeAvailability', workspaceId: refreshed.id });
-  await vi.waitFor(() => expect(lastWorkspaces()).toContainEqual(expect.objectContaining(refreshed)));
   client.send({ type: 'ctlWorkspaceList', requestId: ++requestId });
-  expect((await client.next('ctlReply')).workspaces).toContainEqual(expect.objectContaining(refreshed));
-  expect((await (await connect()).next('snapshot')).workspaces).toContainEqual(expect.objectContaining(refreshed));
+  expect((await client.next('ctlReply')).workspaces).toEqual(expect.arrayContaining(expected.map(workspace => expect.objectContaining(workspace))));
 }, 10_000);
+
+test('queues at most two worktree probes and publishes one update for a burst of results', async () => {
+  const started = await startHub();
+  const pending: ((available: boolean) => void)[] = [];
+  const available = vi.spyOn(started['manager']!['worktrees']!, 'available').mockImplementation(() =>
+    new Promise(resolve => pending.push(resolve)));
+  const client = await connect();
+  await client.next('snapshot');
+  const folders = ['one', 'two', 'three', 'four', 'five'].map(name => join(home, name));
+  await Promise.all(folders.map(folder => mkdir(folder)));
+  for (const [index, path] of folders.entries()) client.send({ type: 'ctlWorkspaceAdd', requestId: index, path });
+  const lastMutation = client.inbox.findLast(message => message.type === 'workspaces');
+  const workspaceId = lastMutation?.workspaces.find(workspace => workspace.path === folders[0])?.id;
+  expect(workspaceId).toBeDefined();
+  client.inbox.length = 0;
+  await (await connect()).next('snapshot');
+  expect(available).toHaveBeenCalledTimes(2);
+
+  pending.shift()!(false);
+  await vi.waitFor(() => expect(available).toHaveBeenCalledTimes(3), { interval: 1 });
+  pending.shift()!(true);
+  await vi.waitFor(() => expect(available).toHaveBeenCalledTimes(4), { interval: 1 });
+  pending.shift()!(true);
+  await vi.waitFor(() => expect(available).toHaveBeenCalledTimes(5), { interval: 1 });
+  for (const finish of pending) finish(true);
+  const update = await client.next('workspaces');
+  expect(update.workspaces).toHaveLength(folders.length);
+  expect(update.workspaces).toEqual(expect.arrayContaining(folders.map((path, index) =>
+    expect.objectContaining({ path, worktreeAvailable: index !== 0 }))));
+  client.send({ type: 'refreshWorktreeAvailability', workspaceId: workspaceId! });
+  await (await connect()).next('snapshot');
+  expect(available).toHaveBeenCalledTimes(5);
+  expect(client.inbox.filter(message => message.type === 'workspaces')).toEqual([]);
+});
 
 test('a workspace mutation succeeds when publication fails after commit', async () => {
   const started = await startHub();
@@ -1669,7 +1729,7 @@ test('broadcasts a request-less automatic hand-off after publishing the ended so
 test('hub broadcasts layouts after save/rename/delete and includes them in the snapshot', async () => {
   await startHub();
   const client = await connect();
-  expect(await client.next('snapshot')).toMatchObject({ layouts: [], currentLayout: null });
+  expect(await client.next('snapshot')).toMatchObject({ layouts: [], currentLayout: null, currentLayoutCorrupt: false });
   const doc = { v: 1, dock: { arbitrary: ['opaque'] } } as const;
   client.send({ type: 'ctlLayoutSave', requestId: 1, id: null, name: 'Office', doc });
   const saved = await client.next('ctlReply');
@@ -1688,6 +1748,7 @@ test('hub broadcasts layouts after save/rename/delete and includes them in the s
   const snapshot = await observer.next('snapshot');
   expect(snapshot.layouts).toEqual([{ id, name: 'Office', updatedAt: expect.any(Number) }]);
   expect(snapshot.currentLayout).toEqual(current);
+  expect(snapshot.currentLayoutCorrupt).toBe(false);
 
   client.send({ type: 'ctlLayoutRename', requestId: 4, id, name: 'Work' });
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: true });
@@ -1703,4 +1764,36 @@ test('hub broadcasts layouts after save/rename/delete and includes them in the s
   expect(await client.next('ctlReply')).toEqual({
     type: 'ctlReply', requestId: 7, ok: false, error: 'layout-name-invalid',
   });
+});
+
+test('layout get reports missing, corrupt and storage failure with code-only replies', async () => {
+  const started = await startHub();
+  const client = await connect();
+  const get = async (id: string) => {
+    client.send({ type: 'ctlLayoutGet', requestId: 1, id });
+    return client.next('ctlReply');
+  };
+  const failure = { type: 'ctlReply', requestId: 1, ok: false };
+  expect(await get('missing')).toEqual({ ...failure, error: 'layout-not-found' });
+  const insert = started['db']!.raw().prepare('INSERT INTO layouts VALUES (?, ?, ?, 1, 1)');
+  insert.run('bad-json', 'Bad JSON', '{');
+  insert.run('bad-schema', 'Bad schema', '{"v":2,"dock":{}}');
+  insert.run('too-big', 'Too big', JSON.stringify({ v: 1, dock: { text: 'x'.repeat(256 * 1024) } }));
+  for (const id of ['bad-json', 'bad-schema', 'too-big']) {
+    expect(await get(id)).toEqual({ ...failure, error: 'layout-corrupt' });
+  }
+  vi.spyOn(started['layouts']!, 'get').mockImplementationOnce(() => { throw new Error('Internal storage details'); });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  expect(await get('bad-json')).toEqual({ ...failure, error: 'layout-storage-failed' });
+});
+
+test('a corrupt current layout is visible in the snapshot and clears after replacing it', async () => {
+  const started = await startHub();
+  started['db']!.setSetting('layout.current', '{');
+  const client = await connect();
+  expect(await client.next('snapshot')).toMatchObject({ currentLayout: null, currentLayoutCorrupt: true });
+  const current = { template: 'mixed' } as const;
+  client.send({ type: 'ctlLayoutSetCurrent', requestId: 1, current });
+  expect(await client.next('ctlReply')).toMatchObject({ ok: true });
+  expect(await (await connect()).next('snapshot')).toMatchObject({ currentLayout: current, currentLayoutCorrupt: false });
 });

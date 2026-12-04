@@ -94,11 +94,13 @@ export interface LayoutDoc { v: 1; dock: Record<string, unknown> }
 export interface LayoutView { id: string; name: string; updatedAt: number }
 export type CurrentLayout = { template: TemplateId } | { layoutId?: string; doc: LayoutDoc };
 export type LayoutCtlError = 'layout-name-invalid' | 'layout-name-taken' | 'layout-too-large' | 'layout-limit' | 'layout-not-found';
+export type LayoutStorageError = 'layout-corrupt' | 'layout-storage-failed';
+export interface CurrentLayoutState { currentLayout: CurrentLayout | null; currentLayoutCorrupt: boolean }
 
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings;
       controlled: ControlledSession[]; providers: ProviderInfo[]; workspaces: Workspace[]; roles?: RoleView[]; agentRuns: AgentRunView[];
-      layouts: LayoutView[]; currentLayout: CurrentLayout | null }
+      layouts: LayoutView[] } & CurrentLayoutState
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
   | { type: 'event'; kind: EventKind; msg: string /* JSON of EventText */; agentId: string | null }
@@ -120,7 +122,8 @@ export type ServerMsg =
   // Accumulated partial text of the current assistant message; '' clears it. Never persisted.
   | { type: 'chatDelta'; sessionId: string; text: string }
   | HandoffDoneMsg
-  | LayoutReplyMsg
+  | LayoutReplyMsg<LayoutStorageError>
+  | ExternalSessionReplyMsg
   | WorktreeReplyMsg;
 
 export interface CtlReplyMsg<ErrorCode extends string = CtlError> {
@@ -134,7 +137,9 @@ export interface CtlReplyMsg<ErrorCode extends string = CtlError> {
   spawnError?: SpawnError;
 }
 export type WorktreeReplyMsg = CtlReplyMsg<CtlError | WorktreeError>;
-export type LayoutReplyMsg = CtlReplyMsg<LayoutCtlError | 'invalid-input'>;
+export type LayoutReplyMsg<StorageError extends LayoutStorageError = never> = CtlReplyMsg<LayoutCtlError | StorageError | 'invalid-input'>;
+export type ExternalSessionCtlError = 'session-owned-by-run';
+export type ExternalSessionReplyMsg = CtlReplyMsg<CtlError | ExternalSessionCtlError>;
 export type RoleCtlError = 'unknown-role' | 'role-name-taken';
 /** Server-initiated recovery has no client request ID (client IDs are non-negative). */
 export const SELF_HANDOFF_REQUEST_ID = -1;

@@ -35,6 +35,7 @@ export interface DashState {
   agentRuns: AgentRunView[];
   layouts: LayoutView[];
   currentLayout: CurrentLayout | null;
+  currentLayoutCorrupt: boolean;
   /** Filled only for sessions the UI subscribed to (chatSubscribe). */
   chat: Record<string, ChatState>;
   connected: boolean;
@@ -60,6 +61,7 @@ export const initialDashState: DashState = {
   agentRuns: [],
   layouts: [],
   currentLayout: null,
+  currentLayoutCorrupt: false,
   chat: {},
   connected: false,
   snapshotEpoch: 0,
@@ -92,10 +94,11 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
   switch (message.type) {
     case 'snapshot': {
       const { sessions, agents, limits, daily, settings, controlled, providers, workspaces, roles = [], agentRuns = [],
-        layouts = [], currentLayout = null } = message;
+        layouts = [], currentLayout = null, currentLayoutCorrupt = false } = message;
       // chat is dropped: the new port has no chat subscriptions, the views subscribe again.
       return { ...initialDashState, sessions, agents, limits, daily, settings: withSettingsDefaults(settings),
-        controlled, providers, workspaces, roles, agentRuns, layouts, currentLayout, connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
+        controlled, providers, workspaces, roles, agentRuns, layouts, currentLayout, currentLayoutCorrupt,
+        connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
     }
     case 'session':
       return { ...state, sessions: upsert(state.sessions, message.session) };

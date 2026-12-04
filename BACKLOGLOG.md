@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6 phase-end review, round A (core)
+
+- Reviewer: Codex Sol high (read-only, whole phase: 2 high, 12 medium, 8 low). Skipped: treating a pruned stored layout as a failed restore (the plan prunes and loads). Fixes in two rounds; round A writer: Codex Sol high.
+- Save on an existing layout id updates only the document; Unicode-consistent name fold; `layout-corrupt`/`layout-storage-failed`; snapshot `currentLayoutCorrupt`; every outgoing snapshot links worktree sessions; edit paths resolved against the child cwd (ambiguous → unassigned); Git availability probes ≤ 2 concurrent with 100 ms coalesced broadcasts; `session-owned-by-run` blocks resume/hand-off of owned readers.
+- Tests: core + coreStore + App 1269 passed, `tsc -b` clean.
+
 ## 2026-12-05 — Phase 6 Task 6: e2e layout spec
 
 - Writer: Codex Sol medium. `e2e/layout.spec.ts` with the plan's four tests; typechecks, not run (phase-end e2e needs Samet's approval). The dockview sash selector and mouse drop are unverified at runtime.

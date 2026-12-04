@@ -898,14 +898,19 @@ test('a persisted merge disposition retries cleanup after restart without readin
   expect(readFileSync(join(cwd, 'merged.txt'), 'utf8')).toBe('Parent follow-up\n');
 });
 
-test('attributes repo-relative reader edits and successful tool edits across a child hand-off', async () => {
+test('attributes unambiguous reader and cwd-relative tool edits across a child hand-off', async () => {
   let snapshot: ExternalSessionSnapshot | null = null;
   const { manager, fake, agents, id, childId, childFolder } = await launchWorktree(true, 'base\n', {
     externalLookup: () => snapshot,
   });
-  writeFileSync(join(childFolder, 'edited.txt'), 'tool edit\n');
-  fake.last().emit({ type: 'tool.call', toolUseId: 'edit', name: 'Edit', input: { file_path: 'src/edited.txt' } });
+  mkdirSync(join(childFolder, 'src'));
+  writeFileSync(join(childFolder, 'config.json'), 'shell edit\n');
+  writeFileSync(join(childFolder, 'src', 'config.json'), 'tool edit\n');
+  fake.last().emit({ type: 'tool.call', toolUseId: 'edit', name: 'Edit', input: { file_path: 'src/config.json' } });
   fake.last().emit({ type: 'tool.result', toolUseId: 'edit', ok: true, text: '' });
+  writeFileSync(join(childFolder, 'edited.txt'), 'shell edit\n');
+  fake.last().emit({ type: 'tool.call', toolUseId: 'outside', name: 'Edit', input: { file_path: '../../edited.txt' } });
+  fake.last().emit({ type: 'tool.result', toolUseId: 'outside', ok: true, text: '' });
   fake.last().emit(result);
   const current = repo.get(childId)!;
   const replacement = '87654321-1234-4321-8123-123456789abc';
@@ -914,10 +919,13 @@ test('attributes repo-relative reader edits and successful tool edits across a c
   agents.update(id, { sessionId: replacement });
   writeFileSync(join(childFolder, 'other.txt'), 'reader edit\n');
   writeFileSync(join(childFolder, 'shell.txt'), 'shell edit\n');
+  writeFileSync(join(childFolder, 'src', 'shell.txt'), 'another shell edit\n');
   snapshot = { targetId: `claude:${replacement}`, provider: 'claude', nativeId: replacement, cwd: childFolder,
     title: 'Child', mtime: 1, firstUserText: null, liveness: 'stopped', lines: [],
-    diffs: [{ path: 'src/other.txt', added: 1, removed: 1, unified: '' }] };
-  expect(await manager.previewAgentWorktree(id)).toMatchObject({ ok: true, preview: { unassigned: ['src/shell.txt'] } });
+    diffs: [join(childFolder, 'other.txt'), 'src/shell.txt'].map(path => ({ path, added: 1, removed: 1, unified: '' })) };
+  expect(await manager.previewAgentWorktree(id)).toMatchObject({ ok: true, preview: {
+    unassigned: ['src/config.json', 'src/edited.txt', 'src/shell.txt', 'src/src/shell.txt'],
+  } });
 });
 
 test.each(['clean exit', 'new start'])('a %s clears an earlier worktree close failure', async recovery => {

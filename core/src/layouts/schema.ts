@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const layoutIdSchema = z.string().min(1).max(128).refine(value => !/[\s\0]/u.test(value));
-export const layoutNameSchema = z.string().refine(value => !/\p{Cc}/u.test(value))
+export const layoutNameSchema = z.string().refine(value => !/[\p{Cc}\p{Cs}]/u.test(value))
   .transform(value => value.trim())
   .refine(value => value.length > 0 && [...value].length <= 64);
 

@@ -14,6 +14,7 @@ export interface ExternalSessionMetadata {
 }
 
 export interface ExternalSessionSnapshot extends ExternalSessionMetadata {
+  agentRunId?: string;
   activityUnknown?: true;
   lines: readonly ConvLine[]; diffs: readonly FileDiff[];
 }

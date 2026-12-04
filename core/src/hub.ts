@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import type { AgentRunView, ChatItem, ConvLine, CtlError, Provider, ProviderInfo, RoleView, ServerMsg, ServerSettings, Workspace } from '../../shared/types';
+import type { AgentRunView, ChatItem, ConvLine, CtlError, LayoutReplyMsg, LayoutStorageError, Provider, ProviderInfo, RoleView, ServerMsg, ServerSettings, Workspace } from '../../shared/types';
 import { AgyUsagePoller, runAgyUsage } from './agyUsage';
 import { installBridge, uninstallBridge } from './bridge/statusline';
 import { DailyTokens } from './daily';
@@ -56,9 +56,11 @@ const resolveProviderBinary = {
 const pageSize = 500;
 const maxSubscriptions = 64;
 const recentFolderLimit = 10;
+const worktreePublicationMs = 100;
 type WorkspaceCommand = Extract<CtlClientMsg, { type: `ctlWorkspace${string}` | 'ctlHistoryResume' }>;
 type RoleCommand = Extract<CtlClientMsg, { type: 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete' }>;
 type LayoutCommand = Extract<CtlClientMsg, { type: `ctlLayout${string}` }>;
+type Snapshot = Extract<ServerMsg, { type: 'snapshot' }>;
 
 function lowerBound(lines: ConvLine[], seq: number) {
   let lo = 0, hi = lines.length;
@@ -100,6 +102,8 @@ export class CoreHub {
   private workspaces: WorkspaceRepo | undefined;
   private readonly worktreeRunPaths = new Map<string, string>();
   private linkWorktreeSession = createWorktreeSessionLinker([]);
+  private readonly pendingWorktreeAvailability = new Set<string>();
+  private worktreePublicationTimer: NodeJS.Timeout | undefined;
   private roles: RoleRepo | undefined;
   private layouts: LayoutRepo | undefined;
   private daily: DailyTokens | undefined;
@@ -121,6 +125,8 @@ export class CoreHub {
   private readonly publishStoreMessage = (message: ServerMsg) => {
     if (message.type === 'session') {
       this.broadcast({ type: 'session', session: this.linkWorktreeSession(message.session) });
+    } else if (message.type === 'snapshot') {
+      this.broadcast(this.linkSnapshotSessions(message));
     } else this.broadcast(message);
   };
 
@@ -140,7 +146,7 @@ export class CoreHub {
       () => this.daily?.last7(localDay(Date.now())) ?? [], () => this.manager?.list() ?? [], () => this.providerInfos(),
       () => this.listWorkspaces(true), providers => this.roleViews(providers),
       () => this.manager?.listAgentRuns() ?? [],
-      () => this.layouts?.list() ?? [], () => this.layouts?.getCurrent() ?? null,
+      () => this.layouts?.list() ?? [], () => this.layouts?.getCurrentState() ?? { currentLayout: null, currentLayoutCorrupt: false },
     );
   }
 
@@ -166,8 +172,11 @@ export class CoreHub {
     if (this.ready) this.send(client, this.snapshot());
   }
 
-  private snapshot(): Extract<ServerMsg, { type: 'snapshot' }> {
-    const snapshot = this.store.snapshot();
+  private snapshot(): Snapshot {
+    return this.linkSnapshotSessions(this.store.snapshot());
+  }
+
+  private linkSnapshotSessions(snapshot: Snapshot): Snapshot {
     return { ...snapshot, sessions: snapshot.sessions.map(this.linkWorktreeSession) };
   }
 
@@ -447,10 +456,21 @@ export class CoreHub {
 
   private publishWorktreeAvailability = (workspaceKey: string) => {
     if (!this.ready) return;
-    const workspaces = this.listWorkspaces();
-    if (workspaces.some(workspace => !workspace.archived && normalizeWorkspacePath(workspace.path)?.key === workspaceKey)) {
-      this.broadcast({ type: 'workspaces', workspaces });
-    }
+    this.pendingWorktreeAvailability.add(workspaceKey);
+    this.worktreePublicationTimer ??= setTimeout(() => {
+      this.worktreePublicationTimer = undefined;
+      const changed = new Set(this.pendingWorktreeAvailability);
+      this.pendingWorktreeAvailability.clear();
+      if (!this.ready) return;
+      try {
+        const workspaces = this.listWorkspaces();
+        if (workspaces.some(workspace => !workspace.archived && changed.has(normalizeWorkspacePath(workspace.path)?.key ?? ''))) {
+          this.broadcast({ type: 'workspaces', workspaces });
+        }
+      } catch (error) {
+        console.error('CoreHub: worktree availability publication failed:', error);
+      }
+    }, worktreePublicationMs);
   };
 
   private workspaceReply(msg: WorkspaceCommand): Extract<ServerMsg, { type: 'ctlReply' }> {
@@ -476,7 +496,6 @@ export class CoreHub {
           if (!folder) return { ...reply, ok: false, error: 'invalid-cwd' };
           const workspace = repo.upsert(folder, Date.now());
           workspaceId = workspace.id;
-          void this.manager?.checkWorktreeAvailability(workspace.path);
           break;
         }
         case 'ctlWorkspaceRename': {
@@ -528,7 +547,7 @@ export class CoreHub {
     return { ...reply, ok: true, roleId };
   }
 
-  private layoutReply(msg: LayoutCommand): Extract<ServerMsg, { type: 'ctlReply' }> {
+  private layoutReply(msg: LayoutCommand): LayoutReplyMsg<LayoutStorageError> {
     const reply = { type: 'ctlReply', requestId: msg.requestId } as const;
     const repo = this.layouts!;
     let layoutId: string | undefined;
@@ -554,7 +573,7 @@ export class CoreHub {
     } catch (error) {
       if (error instanceof LayoutError) return { ...reply, ok: false, error: error.code };
       console.error(`CoreHub: ${msg.type} failed:`, error);
-      return { ...reply, ok: false, error: 'invalid-input' };
+      return { ...reply, ok: false, error: 'layout-storage-failed' };
     }
     try {
       this.broadcast({ type: 'layouts', layouts: repo.list() });
@@ -792,7 +811,10 @@ export class CoreHub {
       chat: this.pushChat,
       delta: this.pushDelta,
       handoffDone: this.broadcast,
-      externalLookup: targetId => this.watcher?.externalSnapshot(targetId) ?? null,
+      externalLookup: targetId => {
+        const session = this.watcher?.externalSnapshot(targetId);
+        return session ? this.linkWorktreeSession(session) : null;
+      },
       externalList: workspaceKey => this.watcher?.externalHistory(workspaceKey) ?? [],
     });
     manager.setEnabledProviders(this.settings.enabledProviders);
@@ -836,6 +858,8 @@ export class CoreHub {
   private async dispose() {
     this.ready = false;
     this.abort.abort();
+    clearTimeout(this.worktreePublicationTimer);
+    this.pendingWorktreeAvailability.clear();
     const errors: unknown[] = [];
     const attempt = async (fn: () => unknown) => {
       try { await fn(); } catch (error) { errors.push(error); }
