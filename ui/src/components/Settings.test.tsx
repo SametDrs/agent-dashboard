@@ -11,19 +11,48 @@ import { WorkspaceWorktreeContext } from './RoleSettings';
 
 vi.mock('../coreStore', () => ({ send: vi.fn(), request: vi.fn(async () => ({ type: 'ctlReply', requestId: 1, ok: true })) }));
 
-const snapshot = { ...DEFAULT_SETTINGS, projectsRoot: 'C:/original' };
+const snapshot = { ...DEFAULT_SETTINGS, sidebarFolders: ['C:/original'] };
 const props = { connected: true, sound: DEFAULT_SOUND, onSoundChange: vi.fn(), onClose: vi.fn(), onUsage: vi.fn() };
 const activeRole: RoleView = { id: 'r1', name: 'editor', provider: 'claude', model: null, effort: null,
   instructions: '', allowedTools: null, permissionMode: 'ask', workingFolder: 'shared', appearanceId: null, inactiveReason: null };
 
-function editRoot(value: string) {
-  const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Projects folder' });
+function typeFolder(value: string) {
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Folder path' });
   fireEvent.change(input, { target: { value } });
-  fireEvent.blur(input);
-  return input;
+  fireEvent.click(screen.getByRole('button', { name: 'Add' }));
 }
 
-afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+test('settings adds, types and removes sidebar folders', async () => {
+  const pickFolder = vi.fn().mockResolvedValue('D:/picked');
+  vi.stubGlobal('core', { pickFolder });
+  const empty = { ...DEFAULT_SETTINGS, sidebarFolders: [] };
+  const view = render(<Settings {...props} settings={empty} />);
+  expect(screen.getByText('Sidebar folders')).toBeTruthy();
+  expect(screen.getByText(/uses open workspace folders/)).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Add folder' })));
+  expect(pickFolder).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenLastCalledWith({ type: 'settings', settings: { ...empty, sidebarFolders: ['D:/picked'] } });
+
+  typeFolder('relative/path');
+  expect(screen.getByRole('alert').textContent).toMatch(/absolute folder path/);
+  expect(send).toHaveBeenCalledTimes(1);
+  typeFolder('  C:/typed  ');
+  expect(screen.queryByRole('alert')).toBeNull();
+  const saved = { ...empty, sidebarFolders: ['D:/picked', 'C:/typed'], language: 'tr' as const };
+  expect(send).toHaveBeenLastCalledWith({ type: 'settings', settings: { ...saved, language: 'en' } });
+
+  view.rerender(<Settings {...props} settings={{ ...saved, language: 'en' }} />);
+  view.rerender(<LanguageContext.Provider value="tr"><Settings {...props} settings={saved} /></LanguageContext.Provider>);
+  expect(screen.getByText('Kenar çubuğu klasörleri')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Klasör ekle' })).toBeTruthy();
+  expect(screen.getByRole('textbox', { name: 'Klasör yolu' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Kaldır: D:/picked' }));
+  expect(screen.queryByText('D:/picked')).toBeNull();
+  expect(screen.getByText('C:/typed')).toBeTruthy();
+  expect(send).toHaveBeenLastCalledWith({ type: 'settings', settings: { ...saved, sidebarFolders: ['C:/typed'] } });
+});
 
 test('worktree hint needs a checkout context', () => {
   const roles: RoleView[] = [activeRole, { ...activeRole, id: 'r2', name: 'coder', workingFolder: 'worktree' }];
@@ -166,27 +195,30 @@ test('Settings shows disabled and unsupported roles without offering them for sp
   expect(screen.queryByRole('option', { name: /editor|reviewer/ })).toBeNull();
 });
 
-test('sends the trimmed projects root and keeps its matching echo', () => {
+test('keeps a matching sidebar folder echo after newer settings arrive', () => {
   vi.useFakeTimers();
   const { rerender } = render(<Settings {...props} settings={snapshot} />);
-  const input = editRoot('  C:/next  ');
-  const echoed = { ...snapshot, projectsRoot: 'C:/next' };
+  typeFolder('  C:/next  ');
+  const echoed = { ...snapshot, sidebarFolders: ['C:/original', 'C:/next'] };
   expect(send).toHaveBeenCalledWith({ type: 'settings', settings: echoed });
   rerender(<Settings {...props} settings={echoed} />);
+  rerender(<Settings {...props} settings={{ ...echoed, stuckMinutes: 10 }} />);
+  expect(screen.getByRole<HTMLInputElement>('spinbutton', { name: 'Stuck time' }).valueAsNumber).toBe(10);
   act(() => vi.advanceTimersByTime(3000));
-  expect(input.value).toBe(echoed.projectsRoot);
+  expect(screen.getByText('C:/next')).toBeTruthy();
 });
 
 test('restores the latest snapshot when an optimistic update receives no matching echo', () => {
   vi.useFakeTimers();
   const { rerender } = render(<Settings {...props} settings={snapshot} />);
-  const input = editRoot('C:/pending');
-  const latest = { ...snapshot, projectsRoot: 'C:/server' };
+  typeFolder('C:/pending');
+  const latest = { ...snapshot, sidebarFolders: ['C:/server'] };
   rerender(<Settings {...props} settings={latest} />);
   act(() => vi.advanceTimersByTime(2999));
-  expect(input.value).toBe('C:/pending');
+  expect(screen.getByText('C:/pending')).toBeTruthy();
   act(() => vi.advanceTimersByTime(1));
-  expect(input.value).toBe(latest.projectsRoot);
+  expect(screen.queryByText('C:/pending')).toBeNull();
+  expect(screen.getByText('C:/server')).toBeTruthy();
 });
 
 test('the language select sends settings.language', () => {
@@ -228,10 +260,10 @@ test('turning the bridge off sends statuslineBridge:false without confirmation',
   expect(send).toHaveBeenCalledWith({ type: 'settings', settings: { ...snapshot, statuslineBridge: false } });
 });
 
-test('an emptied projects root is committed to clear the filter', () => {
+test('removing the last sidebar folder commits an empty list', () => {
   render(<Settings {...props} settings={snapshot} />);
-  editRoot('   ');
-  expect(send).toHaveBeenCalledWith({ type: 'settings', settings: { ...snapshot, projectsRoot: '' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Remove: C:/original' }));
+  expect(send).toHaveBeenCalledWith({ type: 'settings', settings: { ...snapshot, sidebarFolders: [] } });
 });
 
 test('Escape with the bridge confirmation open closes only the confirmation', () => {

@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6.5 Task 6: sidebar filtered by selected folders
+
+- `ServerSettings.sidebarFolders` replaces `projectsRoot` (migration in `parseSettings`); renderer `sidebarFilter` (settings → workspace folders → none) filters the sidebar and the All grid; sidebar line shows the source and hidden count and opens Settings; Settings lists, picks, types and removes folders. `rg projectsRoot` leaves only the migration and its test. Hub and coreStore test fixtures updated.
+- Shots: settings scene with two synthetic folders; manager read `settings-*` and `start-*`: filter line visible ("All folders" / "2 klasör · 3 gizli"). Note: TR "Klasör ekle" button wraps to two lines at 1000x700 (left for the review round).
+- Writer Codex Sol high. Tests: `settings`, `App`, `Settings` 192 passed; `tsc -b` clean; full shots passed.
+
 ## 2026-12-05 — Phase 6.5 Task 5 review fixes
 
 - Reviewer Codex Astra medium, 7 findings, all fixed by Codex Sol high: stacked sidebar height capped so the dock keeps space; limits block scrolls internally in short windows (Settings stays visible); Recent folders list bounded; limit cards wait for the first settings snapshot; compact tooltip shows `—` for unknown reset; monospace percent column; long-list test checks computed overflow. Shots gained a 760x500 size (dock height check).

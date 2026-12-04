@@ -292,7 +292,7 @@ test('fresh home: start() resolves and snapshot has empty sessions and all limit
     expect(snap.agents).toEqual([]);
     for (const l of [snap.limits.claude, snap.limits.codex]) expect([l.fiveHour, l.weekly]).toEqual([null, null]);
     expect([snap.limits.agy.geminiFiveHour, snap.limits.agy.geminiWeekly, snap.limits.agy.argonWeekly]).toEqual([null, null, null]);
-    expect(snap.settings).toMatchObject({ language: 'en', statuslineBridge: false, projectsRoot: '' });
+    expect(snap.settings).toMatchObject({ language: 'en', statuslineBridge: false, sidebarFolders: [] });
   } finally {
     await hub?.stop();
     hub = undefined;
@@ -361,7 +361,7 @@ test('data dir with non-ASCII and spaces works', async () => {
 
 test('default settings reach the first snapshot', async () => {
   await startHub();
-  expect((await (await connect()).next('snapshot')).settings).toMatchObject({ language: 'en', statuslineBridge: false, projectsRoot: '' });
+  expect((await (await connect()).next('snapshot')).settings).toMatchObject({ language: 'en', statuslineBridge: false, sidebarFolders: [] });
 });
 
 test('the statusline bridge is installed only when enabled and restored when disabled or on stop', async () => {

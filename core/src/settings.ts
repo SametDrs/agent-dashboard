@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS as sharedDefaults } from '../../shared/types';
+import { DEFAULT_SETTINGS as sharedDefaults, MAX_SIDEBAR_FOLDERS, sidebarFolderKey } from '../../shared/types';
 import type { Provider, ServerSettings } from '../../shared/types';
 import type { AppDb } from './db';
 
@@ -7,10 +7,24 @@ const settingsKey = 'server';
 const maxMinutes = 7 * 24 * 60; // one week; keeps timers and thresholds sane
 const maxPathLength = 1024;
 
+function parseSidebarFolders(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > MAX_SIDEBAR_FOLDERS) return null;
+  const folders = new Map<string, string>();
+  for (const entry of value) {
+    if (typeof entry !== 'string') return null;
+    const path = entry.trim();
+    const key = sidebarFolderKey(path);
+    if (key === null) return null;
+    if (!folders.has(key)) folders.set(key, path);
+  }
+  return [...folders.values()];
+}
+
 export function parseSettings(value: unknown, mode: 'default' | 'reject'): ServerSettings {
   const fields = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, projectsRoot, language, statuslineBridge,
+  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, sidebarFolders, language, statuslineBridge,
     claudePath, codexPath, agyPath, enabledProviders, spawnApprovalMode, concurrentAgentLimit, nativeSubagents } = fields;
+  const legacyRoot = mode === 'default' && !Object.hasOwn(fields, 'sidebarFolders') ? fields.projectsRoot : undefined;
   const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
     if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
     return DEFAULT_SETTINGS[key];
@@ -32,8 +46,7 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
       ? agyIntervalMin : invalid('agyIntervalMin'),
     agyOnlyWhenRunning: typeof agyOnlyWhenRunning === 'boolean'
       ? agyOnlyWhenRunning : invalid('agyOnlyWhenRunning'),
-    // '' means "no filter".
-    projectsRoot: typeof projectsRoot === 'string' ? projectsRoot.trim() : invalid('projectsRoot'),
+    sidebarFolders: parseSidebarFolders(typeof legacyRoot === 'string' ? [legacyRoot] : sidebarFolders) ?? invalid('sidebarFolders'),
     language: language === 'en' || language === 'tr' ? language : invalid('language'),
     statuslineBridge: typeof statuslineBridge === 'boolean' ? statuslineBridge : invalid('statuslineBridge'),
     claudePath: binaryPath('claudePath', claudePath),

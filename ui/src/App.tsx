@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
-import type { Agent, ControlledSession, LayoutDoc, Session, TemplateId, Workspace, WorkspaceHistoryEntry } from '@shared/types';
+import { DEFAULT_SETTINGS, normalizeDirectory, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
+import type { Agent, ControlledSession, LayoutDoc, ServerSettings, Session, TemplateId, Workspace, WorkspaceHistoryEntry } from '@shared/types';
 import { formatDuration, isLive } from './components/AgentCard';
 import { LayoutMenu, layoutErrorKey } from './components/LayoutMenu';
 import { controlledLinks, projectName, workspaceKey } from './components/SessionGrid';
@@ -12,7 +12,7 @@ import { NewSession } from './components/NewSession';
 import { RoleLauncher } from './components/RoleLauncher';
 import { WorkspaceWorktreeContext } from './components/RoleSettings';
 import { Settings } from './components/Settings';
-import { PendingBadge, Sidebar } from './components/Sidebar';
+import { PendingBadge, Sidebar, type SidebarFilterSource } from './components/Sidebar';
 import { ExternalResumeConfirm, Terminal, type TerminalTarget } from './components/Terminal';
 import { UsageModal } from './components/UsageModal';
 import { WorkspaceBar } from './components/WorkspaceBar';
@@ -36,26 +36,21 @@ function parentDirectory(cwd: string) {
   return separator < 0 ? root : root + rest.slice(0, separator);
 }
 
-function normalizeDirectory(directory: string | null) {
-  const path = directory?.replaceAll('\\', '/').toLowerCase() ?? '';
-  const root = path.match(/^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/)?.[0] ?? '';
-  const parts: string[] = [];
-  for (const part of path.slice(root.length).split('/')) {
-    if (!part || part === '.') continue;
-    if (part === '..' && parts.length && parts.at(-1) !== '..') parts.pop();
-    else if (part !== '..' || !root) parts.push(part);
-  }
-  return (root && !root.endsWith('/') ? root + '/' : root) + parts.join('/');
+function sidebarFilter(settings: ServerSettings | null, workspaces: Workspace[]): { source: SidebarFilterSource; folders: string[] } {
+  if (settings?.sidebarFolders?.length) return { source: 'settings', folders: settings.sidebarFolders };
+  const folders = workspaces.filter(folder => !folder.archived).map(folder => folder.path);
+  return { source: folders.length ? 'workspaces' : 'none', folders };
 }
 
-function sessionEntries(sessions: Session[], agents: Agent[], projectsRoot: string | null, unmatchedLabel: string) {
-  const root = normalizeDirectory(projectsRoot);
-  const prefix = root.endsWith('/') ? root : root + '/';
-  // An empty projectsRoot means "no filter" (shared/types.ts).
-  const isInsideProjects = (directory: string | null) => {
-    if (!root) return true;
+function sessionEntries(sessions: Session[], agents: Agent[], folders: string[], unmatchedLabel: string) {
+  const roots = folders.map(folder => {
+    const path = normalizeDirectory(folder);
+    return { path, prefix: path.endsWith('/') ? path : path + '/' };
+  });
+  const isInsideFolders = (directory: string | null) => {
+    if (!roots.length) return true;
     const path = normalizeDirectory(directory);
-    return path === root || path.startsWith(prefix);
+    return roots.some(root => path === root.path || path.startsWith(root.prefix));
   };
   const entries = new Map<string, SessionEntry>();
   const workspaces = new Map<string, string>();
@@ -65,11 +60,10 @@ function sessionEntries(sessions: Session[], agents: Agent[], projectsRoot: stri
       worktreeSessions.add(session.id);
       continue;
     }
-    if (!isInsideProjects(session.cwd || session.workspace)) continue;
-    entries.set(session.id, { session, agents: [] });
     if (session.cwd && session.workspace) {
       workspaces.set(workspaceKey(parentDirectory(session.cwd)), session.workspace);
     }
+    if (isInsideFolders(session.cwd?.trim() ? session.cwd : session.workspace)) entries.set(session.id, { session, agents: [] });
   }
 
   const unmatched = new Map<string, SessionEntry>();
@@ -79,7 +73,7 @@ function sessionEntries(sessions: Session[], agents: Agent[], projectsRoot: stri
       entries.get(agent.sessionId)?.agents.push(agent);
       continue;
     }
-    if (!isInsideProjects(agent.cwd)) continue;
+    if (!isInsideFolders(agent.cwd)) continue;
     const directory = parentDirectory(agent.cwd ?? '');
     const key = workspaceKey(directory);
     const workspace = workspaces.get(key) ?? (directory || '—');
@@ -429,7 +423,7 @@ function AppBody() {
     if (connected && loadedLayoutId && !layouts.some(layout => layout.id === loadedLayoutId)) deletedLayout(loadedLayoutId);
     layoutPersister.setConnection(connected && snapshotEpoch ? snapshotEpoch : null);
   }, [connected, snapshotEpoch, layouts, loadedLayoutId, deletedLayout, layoutPersister]);
-  const projectsRoot = settings?.projectsRoot ?? null;
+  const filter = useMemo(() => sidebarFilter(settings, workspaces), [settings, workspaces]);
   const enabledProviders = settings?.enabledProviders ?? DEFAULT_SETTINGS.enabledProviders;
   const providers = useMemo(() => providerInfo.filter(info => info.enabled !== false && enabledProviders[info.provider] !== false),
     [providerInfo, enabledProviders]);
@@ -439,15 +433,16 @@ function AppBody() {
   const visibleAgents = useMemo(() => agents.filter(agent => enabledProviders[agent.provider] !== false), [agents, enabledProviders]);
   const nativeChildren = useMemo(() => visibleAgents.filter(agent => !links.has(agent.id) && agent.sessionId && links.has(agent.sessionId)),
     [visibleAgents, links]);
-  const readers = useMemo(
-    () => sessionEntries(sessions.filter(item => enabledProviders[item.provider] !== false), visibleAgents, projectsRoot, t('app.unmatched'))
-      .filter(entry => entry.session.active),
-    [sessions, visibleAgents, enabledProviders, projectsRoot, t],
-  );
-  const active = useMemo(() => {
+  const { active, hidden } = useMemo(() => {
     const nativeIds = new Set(nativeChildren.map(agent => agent.id));
-    return readers.filter(entry => !links.has(entry.session.id) && !nativeIds.has(entry.session.id));
-  }, [readers, links, nativeChildren]);
+    const readerSessions = sessions.filter(item => enabledProviders[item.provider] !== false);
+    const unmatchedLabel = t('app.unmatched');
+    const activeReaders = (folders: string[]) => sessionEntries(readerSessions, visibleAgents, folders, unmatchedLabel)
+      .filter(({ session }) => session.active && !links.has(session.id) && !nativeIds.has(session.id));
+    const active = activeReaders(filter.folders);
+    const hidden = filter.folders.length ? activeReaders([]).length - active.length : 0;
+    return { active, hidden };
+  }, [sessions, visibleAgents, enabledProviders, links, nativeChildren, filter, t]);
   const sessionsById = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions]);
   const worktreeReaders = useMemo(() => sessions.filter(session => session.agentRunId && enabledProviders[session.provider] !== false),
     [sessions, enabledProviders]);
@@ -817,7 +812,7 @@ function AppBody() {
 
   return <>
     <div className="app" ref={background}>
-      <Sidebar active={active} selected={chatId ? null : selected?.session.id ?? null} connected={connected} limits={limitCards}
+      <Sidebar active={active} filter={filter} hidden={hidden} selected={chatId ? null : selected?.session.id ?? null} connected={connected} limits={limitCards}
         onPick={pickReader} onSettings={openSettings} showingChat={chatId !== null} />
       <main tabIndex={-1}>
         <div className="dashboard-header">

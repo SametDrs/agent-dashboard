@@ -8,8 +8,14 @@ export interface Scene {
 
 const newSession = /^(New session|Yeni oturum)$/;
 const layoutButton = (page: Page) => page.getByRole('button', { name: /^(Layout|Yerleşim)$/ });
+const sidebarFolders = ['C:/demo/frontend', 'C:/demo/backend'];
 
 export async function resetScene(page: Page): Promise<void> {
+  const settings = page.getByRole('dialog', { name: /^(Settings|Ayarlar)$/ });
+  for (const path of sidebarFolders) {
+    const row = settings.getByRole('listitem').filter({ hasText: path });
+    if (await row.count()) await row.getByRole('button', { name: /^(Remove|Kaldır):/ }).click();
+  }
   if (await page.getByRole('dialog', { name: newSession }).getByRole('combobox', { expanded: true }).count()) {
     await page.keyboard.press('Escape');
   }
@@ -64,7 +70,17 @@ export const SCENES: Scene[] = [
   },
   {
     name: 'settings',
-    async run(page) { await openSettings(page); },
+    async run(page) {
+      const dialog = await openSettings(page);
+      const input = dialog.getByRole('textbox', { name: /^(Folder path|Klasör yolu)$/ });
+      const add = dialog.getByRole('button', { name: /^(Add|Ekle)$/ });
+      for (const path of sidebarFolders) {
+        await input.fill(path);
+        await add.click();
+        await expect(dialog.getByText(path, { exact: true })).toBeInViewport();
+      }
+      await expect(page.locator('aside').getByText(/^(2 folders|2 klasör)/)).toBeVisible();
+    },
   },
   {
     name: 'layout-menu',

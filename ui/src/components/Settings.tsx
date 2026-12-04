@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { EventKind, Provider, RoleView, ServerSettings, SpawnApprovalMode } from '@shared/types';
-import { DEFAULT_SETTINGS } from '@shared/types';
+import { DEFAULT_SETTINGS, MAX_SIDEBAR_FOLDERS, MAX_SIDEBAR_FOLDER_LENGTH, sidebarFolderKey } from '@shared/types';
 import { beep, type SoundSettings } from '../sound';
 import { send } from '../coreStore';
 import { useT } from '../i18n';
@@ -71,22 +71,29 @@ function SettingInput({ id, label, value, disabled, min, max, step, allowEmpty, 
 }
 
 function sameSettings(a: ServerSettings, b: ServerSettings) {
-  return (Object.keys(a) as (keyof ServerSettings)[]).every(key => key === 'enabledProviders'
-    ? providers.every(provider => a.enabledProviders?.[provider] === b.enabledProviders?.[provider]) : a[key] === b[key]);
+  return (Object.keys(a) as (keyof ServerSettings)[]).every(key => {
+    if (key === 'enabledProviders') return providers.every(provider => a.enabledProviders?.[provider] === b.enabledProviders?.[provider]);
+    if (key === 'sidebarFolders') return a.sidebarFolders.length === b.sidebarFolders.length
+      && a.sidebarFolders.every((folder, index) => folder === b.sidebarFolders[index]);
+    return a[key] === b[key];
+  });
 }
 
 export function Settings({ settings, connected, roles = [], sound, onSoundChange, onClose, onUsage }: SettingsProps) {
   const t = useT();
   const pending = useRef<ServerSettings[]>([]);
-  const latestSettings = useRef(settings);
+  const latestSettings = useRef(connected ? settings : null);
   const echoTimer = useRef<ReturnType<typeof setTimeout>>();
   const [current, setCurrent] = useState(settings);
   const [confirmBridge, setConfirmBridge] = useState(false);
+  const [folderDraft, setFolderDraft] = useState('');
+  const [folderError, setFolderError] = useState<MessageKey | null>(null);
+  const [pickingFolder, setPickingFolder] = useState(false);
   const serverDisabled = !settings || !connected;
   const fields = current ?? DEFAULT_SETTINGS;
 
   useLayoutEffect(() => {
-    latestSettings.current = settings;
+    latestSettings.current = connected ? settings : null;
     if (!connected || !settings) pending.current = [];
     else {
       // Settings are broadcast back by the server in the order they are applied.
@@ -97,7 +104,10 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
     setCurrent(pending.current.at(-1) ?? settings);
   }, [settings, connected]);
 
-  useLayoutEffect(() => () => clearTimeout(echoTimer.current), []);
+  useLayoutEffect(() => () => {
+    latestSettings.current = null;
+    clearTimeout(echoTimer.current);
+  }, []);
 
   // Escape closes only the confirmation, never the Settings dialog behind it.
   useEffect(() => {
@@ -113,8 +123,8 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
   }, [confirmBridge]);
 
   function update(patch: Partial<ServerSettings> | ((base: ServerSettings) => Partial<ServerSettings>)) {
-    if (serverDisabled || !settings) return;
-    const base = pending.current.at(-1) ?? settings;
+    if (!latestSettings.current) return;
+    const base = pending.current.at(-1) ?? latestSettings.current;
     const next = { ...base, ...(typeof patch === 'function' ? patch(base) : patch) };
     if (sameSettings(base, next)) return;
     pending.current.push(next);
@@ -127,11 +137,77 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
     send({ type: 'settings', settings: next });
   }
 
+  function addFolder(value: string): boolean {
+    const folders = (pending.current.at(-1) ?? latestSettings.current)?.sidebarFolders;
+    if (!folders) return false;
+    const path = value.trim();
+    const key = sidebarFolderKey(path);
+    if (key === null) {
+      setFolderError('settings.sidebarFolderInvalid');
+      return false;
+    }
+    if (folders.some(folder => sidebarFolderKey(folder) === key)) {
+      setFolderError(null);
+      return true;
+    }
+    if (folders.length >= MAX_SIDEBAR_FOLDERS) {
+      setFolderError('settings.sidebarFolderLimit');
+      return false;
+    }
+    setFolderError(null);
+    update({ sidebarFolders: [...folders, path] });
+    return true;
+  }
+
+  async function browseFolder() {
+    setPickingFolder(true);
+    try {
+      const path = await window.core?.pickFolder();
+      if (path !== null && path !== undefined) addFolder(path);
+    } catch {
+      setFolderError('settings.sidebarFolderPickerError');
+    } finally {
+      setPickingFolder(false);
+    }
+  }
+
   return (
     <div className="shade open" id="sshade" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
       <div className="settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div className="sh"><h3 id="settings-title">{t('settings.title')}</h3><button type="button" className="x" aria-label={t('settings.close')} autoFocus onClick={onClose}>×</button></div>
         <div className={sound.snd ? 'sb' : 'sb disabled'} id="sb">
+          <section aria-labelledby="sidebar-folders-title">
+            <h5 id="sidebar-folders-title">{t('settings.sidebarFolders')}</h5>
+            <div className="opt">
+              <small>{t('settings.sidebarFoldersHint')}</small>
+              <button type="button" className="btn" disabled={serverDisabled || pickingFolder || !window.core?.pickFolder}
+                onClick={() => void browseFolder()}>{t('settings.sidebarFolderBrowse')}</button>
+            </div>
+            {fields.sidebarFolders.length > 0 && <ul aria-labelledby="sidebar-folders-title" style={{ listStyle: 'none' }}>
+              {fields.sidebarFolders.map(path => (
+                <li key={path} className="opt">
+                  <span style={{ overflowWrap: 'anywhere' }}>{path}</span>
+                  <button type="button" className="btn" disabled={serverDisabled}
+                    aria-label={t('settings.sidebarFolderRemovePath', { path })} onClick={() => {
+                      update(base => ({ sidebarFolders: base.sidebarFolders.filter(folder => folder !== path) }));
+                      setFolderError(null);
+                    }}>{t('settings.sidebarFolderRemove')}</button>
+                </li>
+              ))}
+            </ul>}
+            <form className="opt" onSubmit={event => {
+              event.preventDefault();
+              if (!serverDisabled && addFolder(folderDraft)) setFolderDraft('');
+            }}>
+              <label htmlFor="sidebar-folder-path">{t('settings.sidebarFolderPath')}</label>
+              <input id="sidebar-folder-path" className="num project-root" value={folderDraft} disabled={serverDisabled}
+                onChange={event => { setFolderDraft(event.target.value); setFolderError(null); }} />
+              <button type="submit" className="btn" disabled={serverDisabled}>{t('settings.sidebarFolderAdd')}</button>
+            </form>
+            {folderError && <small role="alert" style={{ color: 'var(--err)' }}>
+              {t(folderError, { maxLength: MAX_SIDEBAR_FOLDER_LENGTH, maxFolders: MAX_SIDEBAR_FOLDERS })}
+            </small>}
+          </section>
           <h5>{t('settings.sound')}</h5>
           <div className="opt">
             <label htmlFor="snd">{t('settings.soundAlerts')}<small>{t('settings.soundAlertsHint')}</small></label>
@@ -227,11 +303,6 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
           <button type="button" className="opt opt-link" onClick={onUsage}>
             <span>{t('settings.usage')}<small>{t('settings.usageHint')}</small></span><span className="r">›</span>
           </button>
-          <div className="opt">
-            <label htmlFor="projectsroot">{t('settings.projectsRoot')}</label>
-            <SettingInput id="projectsroot" label={t('settings.projectsRoot')} value={fields.projectsRoot} disabled={serverDisabled} allowEmpty
-              onCommit={input => update({ projectsRoot: input.value.trim() })} />
-          </div>
           <h5>{t('settings.thresholds')}</h5>
           <div className="opt">
             <label htmlFor="stuckmin">{t('settings.stuck')}<small>{t('settings.stuckHint')}</small></label>

@@ -7,9 +7,13 @@ import { useT } from '../i18n';
 import { activateOnKey, contextColor, formatContext, formatStart, groupSessions, providerName } from './SessionGrid';
 import type { SessionEntry } from './SessionGrid';
 
+export type SidebarFilterSource = 'settings' | 'workspaces' | 'none';
+
 interface SidebarProps {
   /** Active reader entries filtered against the open controlled sessions. */
   active: SessionEntry[];
+  filter: { source: SidebarFilterSource; folders: string[] };
+  hidden: number;
   selected: string | null;
   connected: boolean;
   limits: LimitCardsProps;
@@ -48,7 +52,7 @@ export function PendingBadge({ count, onOpen }: { count: number; onOpen: () => v
   return <button type="button" className="pendbadge" aria-label={t('sidebar.pending', { n: count })} onClick={onOpen}>⚠ {count}</button>;
 }
 
-export function Sidebar({ active, selected, connected, limits, onPick, onSettings, showingChat }: SidebarProps) {
+export function Sidebar({ active, filter, hidden, selected, connected, limits, onPick, onSettings, showingChat }: SidebarProps) {
   const t = useT();
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const activeAgents = active.flatMap(entry => entry.agents);
@@ -79,6 +83,10 @@ export function Sidebar({ active, selected, connected, limits, onPick, onSetting
           <div><div className="t">{t('sidebar.all')}</div><div className="s" id="allsub">{t('sidebar.summary', { sessions: active.length, agents: activeAgents.length })}</div></div>
           <span className="badge hot" id="allhot">{activeAgents.filter(isLive).length}</span>
         </div>
+        <button type="button" className="side-btn" onClick={onSettings}>
+          {t(`sidebar.filter.${filter.source}`, { n: filter.folders.length })}
+          {hidden > 0 && <> · {t('sidebar.hidden', { n: hidden })}</>}
+        </button>
       </div>
       <div className="sec" id="active">
         {Array.from(groupSessions(active), ([key, { workspace, entries }]) => (

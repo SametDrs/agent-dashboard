@@ -14,19 +14,31 @@ test('falls back to defaults when nothing is stored', () => {
   expect(loadSettings(db)).toEqual(DEFAULT_SETTINGS);
 });
 
-test("default settings: language 'en', statuslineBridge false, projectsRoot ''", () => {
-  expect(DEFAULT_SETTINGS).toMatchObject({ language: 'en', statuslineBridge: false, projectsRoot: '' });
+test('parses sidebarFolders and migrates projectsRoot', () => {
+  expect(DEFAULT_SETTINGS.sidebarFolders).toEqual([]);
+  const { sidebarFolders: _, ...legacy } = DEFAULT_SETTINGS;
+  const stored = { ...legacy, projectsRoot: '  C:/sample/project  ' };
+  db.setSetting('server', JSON.stringify(stored));
+  expect(loadSettings(db).sidebarFolders).toEqual(['C:/sample/project']);
+  db.setSetting('server', JSON.stringify({ ...stored, sidebarFolders: [] }));
+  expect(loadSettings(db).sidebarFolders).toEqual([]);
+
+  const parse = (sidebarFolders: unknown) => parseSettings({ ...DEFAULT_SETTINGS, sidebarFolders }, 'reject').sidebarFolders;
+  expect(parse(['  C:/sample/Project  ', 'c:\\SAMPLE\\project\\', 'D:/another'])).toEqual(['C:/sample/Project', 'D:/another']);
+  const maxPath = 'C:/' + 'a'.repeat(1021);
+  const fifty = Array.from({ length: 50 }, (_, index) => `C:/sample/folder-${index}`);
+  expect(parse([maxPath])).toEqual([maxPath]);
+  expect(parse(fifty)).toEqual(fifty);
+  for (const invalid of [null, 'C:/sample', [3], [' '], ['relative/path'], ['C:relative'], ['C:/nul\0folder'],
+    [maxPath + 'a'], [...fifty, 'C:/extra']]) {
+    expect(() => parse(invalid)).toThrow('Invalid setting: sidebarFolders');
+    db.setSetting('server', JSON.stringify({ ...DEFAULT_SETTINGS, sidebarFolders: invalid }));
+    expect(loadSettings(db).sidebarFolders).toEqual([]);
+  }
 });
 
-test.each([undefined, 42, null])('defaults or rejects a non-string projects root %j', projectsRoot => {
-  const settings = { ...DEFAULT_SETTINGS, projectsRoot };
-  db.setSetting('server', JSON.stringify(settings));
-  expect(loadSettings(db).projectsRoot).toBe('');
-  expect(() => parseSettings(settings, 'reject')).toThrow('Invalid setting: projectsRoot');
-});
-
-test('an empty projects root is valid and means no filter', () => {
-  expect(parseSettings({ ...DEFAULT_SETTINGS, projectsRoot: '' }, 'reject').projectsRoot).toBe('');
+test("default settings: language 'en', statuslineBridge false, sidebarFolders []", () => {
+  expect(DEFAULT_SETTINGS).toMatchObject({ language: 'en', statuslineBridge: false, sidebarFolders: [] });
 });
 
 test.each([['language', 'de'], ['statuslineBridge', 'yes'], ['claudePath', 5], ['claudePath', 'x'.repeat(1025)], ['claudePath', 'a' + String.fromCharCode(0) + 'b']])('rejects invalid %s', (key, value) => {
@@ -48,18 +60,13 @@ test.each([
 });
 
 test('saves and replaces settings', () => {
-  const first = { ...DEFAULT_SETTINGS, stuckMinutes: 3, limitPct: 72, language: 'tr' as const, projectsRoot: join(dir, 'projects') };
+  const first = { ...DEFAULT_SETTINGS, stuckMinutes: 3, limitPct: 72, language: 'tr' as const, sidebarFolders: [join(dir, 'projects')] };
   expect(parseSettings(first, 'reject')).toEqual(first);
   saveSettings(db, first);
   expect(loadSettings(db)).toEqual(first);
   const second = { ...first, limitPct: 95, statuslineBridge: true };
   saveSettings(db, second);
   expect(loadSettings(db)).toEqual(second);
-});
-
-test('trims projectsRoot and treats whitespace-only as no filter', () => {
-  expect(parseSettings({ ...DEFAULT_SETTINGS, projectsRoot: '  /x/y  ' }, 'reject').projectsRoot).toBe('/x/y');
-  expect(parseSettings({ ...DEFAULT_SETTINGS, projectsRoot: '   ' }, 'reject').projectsRoot).toBe('');
 });
 
 test('rejects array settings', () => {

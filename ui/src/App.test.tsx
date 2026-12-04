@@ -26,7 +26,7 @@ vi.mock('./coreStore', async importOriginal => ({
   onHandoffDone: vi.fn(),
 }));
 
-const settings = { ...DEFAULT_SETTINGS, projectsRoot: 'C:/work/projects/' };
+const settings = { ...DEFAULT_SETTINGS, sidebarFolders: ['C:/work/projects/'] };
 
 function session(project: string, cwd: string, overrides: Partial<Session> = {}): Session {
   return {
@@ -57,7 +57,7 @@ test('worktree child folders never create a sidebar group', () => {
     result: null, updatedAt: 1, worktree: 'review' };
   const workspace = 'C:/data/worktrees';
   const child = { ...session('Worktree transcript', `${workspace}/run1`, { workspace }), agentRunId: run.id };
-  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings: { ...settings, projectsRoot: '' },
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings: { ...settings, sidebarFolders: ['C:/'] },
     sessions: [child, session('Other project', 'C:/work/other', { workspace: 'C:/work' })],
     workspaces: [firstWorkspace], controlled: [parent], agentRuns: [run] });
   const { container } = render(<App />);
@@ -797,13 +797,72 @@ test('dashboard shortcuts ignore modifiers and open modal dialogs', () => {
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-test('an empty projects folder means no filter', () => {
-  const sample = session('Sample', 'D:/anywhere/else');
+test('settings folders filter the sidebar including subfolders', () => {
   vi.mocked(useCore).mockReturnValue({
-    ...initialDashState, sessions: [sample], agents: [], settings: { ...DEFAULT_SETTINGS, projectsRoot: '' },
+    ...initialDashState, settings: { ...DEFAULT_SETTINGS, sidebarFolders: ['C:/selected', 'D:/other'] },
+    workspaces: [firstWorkspace], sessions: [
+      session('Selected root', 'C:/selected'),
+      session('Selected child', 'c:\\SELECTED\\child'),
+      session('Second selection', '', { workspace: 'D:/other' }),
+      session('Similar path', 'C:/selected-other'),
+      session('Workspace only', firstWorkspace.path),
+    ],
   });
   const { container } = render(<App />);
-  expect(within(container.querySelector('#grid')!).getByText('Sample')).toBeTruthy();
+  for (const area of [within(container.querySelector('aside')!), within(container.querySelector('#grid')!)]) {
+    expect(area.getByText('Selected root')).toBeTruthy();
+    expect(area.getByText('Selected child')).toBeTruthy();
+    expect(area.getByText('Second selection')).toBeTruthy();
+    expect(area.queryByText('Similar path')).toBeNull();
+    expect(area.queryByText('Workspace only')).toBeNull();
+  }
+});
+
+test('empty folder list falls back to workspace folders, then to all', () => {
+  const snapshot = { ...initialDashState, settings: { ...DEFAULT_SETTINGS, sidebarFolders: [] }, sessions: [
+    session('Workspace session', `${firstWorkspace.path}/child`),
+    session('Outside session', secondWorkspace.path),
+  ] };
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, workspaces: [firstWorkspace] });
+  const { container, rerender } = render(<App />);
+  const sidebar = within(container.querySelector('aside')!);
+  expect(sidebar.getByText('Workspace session')).toBeTruthy();
+  expect(sidebar.queryByText('Outside session')).toBeNull();
+  expect(sidebar.getByRole('button', { name: /Workspace folders/ })).toBeTruthy();
+
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  rerender(<App />);
+  expect(sidebar.getByText('Outside session')).toBeTruthy();
+  expect(sidebar.getByRole('button', { name: 'All folders' })).toBeTruthy();
+});
+
+test('sidebar shows the filter source and the hidden count', () => {
+  vi.mocked(useCore).mockReturnValue({
+    ...initialDashState, connected: true, settings: { ...settings, sidebarFolders: ['C:/work/projects', 'D:/selected'] },
+    sessions: [session('Hidden session', 'C:/elsewhere'), session('Visible session', 'C:/work/projects/tool'),
+      session('Closed session', 'C:/elsewhere', { active: false, endedAt: 1 })],
+  });
+  const { container } = render(<App />);
+  const filter = within(container.querySelector('aside')!).getByRole('button', { name: /2 folders.*1 hidden/ });
+  fireEvent.click(filter);
+  expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
+});
+
+test('archived workspaces are not used as fallback folders', () => {
+  const snapshot = { ...initialDashState, settings: { ...DEFAULT_SETTINGS, sidebarFolders: [] }, sessions: [
+    session('Open workspace session', firstWorkspace.path), session('Archived workspace session', secondWorkspace.path),
+  ] };
+  const archivedWorkspace = { ...secondWorkspace, archived: true };
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, workspaces: [firstWorkspace, archivedWorkspace] });
+  const { container, rerender } = render(<App />);
+  const sidebar = within(container.querySelector('aside')!);
+  expect(sidebar.getByText('Open workspace session')).toBeTruthy();
+  expect(sidebar.queryByText('Archived workspace session')).toBeNull();
+
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, workspaces: [archivedWorkspace] });
+  rerender(<App />);
+  expect(sidebar.getByText('Archived workspace session')).toBeTruthy();
+  expect(sidebar.getByRole('button', { name: 'All folders' })).toBeTruthy();
 });
 
 test.each([
@@ -1137,7 +1196,7 @@ test.each([
 ] as const)('external eligibility handles $label', ({ source, provider, reason, blocksHandoff }) => {
   const claude = { ...externalDemo, provider: 'claude' as const, id: 'claude:12345678-1234-1234-1234-123456789abc', ...source };
   vi.mocked(useCore).mockReturnValue({
-    ...externalSnapshot, sessions: [claude], providers: [{
+    ...externalSnapshot, workspaces: [], sessions: [claude], providers: [{
       ...externalSnapshot.providers[0], provider: 'claude', ...provider,
       capabilities: { ...externalTarget.capabilities, permissionModes: [...(provider.capabilities?.permissionModes ?? externalTarget.capabilities.permissionModes)] },
     }],

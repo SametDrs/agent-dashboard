@@ -72,7 +72,7 @@ export interface AgentRunView extends AgentStatusResult {
 
 export interface ServerSettings {
   stuckMinutes: number; limitPct: number; agyIntervalMin: number; agyOnlyWhenRunning: boolean;
-  projectsRoot: string;          // '' = no filter
+  sidebarFolders: string[];     // empty = use open workspace folders, if any
   language: 'en' | 'tr'; statuslineBridge: boolean;
   claudePath: string;            // '' = search PATH; else an absolute path to the claude binary
   codexPath: string;             // same rule for the codex binary
@@ -262,9 +262,31 @@ export interface ControlledSession {
 /** `cli-not-found`: the provider's binary cannot be resolved (`detail` = provider). `unsupported`: outside the provider's capabilities. */
 export type CtlError = 'cli-not-found' | 'invalid-cwd' | 'invalid-input' | 'unknown-session' | 'unknown-workspace'
   | 'ended' | 'spawn-failed' | 'busy' | 'unsupported' | 'confirm-required' | RoleCtlError;
+export const MAX_SIDEBAR_FOLDERS = 50;
+export const MAX_SIDEBAR_FOLDER_LENGTH = 1024;
+
+export function normalizeDirectory(directory: string | null): string {
+  const path = directory?.replaceAll('\\', '/') ?? '';
+  const root = path.match(/^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/i)?.[0] ?? '';
+  const parts: string[] = [];
+  for (const part of path.slice(root.length).split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..' && parts.length && parts.at(-1) !== '..') parts.pop();
+    else if (part !== '..' || !root) parts.push(part);
+  }
+  const normalized = (root && !root.endsWith('/') ? root + '/' : root) + parts.join('/');
+  return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
+}
+
+export function sidebarFolderKey(path: string): string | null {
+  const absolute = /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+(?:[\\/]|$)|\/(?![\\/]))/i;
+  if (path.length > MAX_SIDEBAR_FOLDER_LENGTH || path.includes('\0') || !absolute.test(path)) return null;
+  return normalizeDirectory(path);
+}
+
 export const DEFAULT_SETTINGS: ServerSettings = {
   stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,
-  projectsRoot: '', language: 'en', statuslineBridge: false, claudePath: '', codexPath: '', agyPath: '',
+  sidebarFolders: [], language: 'en', statuslineBridge: false, claudePath: '', codexPath: '', agyPath: '',
   enabledProviders: { claude: true, codex: true, agy: true },
   spawnApprovalMode: 'never', concurrentAgentLimit: 5, nativeSubagents: true,
 };
