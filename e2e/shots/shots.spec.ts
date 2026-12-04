@@ -87,10 +87,15 @@ test('writes every scene at every size and language', async () => {
 
   const expected = SHOT_LANGS.flatMap(lang => scenes.flatMap(({ name }) =>
     SHOT_SIZES.map(size => ({ scene: name, file: fileName(name, size, lang), width: size[0], height: size[1], lang }))));
-  const recorded = JSON.parse(await readFile(index, 'utf8'));
+  const recorded: typeof rows = JSON.parse(await readFile(index, 'utf8'));
   expect(recorded).toEqual(expected.map(row => expect.objectContaining({
     ...row, headerHeight: expect.any(Number), overflowX: expect.any(Boolean), overflowY: expect.any(Boolean),
   })));
+  for (const { scene, file, width, height, headerHeight, overflowX } of recorded) {
+    if (scene !== 'start') continue;
+    expect(overflowX, file).toBe(false);
+    if (width === 1000 && height === 700) expect(headerHeight, file).toBeLessThanOrEqual(0.15 * height);
+  }
   expect((await readdir(out)).filter(file => file.endsWith('.png')).sort()).toEqual(expected.map(row => row.file).sort());
   for (const { file, width, height } of expected) {
     const png = await readFile(path.join(out, file));

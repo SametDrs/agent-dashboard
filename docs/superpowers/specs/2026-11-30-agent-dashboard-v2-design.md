@@ -26,7 +26,7 @@ Başarı ölçütü: Samet bir günlük çalışmayı terminal açmadan bu uygul
 4. **Devret:** "X'e devret" butonu, hedef sağlayıcıda yeni oturum açar ve mevcut konuşmanın özetini ilk mesaj olarak verir.
 5. **Alt ajanlar:** o anki oturumun alt ajan ağacı, sağlayıcıdan bağımsız. Uygulamanın açtığı alt ajanlar kontrol edilebilir; diğerleri salt okunur.
 6. **Diff:** oturumun ve alt ajanların değiştirdiği dosyalar, unified diff.
-7. **Limitler:** üç sağlayıcının limitleri her düzende üst çubukta (v1 kaynakları).
+7. **Limits** for enabled providers stay visible in a compact sidebar block in every layout (v1 sources).
 8. **Düzen:** paneller (Sohbet, Ofis, Diff, Alt ajanlar, Limitler, Terminal) sürükle-bırak ile taşınır, bölünür, sekme olarak birleşir, kapatılır. Hazır şablonlar: **Karma (varsayılan)** — solda sohbet, sağ üstte ofis, sağ altta diff; **Ofis** — tam ekran ofis, masaya/karaktere tıklayınca yandan sohbet/terminal/diff çekmecesi; **Sade** — ofis yok, sohbet + v1 tarzı alt ajan listesi. Kullanıcı kendi düzenini isimle kaydeder; uygulama son düzeni hatırlar.
 9. **Ofis:** ajanları canlı gösteren 2D piksel sahne **ve** düzenleyici: mobilya yerleştirme/taşıma, zemin/duvar, karakter seçimi. İçinde vakit geçirilip düzenlenecek bir yer.
 10. **Roller:** kullanıcının uygulamadan düzenleyebildiği, sağlayıcıdan bağımsız sabit roller (isim, sağlayıcı, model, efor, talimatlar, izinli araçlar, karakter görünümü, ofisteki masa). Hem Samet hem ana ajan iş için rol seçebilir.
@@ -148,9 +148,9 @@ v1 kaynakları: Claude statusline köprüsü (v1 kuralları aynen), Codex rate l
 - **Varlıklar:** önce Samet telifsiz paketlere bakacak; lisans **değiştirme ve dağıtım** izni vermeli (ör. CC0). Bulunamayan kısımlar kendimiz üretilir. Varlıklar tek bir sprite atlası + JSON tanım biçiminde yüklenir, böylece paket değiştirmek kod değiştirmez.
 - Pencere gizli/simge durumunda veya Ofis paneli kapalıyken çizim döngüsü durur.
 
-### 6.9 Düzen sistemi
+### 6.9 Layout system
 
-Docking kütüphanesi (ör. dockview veya flexlayout-react — builder seçer, lisans MIT/uyumlu olmalı). Şablonlar kod içinde tanımlı, kullanıcı düzenleri SQLite'ta. Üst çubuk (çalışma alanı + sağlayıcı sekmeleri, "＋ yeni oturum", üç limit çubuğu) her düzende sabit ve docking dışında. Model/efor seçimi ve "devret" mesaj kutusunda. Panel kapatmak bilgi kaybettirmez (bekleyen onaylar ve alt ajan durumları üst çubukta/sekmelerde görünmeye devam eder).
+Use an MIT-compatible docking library. Templates live in code and user layouts in SQLite. The fixed top bar holds workspace and session tabs, New session, and the layout menu. Compact limits stay visible in the sidebar outside the scrolling session list. The dockable Limits panel holds the detail cards. The composer holds model and effort selection and hand-off. Pending approvals and subagent status remain visible when panels close.
 
 ### 6.10 Kalıcılık
 

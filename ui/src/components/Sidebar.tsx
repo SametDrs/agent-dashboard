@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { APP_NAME } from '@shared/appInfo';
 import { Mascot } from '../mascots';
 import { isLive } from './AgentCard';
+import { LimitCards, type LimitCardsProps } from './LimitCards';
 import { useT } from '../i18n';
 import { activateOnKey, contextColor, formatContext, formatStart, groupSessions, providerName } from './SessionGrid';
 import type { SessionEntry } from './SessionGrid';
@@ -11,6 +12,7 @@ interface SidebarProps {
   active: SessionEntry[];
   selected: string | null;
   connected: boolean;
+  limits: LimitCardsProps;
   onPick: (id: string | null) => void;
   onSettings: () => void;
   showingChat: boolean;
@@ -46,7 +48,7 @@ export function PendingBadge({ count, onOpen }: { count: number; onOpen: () => v
   return <button type="button" className="pendbadge" aria-label={t('sidebar.pending', { n: count })} onClick={onOpen}>⚠ {count}</button>;
 }
 
-export function Sidebar({ active, selected, connected, onPick, onSettings, showingChat }: SidebarProps) {
+export function Sidebar({ active, selected, connected, limits, onPick, onSettings, showingChat }: SidebarProps) {
   const t = useT();
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const activeAgents = active.flatMap(entry => entry.agents);
@@ -91,6 +93,7 @@ export function Sidebar({ active, selected, connected, onPick, onSettings, showi
           </div>
         ))}
       </div>
+      <LimitCards {...limits} variant="compact" />
       <div className="side-foot">
         <button type="button" className="side-btn" onClick={onSettings}>⚙ {t('sidebar.settings')} <kbd>,</kbd></button>
         <div className="ws">{t(connected ? 'sidebar.connected' : 'sidebar.disconnected')}</div>

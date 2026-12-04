@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type { Agent, ControlledSession, LayoutDoc, Session, TemplateId, Workspace, WorkspaceHistoryEntry } from '@shared/types';
 import { formatDuration, isLive } from './components/AgentCard';
-import { LimitCards } from './components/LimitCards';
 import { LayoutMenu, layoutErrorKey } from './components/LayoutMenu';
 import { controlledLinks, projectName, workspaceKey } from './components/SessionGrid';
 import type { SessionEntry } from './components/SessionGrid';
@@ -818,7 +817,7 @@ function AppBody() {
 
   return <>
     <div className="app" ref={background}>
-      <Sidebar active={active} selected={chatId ? null : selected?.session.id ?? null} connected={connected}
+      <Sidebar active={active} selected={chatId ? null : selected?.session.id ?? null} connected={connected} limits={limitCards}
         onPick={pickReader} onSettings={openSettings} showingChat={chatId !== null} />
       <main tabIndex={-1}>
         <div className="dashboard-header">
@@ -828,7 +827,6 @@ function AppBody() {
               workspaceId={workspaceId} sessionId={activeSessionId} sessionPanelMounted={chatPanelMounted} onWorkspace={pickWorkspace}
               onSession={pickSession} onNew={() => changeDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
               onHistory={() => { if (workspace) changeDialog({ type: 'history', workspaceId: workspace.id }); }} />
-            <LimitCards {...limitCards} />
           </div>
           <LayoutMenu layouts={layouts} loadedLayout={layouts.find(layout => layout.id === loadedLayoutId)}
             ready={restored} connected={connected} closedPanels={closedPanels}

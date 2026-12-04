@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6.5 Task 5: compact limits in the sidebar
+
+- `LimitCards` `variant: 'compact'` (one stacked block per enabled provider; reset/source in `title`; agy refresh kept); `Sidebar` hosts it between the scrolling session list and the footer; top bar loses the limit cards and is one row. Spec §2.7 and §6.9 updated (Samet's decision).
+- Shots: `start` headerHeight 86 px at both sizes (Task 1 baseline 315 px at 1000x700, 260 px at 1400x900), no overflow; shots spec asserts header ≤ 15% at 1000x700. Manager read `start-*`: limits visible, list scrolls above them. Note for the design phase: at 1000x700 three no-data blocks leave the session list ~270 px tall; the empty left side of the top bar remains.
+- Writer Codex Sol high. Tests: `LimitCards`, `App` 126 passed; `tsc -b` clean; full shots passed.
+
 ## 2026-12-05 — Phase 6.5 Task 4: model picker in New session
 
 - `NewSession` asks `ctlModelList` per provider and shows a combobox (Samet chose a combobox over the native datalist, whose popup is invisible in screenshots; "if I don't like it we change it"). Free text is sent as typed; list filtered case-insensitively; keyboard navigation; source hint (CLI / cache / static / none) with a refresh button; stale replies ignored; effort list narrowed to the chosen model's efforts.

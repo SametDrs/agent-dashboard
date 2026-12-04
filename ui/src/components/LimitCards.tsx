@@ -31,25 +31,37 @@ interface LimitCardProps {
   provider: Provider;
   subtitle: string;
   rows: [string, LimitWindow | null][];
-  source: ReactNode;
+  source: string;
   sourceTitle?: string;
+  refresh?: ReactNode;
   now: number;
   threshold: number;
+  compact: boolean;
 }
 
-function LimitCard({ provider, subtitle, rows, source, sourceTitle, now, threshold }: LimitCardProps) {
+function LimitCard({ provider, subtitle, rows, source, sourceTitle, refresh, now, threshold, compact }: LimitCardProps) {
   const t = useT();
   const hasData = rows.some(([, window]) => window !== null);
+  const status = sourceTitle ? `${source}\n${sourceTitle}` : source;
   return (
-    <div className={`lim ${provider}`}>
+    <div className={`lim ${provider}`} title={compact ? status : undefined}>
       <Mascot provider={provider} />
-      <div>
-        <h3><b>{providerName[provider]}</b><span>{subtitle}</span></h3>
+      <div className="lim-content">
+        <div className="lim-heading">
+          <h3><b>{providerName[provider]}</b>{!compact && <span>{subtitle}</span>}</h3>
+          {compact && refresh}
+        </div>
         {!hasData ? <p className="lim-empty">{t('limits.noDataYet')}</p> : rows.map(([label, window]) => {
           const used = window?.usedPct;
+          const reset = resetTime(window?.resetsAt ?? null, now, t);
+          let title = window === null ? t('limits.noSource') : undefined;
+          if (compact) {
+            if (window?.resetsAt != null) title = t('limits.resetsIn', { time: reset });
+            title = title ? `${title}\n${status}` : status;
+          }
           return (
-            <div className="row" key={label} title={window === null ? t('limits.noSource') : undefined}>
-              <span>{label}<small>{resetTime(window?.resetsAt ?? null, now, t)}</small></span>
+            <div className="row" key={label} title={title}>
+              <span>{label}{!compact && <small>{reset}</small>}</span>
               <div className="bar">
                 <div style={{ width: `${used ?? 0}%`, background: used !== undefined && used >= threshold ? 'var(--warn)' : `var(--${provider})` }} />
               </div>
@@ -57,13 +69,13 @@ function LimitCard({ provider, subtitle, rows, source, sourceTitle, now, thresho
             </div>
           );
         })}
-        <div className="src" title={sourceTitle}>{source}</div>
+        {!compact && <div className="src" title={sourceTitle}>{source}{refresh && <> {refresh}</>}</div>}
       </div>
     </div>
   );
 }
 
-interface LimitCardsProps {
+export interface LimitCardsProps {
   limits: Limits;
   now: number;
   threshold: number;
@@ -72,31 +84,34 @@ interface LimitCardsProps {
   claudeActive: boolean;
   codexActive: boolean;
   enabledProviders?: ServerSettings['enabledProviders'];
+  variant?: 'detail' | 'compact';
 }
 
-export function LimitCards({ limits, now, threshold, agyIntervalMin, connected, claudeActive, codexActive, enabledProviders }: LimitCardsProps) {
+export function LimitCards({ limits, now, threshold, agyIntervalMin, connected, claudeActive, codexActive, enabledProviders, variant = 'detail' }: LimitCardsProps) {
   const t = useT();
+  const compact = variant === 'compact';
   const { claude, codex, agy } = limits;
   const claudeAge = age(claude.updatedAt, now);
   const codexAge = age(codex.updatedAt, now);
   const agyAge = age(agy.updatedAt, now);
   const codexCurrent = connected && codexActive;
   const agyStale = !connected || agy.error !== null || (agyAge !== null && agyAge >= agyIntervalMin);
+  const agyAgeLabel = agyStale ? staleLabel(agyAge, true, t) : agyAge === null ? '' : t('limits.ago', { m: agyAge });
 
   return (
-    <section className="limits">
-      {enabledProviders?.claude !== false && <LimitCard provider="claude" subtitle="Max" now={now} threshold={threshold}
+    <section className={compact ? 'limits limits-compact' : 'limits'} aria-label={compact ? t('limits.sidebar') : undefined}>
+      {enabledProviders?.claude !== false && <LimitCard provider="claude" subtitle="Max" now={now} threshold={threshold} compact={compact}
         rows={ [[t('limits.fiveHour'), claude.fiveHour], [t('limits.weekly'), claude.weekly]] }
         source={`${t('limits.sourceClaude')}${staleLabel(claudeAge, !connected || !claudeActive, t)}`} />}
-      {enabledProviders?.codex !== false && <LimitCard provider="codex" subtitle="GPT" now={now} threshold={threshold}
+      {enabledProviders?.codex !== false && <LimitCard provider="codex" subtitle="GPT" now={now} threshold={threshold} compact={compact}
         rows={ [[t('limits.fiveHour'), codex.fiveHour], [t('limits.weekly'), codex.weekly]] }
         source={`${t('limits.sourceCodex')}${codexCurrent && codexAge !== null ? t('limits.live') : staleLabel(codexAge, !codexCurrent, t)}`} />}
-      {enabledProviders?.agy !== false && <LimitCard provider="agy" subtitle="Antigravity" now={now} threshold={threshold}
+      {enabledProviders?.agy !== false && <LimitCard provider="agy" subtitle="Antigravity" now={now} threshold={threshold} compact={compact}
         rows={ [[t('limits.geminiFive'), agy.geminiFiveHour], [t('limits.geminiWeek'), agy.geminiWeekly], [t('limits.argonWeek'), agy.argonWeekly]] }
         sourceTitle={agy.error === null ? undefined : agyErrorMessage(agy.error, t)}
-        source={<>{t('limits.sourceAgy')}{agyStale ? staleLabel(agyAge, true, t) : agyAge !== null && t('limits.ago', { m: agyAge })}{' '}
-          <button type="button" aria-label={t('limits.refresh')} disabled={!connected} onClick={() => send({ type: 'refreshAgy' })}
-            style={{ background: 'none', border: 0, color: 'inherit', cursor: 'pointer' }}>⟳</button></>} />}
+        source={`${t('limits.sourceAgy')}${agyAgeLabel}`}
+        refresh={<button type="button" aria-label={t('limits.refresh')} disabled={!connected} onClick={() => send({ type: 'refreshAgy' })}
+          style={{ background: 'none', border: 0, color: 'inherit', cursor: 'pointer' }}>⟳</button>} />}
     </section>
   );
 }

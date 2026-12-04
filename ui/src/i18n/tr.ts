@@ -35,6 +35,7 @@ export const tr: Record<MessageKey, string> = {
   'grid.kTokens': 'k token',
   'grid.empty': 'Bu filtrede ajan yok.',
 
+  'limits.sidebar': 'Kullanım limitleri',
   'limits.fiveHour': '5 saat',
   'limits.weekly': 'Haftalık',
   'limits.geminiFive': 'Gemini 5s',
@@ -43,6 +44,7 @@ export const tr: Record<MessageKey, string> = {
   'limits.noSource': 'kaynak yok',
   'limits.noDataYet': 'Henüz veri yok',
   'limits.refresh': 'Yenile',
+  'limits.resetsIn': '{time} sonra sıfırlanır',
   'limits.resetDays': '{d}g {h}s',
   'limits.resetHours': '{h}s {m}dk',
   'limits.resetMinutes': '{m}dk',

@@ -517,6 +517,27 @@ test('restores the current layout from the snapshot', async () => {
   }
 });
 
+test('top bar has no limit cards; sidebar has them', () => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings });
+  const { container } = render(<App />);
+  const header = within(container.querySelector('.dashboard-header')!);
+  expect(header.queryByText('No data yet')).toBeNull();
+  expect(within(container.querySelector('aside.side')!).getByRole('region', { name: 'Usage limits' })).toBeTruthy();
+});
+
+test('compact limits stay visible with a long session list', () => {
+  const sessions = Array.from({ length: 50 }, (_, index) => session(`Reader ${index}`, 'C:/work/projects/tool'));
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings, sessions });
+
+  const { container } = render(<App />);
+  const sidebar = container.querySelector<HTMLElement>('aside.side')!;
+  const list = sidebar.querySelector('#active')!;
+  const limits = within(sidebar).getByRole('region', { name: 'Usage limits' });
+  expect(list.querySelectorAll('.sess')).toHaveLength(50);
+  expect(list.nextElementSibling).toBe(limits);
+  expect(limits.nextElementSibling).toBe(sidebar.querySelector('.side-foot'));
+});
+
 test('opening Limits after the startup snapshot shows stored windows and updates when missing limits arrive', () => {
   let receive!: (message: ServerMsg) => void;
   const store = createCoreStore({
@@ -533,7 +554,7 @@ test('opening Limits after the startup snapshot shows stored windows and updates
   };
   act(() => receive({ ...layoutSnapshot, type: 'snapshot', currentLayout: { template: 'office' }, limits }));
   expect(layoutDock().getPanel('limits')).toBeUndefined();
-  expect(within(container.querySelector('.dashboard-top')!).getByText('37%')).toBeTruthy();
+  expect(within(container.querySelector('aside.side')!).getByText('37%')).toBeTruthy();
 
   function openLimits() {
     fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
@@ -787,7 +808,7 @@ test('shows only active folder groups and uses workspace when cwd is missing', (
   const sidebar = within(container.querySelector('aside')!);
   const folder = sidebar.getByRole('button', { name: /📁 C:\/work\/projects/ });
 
-  expect(sidebar.queryByRole('heading')).toBeNull();
+  expect(within(container.querySelector<HTMLElement>('aside #active')!).queryByRole('heading')).toBeNull();
   expect(sidebar.queryByText(/Bugün kapanan|Aktif oturumlar|Closed session/)).toBeNull();
   expect(sidebar.getByText('Visible session')).toBeTruthy();
   fireEvent.click(folder);

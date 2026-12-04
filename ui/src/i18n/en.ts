@@ -33,6 +33,7 @@ export const en = {
   'grid.kTokens': 'k tokens',
   'grid.empty': 'No agents in this filter.',
 
+  'limits.sidebar': 'Usage limits',
   'limits.fiveHour': '5 hours',
   'limits.weekly': 'Weekly',
   'limits.geminiFive': 'Gemini 5h',
@@ -41,6 +42,7 @@ export const en = {
   'limits.noSource': 'no source',
   'limits.noDataYet': 'No data yet',
   'limits.refresh': 'Refresh',
+  'limits.resetsIn': 'Resets in {time}',
   'limits.resetDays': '{d}d {h}h',
   'limits.resetHours': '{h}h {m}m',
   'limits.resetMinutes': '{m}m',
