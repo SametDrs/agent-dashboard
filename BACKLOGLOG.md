@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6.5 Task 5 review fixes
+
+- Reviewer Codex Astra medium, 7 findings, all fixed by Codex Sol high: stacked sidebar height capped so the dock keeps space; limits block scrolls internally in short windows (Settings stays visible); Recent folders list bounded; limit cards wait for the first settings snapshot; compact tooltip shows `—` for unknown reset; monospace percent column; long-list test checks computed overflow. Shots gained a 760x500 size (dock height check).
+- Manager read `start-760x500-*` and `start-1000x700-*`: no clipping or overflow; at 760x500 the stacked sidebar leaves the session list one row tall and the dock ~170 px (design-phase note).
+- Tests: `LimitCards`, `App` 127 passed; `tsc -b` clean; full shots passed.
+
 ## 2026-12-05 — Phase 6.5 Task 4 review fixes
 
 - Reviewer Codex Astra medium, 8 findings, all fixed by Codex Sol high: efforts offered are the catalog efforts intersected with what `ctlCreate` accepts (UI only); Enter with nothing highlighted submits; focus leaving the combobox closes it; active option tracked by index; out-of-range cache time is not shown instead of throwing; cache hint says "Saved list" / "Kayıtlı liste"; newsession shots wait for the source hint; unchanged-text test covers trailing space and case.

@@ -175,7 +175,7 @@ export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChild
           </>}
         </div>
       </div>
-      {recent && <div className="workspace-editor" role="group" aria-label={t('workspace.recent')}>
+      {recent && <div className="workspace-editor workspace-recent" role="group" aria-label={t('workspace.recent')}>
         {recent.length === 0 ? <p>{t('workspace.recentEmpty')}</p> : recent.map(folder =>
           <button type="button" className="btn workspace-recent-item" key={folder.id} disabled={disabled}
             onClick={() => void run({ type: 'ctlWorkspaceAdd', path: folder.path })}>

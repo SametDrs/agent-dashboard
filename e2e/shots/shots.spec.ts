@@ -4,7 +4,7 @@ import path from 'node:path';
 import { launchApp } from './launch';
 import { SCENES, resetScene, type Scene } from './scenes';
 
-export const SHOT_SIZES = [[1400, 900], [1000, 700]] as const;
+export const SHOT_SIZES = [[1400, 900], [1000, 700], [760, 500]] as const;
 export const SHOT_LANGS = ['en', 'tr'] as const;
 
 type Lang = typeof SHOT_LANGS[number];
@@ -61,6 +61,10 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
         };
       });
       const file = fileName(scene.name, size, lang);
+      if (scene.name === 'start' && width <= 760) {
+        expect(metrics.overflowY, file).toBe(false);
+        expect(await page.locator('.dock-host').evaluate(dock => dock.clientHeight), file).toBeGreaterThan(0);
+      }
       await page.screenshot({ path: path.join(dir, file), animations: 'disabled', scale: 'css' });
       rows.push({ scene: scene.name, file, width, height, lang, ...metrics });
     }

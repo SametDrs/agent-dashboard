@@ -56,7 +56,7 @@ function LimitCard({ provider, subtitle, rows, source, sourceTitle, refresh, now
           const reset = resetTime(window?.resetsAt ?? null, now, t);
           let title = window === null ? t('limits.noSource') : undefined;
           if (compact) {
-            if (window?.resetsAt != null) title = t('limits.resetsIn', { time: reset });
+            if (window !== null) title = t('limits.resetsIn', { time: reset });
             title = title ? `${title}\n${status}` : status;
           }
           return (
@@ -83,12 +83,14 @@ export interface LimitCardsProps {
   connected: boolean;
   claudeActive: boolean;
   codexActive: boolean;
-  enabledProviders?: ServerSettings['enabledProviders'];
+  /** A null value means the initial settings snapshot has not arrived. */
+  enabledProviders?: ServerSettings['enabledProviders'] | null;
   variant?: 'detail' | 'compact';
 }
 
 export function LimitCards({ limits, now, threshold, agyIntervalMin, connected, claudeActive, codexActive, enabledProviders, variant = 'detail' }: LimitCardsProps) {
   const t = useT();
+  if (enabledProviders === null) return null;
   const compact = variant === 'compact';
   const { claude, codex, agy } = limits;
   const claudeAge = age(claude.updatedAt, now);

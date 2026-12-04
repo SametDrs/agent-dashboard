@@ -805,7 +805,7 @@ function AppBody() {
   }
 
   const limitCards = { limits, now, threshold, agyIntervalMin: settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin,
-    connected, claudeActive, codexActive, enabledProviders };
+    connected, claudeActive, codexActive, enabledProviders: settings ? enabledProviders : null };
   const dockView: DockView = {
     chatId, activeSessionId, chatSession, chatRoot, approvalToShow: restored || !snapshotEpoch ? approvalToShow : null,
     approvalShown, setChatPanelMounted, selected, active, links, today, workspaces,

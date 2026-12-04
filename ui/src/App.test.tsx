@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
 import { useSyncExternalStore } from 'react';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import { createDockview, type DockviewApi } from 'dockview';
 import type { CurrentLayout, LayoutDoc } from '@shared/types';
@@ -525,7 +526,19 @@ test('top bar has no limit cards; sidebar has them', () => {
   expect(within(container.querySelector('aside.side')!).getByRole('region', { name: 'Usage limits' })).toBeTruthy();
 });
 
+function loadDashboardStyles() {
+  const style = document.createElement('style');
+  style.textContent = readFileSync('ui/src/styles.css', 'utf8');
+  document.head.append(style);
+  onTestFinished(() => style.remove());
+}
+
+function verticalOverflow(element: Element) {
+  return getComputedStyle(element).overflowY;
+}
+
 test('compact limits stay visible with a long session list', () => {
+  loadDashboardStyles();
   const sessions = Array.from({ length: 50 }, (_, index) => session(`Reader ${index}`, 'C:/work/projects/tool'));
   vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings, sessions });
 
@@ -534,8 +547,26 @@ test('compact limits stay visible with a long session list', () => {
   const list = sidebar.querySelector('#active')!;
   const limits = within(sidebar).getByRole('region', { name: 'Usage limits' });
   expect(list.querySelectorAll('.sess')).toHaveLength(50);
+  expect(verticalOverflow(list)).toBe('auto');
+  expect(verticalOverflow(sidebar)).toBe('clip');
   expect(list.nextElementSibling).toBe(limits);
   expect(limits.nextElementSibling).toBe(sidebar.querySelector('.side-foot'));
+});
+
+test('waits for the settings snapshot before showing sidebar limits', () => {
+  vi.mocked(useCore).mockReturnValue(initialDashState);
+  const { container, rerender } = render(<App />);
+  const sidebar = within(container.querySelector('aside.side')!);
+  expect(sidebar.queryByRole('region', { name: 'Usage limits' })).toBeNull();
+
+  vi.mocked(useCore).mockReturnValue({
+    ...layoutSnapshot,
+    settings: { ...settings, enabledProviders: { ...settings.enabledProviders, agy: false } },
+  });
+  rerender(<App />);
+  const limits = within(sidebar.getByRole('region', { name: 'Usage limits' }));
+  expect(limits.getAllByRole('heading').map(heading => heading.textContent)).toEqual(['Claude', 'Codex']);
+  expect(limits.queryByRole('button', { name: 'Refresh' })).toBeNull();
 });
 
 test('opening Limits after the startup snapshot shows stored windows and updates when missing limits arrive', () => {
@@ -1655,13 +1686,18 @@ test('new session prefills the selected workspace and keeps Folder editable', as
   expect(screen.getByRole('tab', { name: /Created session/ }).getAttribute('aria-selected')).toBe('true');
 });
 
-test('folder picker and recent actions use workspace commands', async () => {
+test('folder picker and bounded recent list use workspace commands', async () => {
+  loadDashboardStyles();
   vi.mocked(useCore).mockReturnValue({ ...initialDashState, settings, connected: true, workspaces: [firstWorkspace] });
+  const recentFolders = Array.from({ length: 10 }, (_, index) => ({
+    ...secondWorkspace, id: `recent-${index}`, name: `Recent folder ${index}`,
+    path: `/work/${'long-folder-name/'.repeat(20)}${index}`, archived: true,
+  }));
   const pickFolder = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(firstWorkspace.path);
   vi.stubGlobal('core', { pickFolder });
   vi.mocked(request)
     .mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: true, workspaceId: firstWorkspace.id })
-    .mockResolvedValueOnce({ type: 'ctlReply', requestId: 2, ok: true, recentFolders: [{ ...secondWorkspace, archived: true }] })
+    .mockResolvedValueOnce({ type: 'ctlReply', requestId: 2, ok: true, recentFolders })
     .mockResolvedValueOnce({ type: 'ctlReply', requestId: 3, ok: true, workspaceId: secondWorkspace.id });
   render(<App />);
   const add = screen.getByRole('button', { name: 'Add workspace' });
@@ -1672,8 +1708,13 @@ test('folder picker and recent actions use workspace commands', async () => {
   expect(request).toHaveBeenCalledWith({ type: 'ctlWorkspaceAdd', path: firstWorkspace.path });
   fireEvent.click(screen.getByRole('button', { name: 'Recent folders' }));
   expect(request).toHaveBeenCalledWith({ type: 'ctlWorkspaceRecent' });
-  fireEvent.click(await screen.findByRole('button', { name: /Second folder/ }));
-  expect(request).toHaveBeenCalledWith({ type: 'ctlWorkspaceAdd', path: secondWorkspace.path });
+  const recent = await screen.findByRole('group', { name: 'Recent folders' });
+  const recentStyle = getComputedStyle(recent);
+  expect(verticalOverflow(recent)).toBe('auto');
+  expect(recentStyle.maxHeight).not.toMatch(/^(?:none)?$/);
+  expect(within(recent).getAllByRole('button')).toHaveLength(10);
+  fireEvent.click(within(recent).getByRole('button', { name: /Recent folder 9/ }));
+  expect(request).toHaveBeenCalledWith({ type: 'ctlWorkspaceAdd', path: recentFolders[9].path });
 });
 
 test.each([

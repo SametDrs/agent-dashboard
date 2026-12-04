@@ -6,10 +6,10 @@
     --mono:'JetBrains Mono',monospace;
   }
   *{box-sizing:border-box;margin:0;padding:0}
-  body{background:var(--bg);color:var(--text);font:14px/1.45 Inter,system-ui,sans-serif;min-height:100vh}
+  body{background:var(--bg);color:var(--text);font:14px/1.45 Inter,system-ui,sans-serif;min-height:100dvh}
   @keyframes p{50%{opacity:.3}}
   button{font:inherit}
-  .app{display:grid;grid-template-columns:280px 1fr;min-height:100vh}
+  .app{display:grid;grid-template-columns:280px 1fr;min-height:100dvh}
   :is(html,#active,main,.grid,.tbody,.files,.diff)::-webkit-scrollbar{width:6px;height:6px}
   :is(html,#active,main,.grid,.tbody,.files,.diff)::-webkit-scrollbar-track{background:transparent}
   :is(html,#active,main,.grid,.tbody,.files,.diff)::-webkit-scrollbar-thumb{background:var(--line);border-radius:99px}
@@ -20,9 +20,12 @@
   }
 
   /* ---------- sidebar ---------- */
-  aside.side{background:#0e1016;border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow:hidden}
-  .side > :not(#active){flex-shrink:0}
-  .side > #active{flex:1 1 auto;min-height:0;overflow:auto}
+  aside.side{background:#0e1016;border-right:1px solid var(--line);display:flex;flex-direction:column;position:sticky;top:0;height:100dvh;overflow:clip}
+  .side > *{flex-shrink:0}
+  /* Keep space for session scrolling before shrinking the limits block. */
+  .side > #active{flex:1 1 0;min-height:min(3.5rem,12dvh);overflow:auto}
+  .side > #active:empty{min-height:0;padding-block:0}
+  .side > .limits-compact{flex:0 1 auto;min-height:0;max-height:100%;overflow:auto;align-content:start}
   .brand{display:flex;align-items:center;justify-content:space-between;padding:16px 16px 12px}
   .brand b{font-size:15px}
   .live-pill{display:flex;gap:6px;align-items:center;font:11px var(--mono);color:var(--run)}
@@ -54,7 +57,7 @@
   .ws{font:11px var(--mono);color:var(--dim);padding:4px 8px}
 
   /* ---------- main ---------- */
-  main{padding:20px 24px;display:grid;gap:18px;grid-template-rows:auto minmax(0,1fr);min-width:0;height:100dvh;overflow:auto}
+  main{padding:20px 24px;display:grid;gap:18px;grid-template-rows:auto minmax(3rem,1fr);min-width:0;min-height:0;height:100dvh;overflow:auto}
   .limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:12px}
   .limits:empty{display:none}
   .lim{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:grid;grid-template-columns:40px minmax(0,1fr);gap:12px;align-items:start;overflow-wrap:anywhere}
@@ -78,7 +81,8 @@
   .limits-compact .mascot{width:24px;height:24px}
   .limits-compact .mascot svg{width:18px;height:18px}
   .limits-compact :is(.row,.lim-empty){grid-column:1/-1;margin-top:3px}
-  .limits-compact .row{grid-template-columns:minmax(0,88px) minmax(8px,1fr) 4ch;gap:8px;font-size:11px}
+  .limits-compact .row{grid-template-columns:minmax(0,88px) minmax(8px,1fr) max-content;gap:8px;font-size:11px}
+  .limits-compact .row > span:last-child{min-width:4ch;white-space:nowrap}
   .limits-compact .bar{height:4px}
 
   .sesshead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
@@ -254,7 +258,7 @@
   @media (max-width:1100px){.limits{grid-template-columns:1fr}}
   @media (max-width:760px){
     .app{grid-template-columns:1fr}
-    aside.side{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}
+    aside.side{position:static;height:auto;max-height:65dvh;border-right:0;border-bottom:1px solid var(--line)}
     main{padding:16px}
     .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
     .diffwrap{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.files{border-right:0;border-bottom:1px solid #222836;max-height:120px}
@@ -301,6 +305,7 @@
   .workspace-row > .btn,.workspace-actions > .btn{max-width:100%;overflow-wrap:anywhere}
   @container (max-width:34rem){.workspace-row > .workspace-tabs{flex-basis:100%}}
   .workspace-editor{padding:8px;border:1px solid var(--line);border-radius:8px;color:var(--muted)}
+  .workspace-recent{max-height:min(12rem,25dvh);overflow:auto;overscroll-behavior:contain}
   .workspace-rename input{min-width:100px;max-width:100%}
   .workspace-recent-item{min-width:0;max-width:100%;text-align:left;overflow-wrap:anywhere}
   .workspace-recent-item small{display:block;color:var(--muted)}
@@ -361,9 +366,16 @@
   .workspace-chat :is(.chathead,.composer){flex-shrink:0}
   @media (max-width:760px){
     .app{height:100dvh;min-height:0;grid-template-rows:auto minmax(0,1fr)}
-    .side > #active{max-height:25dvh}
     main{height:100%}
     .dock-panel[data-panel="diff"] .diffwrap{grid-template-columns:minmax(0,1fr)}
+  }
+
+  @media (max-width:760px) and (max-height:550px){
+    .brand{padding-block:8px 4px}
+    .side > .sec:not(#active){padding-block:2px}
+    .side-foot{padding-block:4px;gap:2px}
+    .side-btn{padding-block:4px}
+    .side > .limits-compact{padding-block:4px}
   }
 
   /* ---------- controlled sessions: new session and chat ---------- */

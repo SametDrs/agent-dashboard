@@ -54,6 +54,7 @@ test('compact variant shows no-data, stale and threshold states', () => {
   expect(thresholdRow.getAttribute('title')).toContain('source: Claude statusline · last update: 5 min ago');
   expect(thresholdRow.querySelector<HTMLElement>('.bar > div')?.style.background).toBe('var(--warn)');
   const weeklyRow = block.getByText('25%').closest('.row')!;
+  expect(weeklyRow.getAttribute('title')).toContain('Resets in —');
   expect(weeklyRow.querySelector<HTMLElement>('.bar > div')?.style.background).toBe('var(--claude)');
   expect(block.queryByText('30m')).toBeNull();
 
