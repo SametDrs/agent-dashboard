@@ -12,6 +12,7 @@ export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string 
 export type CtlReply = ExternalSessionReplyMsg;
 type ServerCtlReply = Extract<ServerMsg, { type: 'ctlReply' }>;
 type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlExternalResume' | 'ctlExternalHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
+  | 'ctlModelList'
   | 'ctlWorkspaceList' | 'ctlWorkspaceRecent' | 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive'
   | 'ctlWorkspaceHistory' | 'ctlHistoryResume' | 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete' | 'ctlRoleSpawn';
 type WorktreeRequestType = 'ctlAgentWorktreePreview' | 'ctlAgentWorktreeResolve';

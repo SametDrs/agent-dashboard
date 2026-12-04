@@ -1,0 +1,5 @@
+{"dir":"in","msg":{"id":1,"method":"initialize"}}
+{"dir":"out","msg":{"id":1,"result":{"userAgent":"codex-cli/0.172.0"}}}
+{"dir":"in","msg":{"method":"initialized"}}
+{"dir":"in","msg":{"id":2,"method":"model/list"}}
+{"dir":"out","msg":{"id":2,"result":{"data":[{"id":"test-codex","model":"test-codex","displayName":"Test Codex","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}],"isDefault":true},{"id":"test-codex-mini","model":"test-codex-mini","displayName":"Test Codex Mini","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"}],"isDefault":false},{"id":"test-codex-max","model":"test-codex-max","displayName":"Test Codex Max","supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"}],"isDefault":false}],"nextCursor":null}}}

@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6.5 Task 4: model picker in New session
+
+- `NewSession` asks `ctlModelList` per provider and shows a combobox (Samet chose a combobox over the native datalist, whose popup is invisible in screenshots; "if I don't like it we change it"). Free text is sent as typed; list filtered case-insensitively; keyboard navigation; source hint (CLI / cache / static / none) with a refresh button; stale replies ignored; effort list narrowed to the chosen model's efforts.
+- Shots: new `newsession-models` scene (fake Codex with `e2e/fixtures/codex-model-list.ndjson`, 3 synthetic models). Manager reviewed the PNGs: list visible and not clipped in EN/TR at 1000x700 and 1400x900; agy shows "No list available — type a model name".
+- Writer Codex Sol high. Tests: `NewSession`, `App` 140 passed; `tsc -b` clean; full shots passed.
+
 ## 2026-12-05 — Phase 6.5 Task 3 review fixes
 
 - Reviewers: Codex Astra medium (7 findings) and agy Hydrogen high plan mode (6 findings); 10 distinct, all fixed by Codex Sol high.

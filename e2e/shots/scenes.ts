@@ -10,6 +10,9 @@ const newSession = /^(New session|Yeni oturum)$/;
 const layoutButton = (page: Page) => page.getByRole('button', { name: /^(Layout|Yerleşim)$/ });
 
 export async function resetScene(page: Page): Promise<void> {
+  if (await page.getByRole('dialog', { name: newSession }).getByRole('combobox', { expanded: true }).count()) {
+    await page.keyboard.press('Escape');
+  }
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(layoutButton(page)).toHaveAttribute('aria-expanded', 'false');
@@ -43,6 +46,16 @@ export const SCENES: Scene[] = [
   {
     name: 'newsession-codex',
     async run(page) { await pickProvider(page, 'Codex'); },
+  },
+  {
+    name: 'newsession-models',
+    async run(page) {
+      const dialog = await pickProvider(page, 'Codex');
+      await dialog.getByRole('button', { name: /^(Show model options|Model seçeneklerini göster)$/ }).click();
+      const list = dialog.getByRole('listbox');
+      await expect(list).toBeVisible();
+      await expect(list.getByRole('option')).toHaveCount(3);
+    },
   },
   {
     name: 'newsession-agy',

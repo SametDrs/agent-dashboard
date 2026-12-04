@@ -374,6 +374,13 @@
   .newform .r .wide{flex:1 1 12rem}
   .newform .opt{border-bottom:0;justify-content:flex-end;flex-wrap:wrap;margin-top:8px}
   .num.wide{width:100%;flex:1}
+  .new-model-row{display:flex;gap:8px}
+  .new-model-row .wide{min-width:0}
+  .new-model-list{max-height:240px;overflow-y:auto;margin-top:6px;padding:4px;background:var(--panel2);border:1px solid var(--line);border-radius:8px}
+  .new-model-option{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;font-size:12px;overflow-wrap:anywhere;cursor:pointer}
+  .new-model-option:hover,.new-model-option[aria-selected="true"]{background:var(--line)}
+  .new-model-option small{display:block;color:var(--muted);font:11px var(--mono)}
+  .new-model-option .badge{flex:none}
   select{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:5px 8px;font:12px var(--mono)}
   .cerr{color:var(--err);font-size:12px;overflow-wrap:anywhere;margin-top:6px}
   .cerr .linkbtn{margin-left:8px}

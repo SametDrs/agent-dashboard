@@ -59,7 +59,7 @@ export async function launchApp(opts?: { lang?: 'en' | 'tr' }): Promise<{
         GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: gitConfig,
         AD_E2E: '1', AD_E2E_HOME: home, AGENT_DASHBOARD_USER_DATA: userData,
         AD_E2E_CLAUDE_COMMAND: fakeCommand('fakeClaude.mjs', path.join(root, 'core', 'test', 'fixtures', 'claude-stream', 'approval-allow.ndjson')),
-        AD_E2E_CODEX_COMMAND: fakeCommand('fakeJsonRpc.mjs', path.join(replays, 'codex-stop.ndjson')),
+        AD_E2E_CODEX_COMMAND: fakeCommand('fakeJsonRpc.mjs', path.join(replays, 'codex-model-list.ndjson')),
         AD_E2E_AGY_COMMAND: fakeCommand('fakeJsonRpc.mjs', path.join(replays, 'agy-stop.ndjson')),
       },
     });
