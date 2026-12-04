@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type {
   Agent, ChatItem, ClientMsg, ControlledSession, CtlReplyMsg, DailyTokens, EventKind, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
-  AgentRunView, HandoffDoneMsg, RoleView, Workspace, WorktreeReplyMsg,
+  AgentRunView, CurrentLayout, HandoffDoneMsg, LayoutReplyMsg, LayoutView, RoleView, Workspace, WorktreeReplyMsg,
 } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
@@ -19,6 +19,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 /** A command to which the store assigns the requestId. */
 export type CtlRequest = DistributiveOmit<Extract<ClientMsg, { type: RequestType }>, 'requestId'>;
 type WorktreeRequest = DistributiveOmit<Extract<ClientMsg, { type: WorktreeRequestType }>, 'requestId'>;
+type LayoutRequest = DistributiveOmit<Extract<ClientMsg, { type: `ctlLayout${string}` }>, 'requestId'>;
 const requestTimeoutMs = 15_000;
 
 export interface DashState {
@@ -32,6 +33,8 @@ export interface DashState {
   workspaces: Workspace[];
   roles: RoleView[];
   agentRuns: AgentRunView[];
+  layouts: LayoutView[];
+  currentLayout: CurrentLayout | null;
   /** Filled only for sessions the UI subscribed to (chatSubscribe). */
   chat: Record<string, ChatState>;
   connected: boolean;
@@ -55,6 +58,8 @@ export const initialDashState: DashState = {
   workspaces: [],
   roles: [],
   agentRuns: [],
+  layouts: [],
+  currentLayout: null,
   chat: {},
   connected: false,
   snapshotEpoch: 0,
@@ -86,10 +91,11 @@ function withSettingsDefaults(settings: ServerSettings, previous?: ServerSetting
 export function dashReducer(state: DashState, message: ServerMsg): DashState {
   switch (message.type) {
     case 'snapshot': {
-      const { sessions, agents, limits, daily, settings, controlled, providers, workspaces, roles = [], agentRuns = [] } = message;
+      const { sessions, agents, limits, daily, settings, controlled, providers, workspaces, roles = [], agentRuns = [],
+        layouts = [], currentLayout = null } = message;
       // chat is dropped: the new port has no chat subscriptions, the views subscribe again.
       return { ...initialDashState, sessions, agents, limits, daily, settings: withSettingsDefaults(settings),
-        controlled, providers, workspaces, roles, agentRuns, connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
+        controlled, providers, workspaces, roles, agentRuns, layouts, currentLayout, connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
     }
     case 'session':
       return { ...state, sessions: upsert(state.sessions, message.session) };
@@ -115,6 +121,8 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
       return { ...state, workspaces: message.workspaces };
     case 'roles':
       return { ...state, roles: message.roles };
+    case 'layouts':
+      return { ...state, layouts: message.layouts };
     case 'agentRun':
       return { ...state, agentRuns: upsert(state.agentRuns, message.agent) };
     case 'ctl':
@@ -288,7 +296,8 @@ export function createCoreStore(transport: Transport) {
       transport.send(message);
     },
     /** Sends a session command and resolves with its ctlReply (ok or not). Rejects with timeout or disconnected. */
-    request<T extends CtlRequest | WorktreeRequest>(message: T): Promise<T extends WorktreeRequest ? WorktreeReplyMsg : CtlReply> {
+    request<T extends CtlRequest | WorktreeRequest | LayoutRequest>(message: T):
+      Promise<T extends LayoutRequest ? LayoutReplyMsg : T extends WorktreeRequest ? WorktreeReplyMsg : CtlReply> {
       if (!state.connected) return Promise.reject(new Error('disconnected'));
       const requestId = ++lastRequestId;
       const timeout = message.type === 'ctlAgentWorktreeResolve' ? 600_000
@@ -332,6 +341,7 @@ function appStore() {
 export const send = (message: ClientMsg) => appStore().send(message);
 export const request = (message: CtlRequest) => appStore().request(message);
 export const requestWorktree = (message: WorktreeRequest) => appStore().request(message);
+export const requestLayout = (message: LayoutRequest) => appStore().request(message);
 export const onEvent: CoreStore['onEvent'] = notify => appStore().onEvent(notify);
 export const onTerminal: CoreStore['onTerminal'] = notify => appStore().onTerminal(notify);
 export const onHandoffDone: CoreStore['onHandoffDone'] = notify => appStore().onHandoffDone(notify);

@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 6 Task 5: layout menu, saved layouts, restore
+
+- Writer: Codex Sol medium. No separate review (phase-end review covers it).
+- `createLayoutPersister` debounces `ctlLayoutSetCurrent` (500 ms, last write wins) and flushes on `pagehide` and before template/saved-layout loads. The first snapshot decides the start layout; a broken doc applies Mixed with toast `layout.restoreFailed` and keeps saved layouts.
+- Empty-dock reset and "Reset to template" use the last selected template (Mixed by default).
+- Tests: LayoutMenu + coreStore + App + DockHost 150 passed, `tsc -b` clean.
+
 ## 2026-12-04 — Phase 6 Task 4: dock host and panel extraction
 
 - Writer: Codex Sol high. Approval path review runs in parallel with Task 5.

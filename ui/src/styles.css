@@ -245,8 +245,25 @@
   }
 
   /* ---------- workspace and session tabs ---------- */
+  .dashboard-header{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:start}
   .dashboard-top{display:grid;gap:12px;align-items:start;max-height:45dvh;overflow:auto}
   @media (min-width:1560px){.dashboard-top{grid-template-columns:minmax(0,1fr) minmax(620px,1.3fr)}}
+  .layout-menu{position:relative;z-index:2}
+  .layout-menu-popover{position:absolute;top:calc(100% + 6px);right:0;width:min(330px,calc(100vw - 48px));max-height:70dvh;overflow:auto;padding:10px;display:grid;justify-items:start;gap:6px;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 12px 32px #0009}
+  .layout-menu-popover[hidden]{display:none}
+  .layout-menu-popover h3{font:12px var(--mono);color:var(--muted);margin-top:4px}
+  .layout-menu-popover p{font-size:12px}
+  .layout-menu-row{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+  .layout-saved-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;width:100%}
+  .layout-saved-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+  .layout-saved-name[aria-current="true"]{border-color:var(--codex)}
+  .layout-shade{z-index:35}
+  .settings .layout-editor{display:grid;gap:12px;padding-top:14px}
+  .layout-editor label{display:grid;gap:6px}
+  .layout-editor input{width:100%;padding:8px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px}
+  .layout-editor p{overflow-wrap:anywhere}
+  .layout-editor .layout-menu-row{justify-content:flex-end}
+  .layout-error{color:#ff8991}
   .workspace-bar{display:grid;gap:8px;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 10px}
   .workspace-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
   .workspace-tabs{display:flex;align-items:stretch;gap:4px;flex:1 1 150px;min-width:0;overflow-x:auto;padding:3px;scrollbar-width:thin}

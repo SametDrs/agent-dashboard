@@ -1,17 +1,25 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
+import { createDockview, type DockviewApi } from 'dockview';
+import type { CurrentLayout, LayoutDoc } from '@shared/types';
 import type { Agent, AgentRunView, ControlledSession, HandoffDoneMsg, PendingApproval, RoleView, ServerMsg, Session, Workspace } from '@shared/types';
 import { App } from './App';
 import { controlledSession } from './components/testSession';
-import { createCoreStore, initialDashState, onHandoffDone, request, requestWorktree, useCore } from './coreStore';
+import { createCoreStore, initialDashState, onHandoffDone, request, requestLayout, requestWorktree, useCore } from './coreStore';
 import type { CtlReply } from './coreStore';
 import { stubDockSize } from './layout/testDock';
+
+vi.mock('dockview', async importOriginal => {
+  const actual = await importOriginal<typeof import('dockview')>();
+  return { ...actual, createDockview: vi.fn(actual.createDockview) };
+});
 
 vi.mock('./coreStore', async importOriginal => ({
   ...await importOriginal<typeof import('./coreStore')>(),
   useCore: vi.fn(),
   request: vi.fn(),
+  requestLayout: vi.fn(),
   requestWorktree: vi.fn(),
   onHandoffDone: vi.fn(),
 }));
@@ -389,10 +397,141 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.mocked(request).mockReset();
+  vi.mocked(requestLayout).mockReset();
   vi.mocked(requestWorktree).mockReset();
   vi.mocked(onHandoffDone).mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+const savedLayout = { id: 'focus', name: 'Focus', updatedAt: 1 };
+const layoutSnapshot = { ...initialDashState, connected: true, snapshotEpoch: 1, settings, layouts: [savedLayout] };
+const layoutDock = (): DockviewApi => vi.mocked(createDockview).mock.results.at(-1)!.value;
+const currentWrites = () => vi.mocked(requestLayout).mock.calls.map(([message]) => message)
+  .filter(message => message.type === 'ctlLayoutSetCurrent');
+
+function sampleLayout(): LayoutDoc {
+  const element = document.createElement('div');
+  const api = createDockview(element, { createComponent: () => ({ element: document.createElement('div'), init() {} }) });
+  api.layout(1200, 800);
+  api.addPanel({ id: 'chat', component: 'chat' });
+  const doc = { v: 1 as const, dock: { ...api.toJSON() } };
+  api.dispose();
+  return doc;
+}
+
+test('debounces current-layout saves and flushes on pagehide', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(useCore).mockReturnValue({ ...layoutSnapshot, snapshotEpoch: 0 });
+    vi.mocked(requestLayout).mockResolvedValue({ type: 'ctlReply', requestId: 1, ok: true });
+    const { rerender } = render(<App />);
+    act(() => { layoutDock().getPanel('office')!.api.close(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+    expect(currentWrites()).toHaveLength(0);
+    vi.mocked(useCore).mockReturnValue(layoutSnapshot);
+    rerender(<App />);
+    const api = layoutDock();
+    expect(api.getPanel('office')).toBeDefined();
+    for (let i = 0; i < 10; i++) {
+      await act(async () => {
+        api.getPanel('chat')!.group.api.setSize({ width: 450 + i * 10 });
+        await vi.advanceTimersByTimeAsync(20);
+      });
+    }
+    expect(currentWrites()).toHaveLength(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(currentWrites()).toHaveLength(1);
+    expect(currentWrites().at(-1)).toMatchObject({ current: { doc: { dock: api.toJSON() } } });
+    await act(async () => {
+      api.getPanel('office')!.api.close();
+      await vi.advanceTimersByTimeAsync(20);
+    });
+    expect(currentWrites()).toHaveLength(1);
+    fireEvent(window, new Event('pagehide'));
+    expect(currentWrites()).toHaveLength(2);
+    expect(currentWrites().at(-1)).toMatchObject({ current: { doc: { dock: api.toJSON() } } });
+    const trigger = screen.getByRole('button', { name: 'Layout' });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Reopen Office' }), { key: 'Escape' });
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen Office' }));
+    expect(api.getPanel('office')).toBeDefined();
+    const reopened = api.toJSON();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole('button', { name: 'Simple' }));
+    expect(currentWrites()).toHaveLength(3);
+    expect(currentWrites().at(-1)).toMatchObject({ current: { doc: { dock: reopened } } });
+    fireEvent(window, new Event('pagehide'));
+    expect(currentWrites().at(-1)).toEqual({ type: 'ctlLayoutSetCurrent', current: { template: 'simple' } });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('restores the current layout from the snapshot', async () => {
+  const doc = sampleLayout();
+  const cases: { currentLayout: CurrentLayout; ids: string[] }[] = [
+    { currentLayout: { doc }, ids: ['chat'] },
+    { currentLayout: { layoutId: savedLayout.id, doc: { v: 1, dock: {} } }, ids: ['chat'] },
+    { currentLayout: { template: 'simple' }, ids: ['agents', 'chat', 'diff', 'limits'] },
+  ];
+  for (const { currentLayout, ids } of cases) {
+    vi.mocked(useCore).mockReturnValue({ ...layoutSnapshot, snapshotEpoch: 0 });
+    vi.mocked(requestLayout).mockResolvedValue({ type: 'ctlReply', requestId: 1, ok: true, layout: doc });
+    const app = render(<App />);
+    expect(layoutDock().panels).toHaveLength(6);
+    vi.mocked(useCore).mockReturnValue({ ...layoutSnapshot, currentLayout });
+    app.rerender(<App />);
+    await waitFor(() => expect(layoutDock().panels.map(panel => panel.id).sort()).toEqual(ids));
+    if ('layoutId' in currentLayout) {
+      expect(requestLayout).toHaveBeenCalledWith({ type: 'ctlLayoutGet', id: savedLayout.id });
+    }
+    vi.mocked(useCore).mockReturnValue({ ...layoutSnapshot, snapshotEpoch: 2, currentLayout: null });
+    app.rerender(<App />);
+    expect(layoutDock().panels.map(panel => panel.id).sort()).toEqual(ids);
+    fireEvent(window, new Event('pagehide'));
+    expect(currentWrites()).toHaveLength(0);
+    app.unmount();
+  }
+});
+
+test('broken current layout falls back to Mixed', async () => {
+  for (const failLoad of [false, true]) {
+    const doc = failLoad ? sampleLayout() : { v: 1 as const, dock: {} };
+    vi.mocked(useCore).mockReturnValue({ ...layoutSnapshot, snapshotEpoch: 0 });
+    const app = render(<App />);
+    if (failLoad) vi.spyOn(layoutDock(), 'fromJSON').mockImplementationOnce(() => { throw new Error('invalid dock'); });
+    vi.mocked(useCore).mockReturnValue({ ...layoutSnapshot, currentLayout: { doc } });
+    app.rerender(<App />);
+    expect(await screen.findByText('The layout could not be restored. Mixed was applied.')).toBeTruthy();
+    expect(layoutDock().panels).toHaveLength(6);
+    fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
+    expect(screen.getByRole('button', { name: 'Focus' })).toBeTruthy();
+    fireEvent(window, new Event('pagehide'));
+    expect(requestLayout).not.toHaveBeenCalled();
+    app.unmount();
+  }
+});
+
+test('loading a saved layout that was deleted elsewhere shows layout-not-found and keeps the current dock', async () => {
+  vi.mocked(useCore).mockReturnValue(layoutSnapshot);
+  vi.mocked(requestLayout)
+    .mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: true })
+    .mockResolvedValueOnce({ type: 'ctlReply', requestId: 2, ok: false, error: 'layout-not-found' });
+  const { rerender } = render(<App />);
+  act(() => { layoutDock().getPanel('office')!.api.close(); });
+  const before = layoutDock().toJSON();
+  fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Focus' }));
+  vi.mocked(useCore).mockReturnValue({ ...layoutSnapshot, layouts: [] });
+  rerender(<App />);
+  expect(await screen.findByText('This saved layout no longer exists.')).toBeTruthy();
+  expect(requestLayout).toHaveBeenNthCalledWith(1, { type: 'ctlLayoutSetCurrent', current: { doc: { v: 1, dock: before } } });
+  expect(requestLayout).toHaveBeenNthCalledWith(2, { type: 'ctlLayoutGet', id: savedLayout.id });
+  expect(layoutDock().toJSON()).toEqual(before);
 });
 
 test('dashboard shortcuts ignore modifiers and open modal dialogs', () => {

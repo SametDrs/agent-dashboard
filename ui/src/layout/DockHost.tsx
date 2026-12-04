@@ -28,6 +28,7 @@ interface DockHostProps {
   initial: CurrentLayout | null;
   onChange(doc: LayoutDoc): void;
   onReady(api: DockHandle): void;
+  onReset?(): void;
 }
 
 interface PanelMount {
@@ -44,7 +45,7 @@ const components = {
   terminal: PlaceholderPanel,
 };
 
-export function DockHost({ initial, onChange, onReady }: DockHostProps) {
+export function DockHost({ initial, onChange, onReady, onReset }: DockHostProps) {
   const t = useT();
   const container = useRef<HTMLDivElement>(null);
   const handle = useRef<DockHandle>();
@@ -159,7 +160,7 @@ export function DockHost({ initial, onChange, onReady }: DockHostProps) {
     <div className="dock-surface" ref={container} />
     {api && mounts.length === 0 && <div className="dock-empty">
       <p>{t('layout.empty')}</p>
-      <button type="button" className="btn" onClick={() => handle.current?.applyTemplate('mixed')}>{t('layout.reset')}</button>
+      <button type="button" className="btn" onClick={onReset ?? (() => handle.current?.applyTemplate('mixed'))}>{t('layout.reset')}</button>
     </div>}
     <DockApiContext.Provider value={api}>
       {mounts.map(({ id, element }) => {

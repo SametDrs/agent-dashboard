@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
-import type { Agent, ControlledSession, Session, Workspace, WorkspaceHistoryEntry } from '@shared/types';
+import type { Agent, ControlledSession, LayoutDoc, Session, TemplateId, Workspace, WorkspaceHistoryEntry } from '@shared/types';
 import { formatDuration, isLive } from './components/AgentCard';
 import { LimitCards } from './components/LimitCards';
+import { LayoutMenu, layoutErrorKey } from './components/LayoutMenu';
 import { controlledLinks, projectName, workspaceKey } from './components/SessionGrid';
 import type { SessionEntry } from './components/SessionGrid';
 import { parseComposerCommand } from './components/Composer';
@@ -19,10 +20,12 @@ import { WorkspaceHistory } from './components/WorkspaceHistory';
 import { canReviewWorktree, WorktreeReview } from './components/WorktreeReview';
 import { DockContext, type Dialog, type DockView } from './layout/DockContext';
 import { DockHost, type DockHandle } from './layout/DockHost';
+import { createLayoutPersister } from './layout/persist';
+import type { PanelId } from './layout/panels';
 import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
-import { onEvent, onHandoffDone, send, useCore } from './coreStore';
+import { onEvent, onHandoffDone, requestLayout, send, useCore } from './coreStore';
 import { LanguageContext, useT } from './i18n';
-import type { T } from './i18n';
+import type { MessageKey, T } from './i18n';
 import { eventMessage } from './i18n/eventText';
 
 function parentDirectory(cwd: string) {
@@ -117,7 +120,6 @@ type RequestedTab = { type: 'workspace'; id: string } | {
 
 const selectionKey = 'ad-workspace-selection';
 const resumePublicationWaitMs = 2000;
-const ignoreLayoutChange = () => {};
 
 function loadSelection(): WorkspaceSelection {
   try {
@@ -178,7 +180,7 @@ function AppBody() {
   const tRef = useRef(t);
   tRef.current = t;
   const { agents, sessions, limits, daily, settings, connected, snapshotEpoch, controlled, providers: providerInfo, workspaces,
-    roles: storedRoles, agentRuns } = useCore();
+    roles: storedRoles, agentRuns, layouts, currentLayout } = useCore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [childId, setChildId] = useState<string | null>(null);
   const [showReader, setShowReader] = useState(false);
@@ -188,6 +190,18 @@ function AppBody() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [approvalToShow, setApprovalToShow] = useState<DockView['approvalToShow']>(null);
   const dock = useRef<DockHandle>();
+  const firstDockDoc = useRef('');
+  const lastDockDoc = useRef('');
+  const restoreStarted = useRef(false);
+  const layoutReady = useRef(false);
+  const layoutGeneration = useRef(0);
+  const template = useRef<TemplateId>('mixed');
+  const [restored, setRestored] = useState(false);
+  const [loadedLayoutId, setLoadedLayoutId] = useState<string>();
+  const [closedPanels, setClosedPanels] = useState<PanelId[]>([]);
+  const [layoutPersister] = useState(() => createLayoutPersister(current => {
+    void requestLayout({ type: 'ctlLayoutSetCurrent', current }).catch(() => {});
+  }));
   const [historyEntries, setHistoryEntries] = useState<WorkspaceHistoryEntry[]>();
   const background = useRef<HTMLDivElement>(null);
   const historyBackground = useRef<HTMLDivElement>(null);
@@ -200,6 +214,133 @@ function AppBody() {
     clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(''), 2500);
   }, []);
+
+  const syncClosedPanels = useCallback((handle: DockHandle) => {
+    const closed = handle.closedPanels();
+    setClosedPanels(previous => previous.length === closed.length && previous.every((id, index) => id === closed[index])
+      ? previous : closed);
+  }, []);
+
+  const rememberDock = useCallback((handle: DockHandle) => {
+    lastDockDoc.current = JSON.stringify(handle.toDoc());
+    syncClosedPanels(handle);
+  }, [syncClosedPanels]);
+
+  const onDockReady = useCallback((handle: DockHandle) => {
+    dock.current = handle;
+    rememberDock(handle);
+    firstDockDoc.current = lastDockDoc.current;
+  }, [rememberDock]);
+
+  const onLayoutChange = useCallback((doc: LayoutDoc) => {
+    if (dock.current) syncClosedPanels(dock.current);
+    const serialized = JSON.stringify(doc);
+    if (!layoutReady.current || serialized === lastDockDoc.current) return;
+    lastDockDoc.current = serialized;
+    // Uncommitted changes restore from their own document, independently of the saved copy.
+    layoutPersister.schedule({ doc });
+  }, [layoutPersister, syncClosedPanels]);
+
+  const flushLayout = useCallback(() => {
+    // Dockview can deliver its layout event in a microtask after the current UI action.
+    if (layoutReady.current && dock.current) onLayoutChange(dock.current.toDoc());
+    layoutPersister.flush();
+  }, [layoutPersister, onLayoutChange]);
+
+  useLayoutEffect(() => {
+    const handle = dock.current;
+    if (!snapshotEpoch || restoreStarted.current || !handle) return;
+    restoreStarted.current = true;
+    const generation = layoutGeneration.current;
+
+    const finish = () => {
+      rememberDock(handle);
+      layoutReady.current = true;
+      setRestored(true);
+    };
+
+    const broken = () => {
+      handle.applyTemplate('mixed');
+      showToast(tRef.current('layout.restoreFailed'));
+      finish();
+    };
+
+    if (!currentLayout || 'template' in currentLayout) {
+      template.current = currentLayout?.template ?? 'mixed';
+      if (currentLayout || JSON.stringify(handle.toDoc()) !== firstDockDoc.current) handle.applyTemplate(template.current);
+      finish();
+    } else if (currentLayout.layoutId) {
+      const id = currentLayout.layoutId;
+      void requestLayout({ type: 'ctlLayoutGet', id }).then(reply => {
+        if (layoutGeneration.current !== generation) return;
+        if (!reply.ok || !reply.layout || !handle.load(reply.layout)) {
+          broken();
+        } else {
+          setLoadedLayoutId(id);
+          finish();
+        }
+      }, () => { if (layoutGeneration.current === generation) broken(); });
+    } else if (handle.load(currentLayout.doc)) {
+      finish();
+    } else {
+      broken();
+    }
+  }, [currentLayout, snapshotEpoch, rememberDock, showToast]);
+
+  useEffect(() => {
+    window.addEventListener('pagehide', flushLayout);
+    return () => {
+      window.removeEventListener('pagehide', flushLayout);
+      layoutGeneration.current++;
+      layoutReady.current = false;
+      layoutPersister.flush();
+    };
+  }, [flushLayout, layoutPersister]);
+
+  function chooseTemplate(id: TemplateId) {
+    const handle = dock.current;
+    if (!handle) return;
+    flushLayout();
+    if (layoutReady.current) layoutGeneration.current++;
+    handle.applyTemplate(id);
+    rememberDock(handle);
+    template.current = id;
+    setLoadedLayoutId(undefined);
+    if (layoutReady.current) layoutPersister.schedule({ template: id });
+  }
+
+  async function loadSavedLayout(id: string): Promise<MessageKey | null> {
+    const handle = dock.current;
+    if (!handle) return 'layout.loadFailed';
+    const generation = ++layoutGeneration.current;
+    flushLayout();
+    const reply = await requestLayout({ type: 'ctlLayoutGet', id });
+    if (generation !== layoutGeneration.current) return null;
+    if (!reply.ok) return layoutErrorKey(reply.error);
+    if (!reply.layout) return 'layout.loadFailed';
+    flushLayout();
+    if (!handle.load(reply.layout)) return 'layout.loadFailed';
+    rememberDock(handle);
+    setLoadedLayoutId(id);
+    layoutPersister.schedule({ layoutId: id, doc: handle.toDoc() });
+    return null;
+  }
+
+  function savedCurrentLayout(id: string, savedDoc: LayoutDoc) {
+    const doc = dock.current?.toDoc();
+    if (!doc) return;
+    setLoadedLayoutId(id);
+    lastDockDoc.current = JSON.stringify(doc);
+    layoutPersister.schedule(lastDockDoc.current === JSON.stringify(savedDoc) ? { layoutId: id, doc } : { doc });
+  }
+
+  function deletedLayout(id: string) {
+    if (loadedLayoutId !== id || !dock.current) return;
+    const doc = dock.current.toDoc();
+    lastDockDoc.current = JSON.stringify(doc);
+    setLoadedLayoutId(undefined);
+    layoutPersister.schedule({ doc });
+  }
   const projectsRoot = settings?.projectsRoot ?? null;
   const enabledProviders = settings?.enabledProviders ?? DEFAULT_SETTINGS.enabledProviders;
   const providers = useMemo(() => providerInfo.filter(info => info.enabled !== false && enabledProviders[info.provider] !== false),
@@ -576,17 +717,23 @@ function AppBody() {
       <Sidebar active={active} selected={chatId ? null : selected?.session.id ?? null} connected={connected}
         onPick={pickReader} onSettings={openSettings} showingChat={chatId !== null} />
       <main tabIndex={-1}>
-        <div className="dashboard-top">
-          <WorkspaceBar workspaces={workspaces} sessions={visibleSessions} connected={connected}
-            agentRuns={agentRuns} nativeChildren={nativeChildren} enabledProviders={enabledProviders}
-            workspaceId={workspaceId} sessionId={activeSessionId} onWorkspace={pickWorkspace}
-            onSession={pickSession} onNew={() => changeDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
-            onHistory={() => { if (workspace) changeDialog({ type: 'history', workspaceId: workspace.id }); }} />
-          <LimitCards {...limitCards} />
+        <div className="dashboard-header">
+          <div className="dashboard-top">
+            <WorkspaceBar workspaces={workspaces} sessions={visibleSessions} connected={connected}
+              agentRuns={agentRuns} nativeChildren={nativeChildren} enabledProviders={enabledProviders}
+              workspaceId={workspaceId} sessionId={activeSessionId} onWorkspace={pickWorkspace}
+              onSession={pickSession} onNew={() => changeDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
+              onHistory={() => { if (workspace) changeDialog({ type: 'history', workspaceId: workspace.id }); }} />
+            <LimitCards {...limitCards} />
+          </div>
+          <LayoutMenu layouts={layouts} loadedLayout={layouts.find(layout => layout.id === loadedLayoutId)}
+            ready={restored} connected={connected} closedPanels={closedPanels} getDoc={() => dock.current?.toDoc()}
+            onTemplate={chooseTemplate} onReset={() => chooseTemplate(template.current)} onLoad={loadSavedLayout}
+            onReveal={id => dock.current?.reveal(id)} onSaved={savedCurrentLayout} onDeleted={deletedLayout} />
         </div>
         <ComposerStateContext.Provider value={composerState}>
           <DockContext.Provider value={dockView}>
-            <DockHost initial={null} onChange={ignoreLayoutChange} onReady={handle => { dock.current = handle; }} />
+            <DockHost initial={null} onChange={onLayoutChange} onReady={onDockReady} onReset={() => chooseTemplate(template.current)} />
           </DockContext.Provider>
         </ComposerStateContext.Provider>
       </main>

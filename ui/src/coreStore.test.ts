@@ -19,6 +19,16 @@ const snapshot: Extract<ServerMsg, { type: 'snapshot' }> = {
 };
 const line = (seq: number): ConvLine => ({ seq, kind: 'out', text: `l${seq}` } as ConvLine);
 
+test('layout broadcasts replace the saved list and a fresh snapshot replaces both layout fields', () => {
+  const saved = { id: 'focus', name: 'Focus', updatedAt: 1 };
+  const state = dashReducer(initialDashState, { ...snapshot, layouts: [saved], currentLayout: { template: 'office' } });
+  expect(state).toMatchObject({ layouts: [saved], currentLayout: { template: 'office' } });
+  const renamed = { ...saved, name: 'Review' };
+  const updated = dashReducer(state, { type: 'layouts', layouts: [renamed] });
+  expect(updated).toMatchObject({ layouts: [renamed], currentLayout: { template: 'office' } });
+  expect(dashReducer(updated, snapshot)).toMatchObject({ layouts: [], currentLayout: null });
+});
+
 test('agent runs update by id and a new snapshot replaces them', () => {
   const agent: AgentRunView = { id: 'a1', state: 'pending-approval', parentId: 'p1', sessionId: null, workspaceId: 'w1',
     roleId: 'r1', role: 'editor', provider: 'claude', taskPreview: 'Edit docs', updatedAt: 1, result: null, error: null };
