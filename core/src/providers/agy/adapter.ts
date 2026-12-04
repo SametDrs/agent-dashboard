@@ -25,6 +25,7 @@ import {
   type ProviderSession,
   type StartOptions,
 } from '../types'
+import { AGY_MCP_UNAVAILABLE, type AgyMcpUnavailableNotice } from './notices'
 import {
   AGY_MODE_WIRE,
   extractConfigValue,
@@ -977,7 +978,13 @@ function startSession(
 
     if (exitEmitted || closing !== null) return
     settleReadyOk()
-    if (loadedWithoutMcp) emit({ type: 'notice', code: 'warning', detail: 'Dashboard tools are unavailable after agy session/load.' })
+    if (loadedWithoutMcp) {
+      const notice: AgyMcpUnavailableNotice = {
+        type: 'notice', code: 'warning', orchestration: AGY_MCP_UNAVAILABLE,
+        detail: 'Dashboard tools are unavailable after agy session/load.',
+      }
+      emit(notice)
+    }
     const modelCorrected = opts.model !== null && currentModel !== opts.model
     emitInit({
       ...(modelCorrected && { appliedModel: currentModel }),

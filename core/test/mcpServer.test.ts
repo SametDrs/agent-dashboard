@@ -1,11 +1,17 @@
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, request, type IncomingMessage } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { duplexPair, Readable } from 'node:stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { afterEach, expect, test, vi } from 'vitest';
+import { CoreHub } from '../src/hub';
+import * as mcpServer from '../src/mcp/server';
 import { mcpRequestSignal, startSessionMcpServer, type McpLease } from '../src/mcp/server';
+import { memoryClient } from './helpers/memoryClient';
 
 vi.mock('node:http', async importOriginal => {
   const http = await importOriginal<typeof import('node:http')>();
@@ -119,6 +125,69 @@ function watchDisconnect(stream: IncomingMessage) {
   stream.resume();
   return closed;
 }
+
+test('real MCP lease revocation cancels MCP reservations and hub.stop closes the listener', async () => {
+  const leases: McpLease[] = [];
+  const start = startSessionMcpServer;
+  const spy = vi.spyOn(mcpServer, 'startSessionMcpServer').mockImplementation(async register => {
+    const server = await start(register);
+    return { ...server, issue(parentId, generation) {
+      const lease = server.issue(parentId, generation);
+      leases.push(lease);
+      return lease;
+    } };
+  });
+  const home = await mkdtemp(join(tmpdir(), 'dashboard-mcp-hub-'));
+  const helper = join(__dirname, 'helpers', 'fakeClaude.mjs');
+  const fixture = join(__dirname, 'fixtures', 'claude-stream', 'new-session.ndjson');
+  const hub = new CoreHub({ home, dataDir: join(home, 'data'), claudeCommand: [process.execPath, helper, '--fixture', fixture] });
+  const renderer = memoryClient();
+  const snapshot = () => hub.store.snapshot();
+  async function createParent(requestId: number) {
+    renderer.push({ type: 'ctlCreate', requestId, provider: 'claude', cwd: home, model: null, effort: null, permissionMode: 'ask' });
+    let id: string | undefined;
+    await vi.waitFor(() => {
+      const reply = renderer.received.find(message => message.type === 'ctlReply' && message.requestId === requestId);
+      id = reply?.type === 'ctlReply' ? reply.sessionId : undefined;
+      expect(snapshot().controlled).toContainEqual(expect.objectContaining({ id, status: 'idle' }));
+    });
+    return id!;
+  }
+  try {
+    await hub.start();
+    hub.attach(renderer.client);
+    renderer.push({ type: 'settings', settings: { ...snapshot().settings, spawnApprovalMode: 'always' } });
+    const parentId = await createParent(1);
+    const lease = leases[0];
+    const { client } = await connect(lease);
+    try {
+      expect((await client.listTools()).tools).toHaveLength(5);
+      const reply = await client.callTool({ name: 'spawn_agent', arguments: { role: 'reviewer', task: 'Review the patch' } });
+      const agentId = (reply.structuredContent as { id?: string } | undefined)?.id;
+      expect(reply.structuredContent).toEqual({ id: expect.any(String), state: 'pending-approval' });
+      renderer.push({ type: 'ctlRoleSpawn', requestId: 2, sessionId: parentId, role: 'reviewer', task: 'Renderer review' });
+      await vi.waitFor(() => expect(renderer.received).toContainEqual(expect.objectContaining({ type: 'ctlReply', requestId: 2, ok: true })));
+      await lease.revoke();
+      expect(snapshot().controlled).toContainEqual(expect.objectContaining({ id: parentId, orchestration: 'local-server-unavailable' }));
+      expect(snapshot().agentRuns).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: agentId, state: 'cancelled', error: 'cancelled' }),
+        expect.objectContaining({ taskPreview: 'Renderer review', state: 'pending-approval' }),
+      ]));
+    } finally {
+      await client.close();
+    }
+    await createParent(3);
+    const active = leases[1];
+    const listener = listenerFor(active.url);
+    await hub.stop();
+    expect(active.signal.aborted).toBe(true);
+    expect(listener.address()).toBeNull();
+  } finally {
+    spy.mockRestore();
+    await hub.stop();
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
 
 function rawPost(lease: McpLease, headers: string[], body = '') {
   const { pathname, host } = new URL(lease.url);

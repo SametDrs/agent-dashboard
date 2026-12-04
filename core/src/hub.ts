@@ -679,7 +679,10 @@ export class CoreHub {
     signal.throwIfAborted();
     const mcp = await startSessionMcpServer((server, parentId, generation, leaseSignal) => {
       registerAgentTools(server, manager, { parentId, generation }, leaseSignal);
-    }).catch(() => undefined);
+    }).catch(() => {
+      console.warn('Dashboard MCP listener could not bind.');
+      return undefined;
+    });
     if (signal.aborted) {
       await mcp?.close();
       signal.throwIfAborted();

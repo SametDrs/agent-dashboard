@@ -544,11 +544,43 @@ test('publishes orchestration availability and falls back when the MCP listener 
   expect(await waitCtl(client, s => s.id === id && s.status === 'idle')).toMatchObject({ orchestration: 'available' });
   await hub!.stop();
 
-  vi.spyOn(mcpServer, 'startSessionMcpServer').mockRejectedValueOnce(new Error('bind failed'));
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(mcpServer, 'startSessionMcpServer').mockRejectedValueOnce(new Error('bind failed /private folder fixture-secret'));
   await startClaudeHub('new-session.ndjson');
+  expect(log.mock.calls).toEqual([['Dashboard MCP listener could not bind.']]);
+  log.mockRestore();
   const fallback = await connect();
   const fallbackId = await createSession(fallback);
   expect(await waitCtl(fallback, s => s.id === fallbackId && s.status === 'idle')).toMatchObject({ orchestration: 'local-server-unavailable' });
+});
+
+function observeMcpLeases() {
+  const leases: mcpServer.McpLease[] = [];
+  const start = mcpServer.startSessionMcpServer;
+  vi.spyOn(mcpServer, 'startSessionMcpServer').mockImplementation(async register => {
+    const server = await start(register);
+    return { ...server, issue(parentId, generation) {
+      const lease = server.issue(parentId, generation);
+      leases.push(lease);
+      return lease;
+    } };
+  });
+  return leases;
+}
+
+test('agy session/load retires the Dashboard lease and keeps the session usable', async () => {
+  const id = await seedSession(1, 'agy');
+  const leases = observeMcpLeases();
+  const helper = join(__dirname, 'helpers', 'fakeJsonRpc.mjs');
+  const fixture = join(__dirname, 'fixtures', 'agy-acp', 'session-mcp-load.ndjson');
+  hub = new CoreHub({ home, dataDir, agyCommand: [process.execPath, helper, '--fixture', fixture] });
+  await hub.start();
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'ctlSend', requestId: 1, sessionId: id, text: 'Follow up' });
+  expect(await client.next('ctlReply')).toMatchObject({ ok: true });
+  await waitCtl(client, s => s.id === id && s.orchestration === 'unsupported-cli' && s.status === 'idle' && s.live);
+  expect(leases[0].signal.aborted).toBe(true);
 });
 
 test('ctlRoleSpawn validates input and publishes its reservation and approval on reconnect', async () => {
@@ -867,11 +899,11 @@ test('ctlCreate replies cli-not-found when the binary cannot be resolved and the
   expect((await (await connect()).next('snapshot')).controlled).toEqual([]);
 });
 
-async function seedSession(count: number) {
+async function seedSession(count: number, provider: 'claude' | 'agy' = 'claude') {
   const db = openAppDb(dataDir);
   const repo = createSessionRepo(db);
   const id = '00000000-0000-4000-8000-0000000000aa';
-  repo.insert({ id, provider: 'claude', nativeId: id, cwd: home, model: null, effort: null, permissionMode: 'ask',
+  repo.insert({ id, provider, nativeId: id, cwd: home, model: null, effort: null, permissionMode: 'ask',
     parentId: null, title: 'seeded', createdAt: 1, updatedAt: 1, endedAt: null,
     workspaceId: null, handoffSourceSessionId: null });
   for (let seq = 0; seq < count; seq++) repo.appendItem(id, { seq, ts: seq, kind: 'user', text: `m${seq}` });

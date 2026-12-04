@@ -34,31 +34,6 @@ const toolError = z.strictObject({ error: z.enum([
   'cancelled', 'internal',
 ] satisfies AgentToolError[]) });
 
-const REDACTED = '[redacted]';
-
-function clip(text: string, length: number): string {
-  return text.slice(0, length).replace(/[\uD800-\uDBFF]$/u, '');
-}
-
-/** Free-form descriptions and child replies can include CLI diagnostics or copied configuration. */
-function safeText(text: string, length: number): string {
-  const redacted = text
-    .replace(/-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\r\n]*PRIVATE KEY-----|$)/g, REDACTED)
-    .replace(/[a-f0-9]{64}|\b(?:eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?|sk-[\w-]{8,}|gh[pousr]_[\w-]{8,}|github_pat_[\w-]{8,}|xox[baprs]-[\w-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16})\b/gi, REDACTED)
-    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${REDACTED}`)
-    .replace(/\b([\w-]*(?:token|password|secret|api[_-]?key|authorization)[\w-]*["']?\s*[:=]\s*)(?:"[^"\r\n]*(?:"|$)|'[^'\r\n]*(?:'|$)|[^\s,;"'`<>]+)/gi, `$1${REDACTED}`)
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>]+|(?<![\w./\\])(?:[a-z]:[\\/]|\\\\|\/{1,2}(?=[^/\s]))[^\s"'`<>]*/gi, value => {
-      if (!/^https?:\/\//i.test(value)) return REDACTED;
-      const url = URL.parse(value);
-      return !url || url.username || url.password || url.search || url.hash || url.hostname === '127.0.0.1' ? REDACTED : value;
-    });
-  return clip(redacted, length);
-}
-
-function publicStatus(agent: AgentStatusResult): AgentStatusResult {
-  return { ...agent, result: agent.result === null ? null : safeText(agent.result, 4_000) };
-}
-
 type ToolFailure = { error: AgentToolError };
 type ToolEntry = {
   definition: Tool;
@@ -72,6 +47,10 @@ function failure(error: unknown): CallToolResult {
 
 export function registerAgentTools(server: McpServer, manager: SessionManager, caller: McpCaller, leaseSignal: AbortSignal): void {
   const tools = new Map<string, ToolEntry>();
+  const safeText = (text: string, length: number) => manager.redactAgentToolText(caller, text, length);
+  const publicStatus = (agent: AgentStatusResult): AgentStatusResult => ({
+    ...agent, result: agent.result === null ? null : safeText(agent.result, 4_000),
+  });
   function add<I extends z.ZodObject, O extends z.ZodObject>(name: string, description: string, input: I, output: O,
     run: (args: z.output<I>, signal: AbortSignal) => z.input<O> | ToolFailure | Promise<z.input<O> | ToolFailure>) {
     tools.set(name, {
@@ -79,12 +58,12 @@ export function registerAgentTools(server: McpServer, manager: SessionManager, c
         outputSchema: z.toJSONSchema(output) as Tool['outputSchema'] },
       async invoke(args, signal) {
         try {
-          const parsed = input.safeParse(args);
-          if (!parsed.success) return failure('invalid-input');
           if (leaseSignal.aborted) return failure('ended');
           const callerError = manager.agentToolCallerError(caller);
           if (callerError) return failure(callerError);
           if (signal.aborted) return failure('cancelled');
+          const parsed = input.safeParse(args);
+          if (!parsed.success) return failure('invalid-input');
           manager.agentToolsDiscovered(caller);
           const result = await run(parsed.data, signal);
           if ('error' in result && !('id' in result)) return failure(result.error);
@@ -101,7 +80,7 @@ export function registerAgentTools(server: McpServer, manager: SessionManager, c
     const roles = manager.listAgentRoles(caller);
     if (!Array.isArray(roles)) return roles;
     return {
-      roles: roles.filter(role => safeText(role.name, 64) === role.name).sort((a, b) => a.name.localeCompare(b.name)).map(role => ({
+      roles: roles.filter(role => spawnRoleName.safeParse(role.name).success).sort((a, b) => a.name.localeCompare(b.name)).map(role => ({
         name: role.name, provider: role.provider, model: role.model === null ? null : safeText(role.model, 256),
         effort: role.effort === null ? null : safeText(role.effort, 32), workingFolder: role.workingFolder,
         description: safeText(role.instructions.split(/\r\n|[\r\n]/).map(line => line.trim()).find(Boolean) ?? '', 240),

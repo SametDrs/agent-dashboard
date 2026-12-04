@@ -42,7 +42,7 @@ export function validateSessionMcp(mcp: StartOptions['mcp']): void {
 }
 
 /** Filter diagnostics and JSON lines before provider errors can propagate out of an adapter. */
-export function sessionMcpRedactor(mcp: StartOptions['mcp'], configPath?: string) {
+export function sessionMcpRedactor(mcp: Pick<SessionMcp, 'url' | 'bearerToken'> | undefined, configPath?: string) {
   const replacement = '[redacted]'
   const secrets = new Map<string, boolean>()
   const jsonEscape = (text: string) => JSON.stringify(text).slice(1, -1)

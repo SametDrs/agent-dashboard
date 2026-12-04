@@ -346,7 +346,7 @@ it('injects only on verified parent paths', { timeout: T }, async () => {
 it('reports session/load without dashboard tools and omits the orchestration prefix', { timeout: T }, async () => {
   const r = run('session-mcp-load.ndjson', { resume: true, mcp: dashboardMcp, sessionInstructions: 'Test instructions.' })
   await r.next('init')
-  expect(r.events).toContainEqual({ type: 'notice', code: 'warning', detail: expect.stringContaining('session/load') })
+  expect(r.events).toContainEqual({ type: 'notice', code: 'warning', orchestration: 'unsupported-cli', detail: expect.stringContaining('session/load') })
   r.session.send('first')
   await r.next('turn.end')
   expect(r.report().stdin.find(m => m.method === 'session/prompt').params.prompt[0].text).toBe('first')

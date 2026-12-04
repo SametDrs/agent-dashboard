@@ -10,7 +10,9 @@ import type {
   ServerSettings, SpawnError, WorkspaceHistoryEntry,
 } from '../../../shared/types';
 import { createSessionMcp, ORCHESTRATION_INSTRUCTIONS, sessionMcpRedactor } from '../mcp/orchestration';
+import { redactAgentText } from '../mcp/redaction';
 import type { McpLease } from '../mcp/server';
+import { isAgyMcpUnavailableNotice } from '../providers/agy/notices';
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../providers/capabilities';
 import { boundedEditedFiles, NeedsRestartError, type AdapterEvent, type ApprovalAsk, type ProviderAdapter, type ProviderSession, type StartOptions } from '../providers/types';
 import { lineDiff } from '../readers/claude';
@@ -631,6 +633,11 @@ export class SessionManager {
     return after ? { error: after } : roles;
   }
 
+  redactAgentToolText(caller: McpCaller, text: string, length: number): string {
+    const parent = this.sessions.get(caller.parentId);
+    return redactAgentText(text, length, parent?.gen === caller.generation ? parent.mcpLease : undefined);
+  }
+
   getAgentStatus(caller: McpCaller, id: string): AgentStatusResult | AgentToolFailure {
     const error = this.agentToolCallerError(caller);
     if (error) return { error };
@@ -643,9 +650,9 @@ export class SessionManager {
     const initial = this.getAgentStatus(caller, id);
     if (!('id' in initial)) return initial;
     if (requestSignal.aborted) return { error: 'cancelled' };
-    if (this.agentWaiters.has(id)) return { error: 'busy' };
     if (IDLE_AGENT_STATES.has(initial.state)) return { agent: initial, timedOut: false };
-    const delay = Math.min(MAX_AGENT_WAIT_MS, Math.max(0, timeout));
+    if (this.agentWaiters.has(id)) return { error: 'busy' };
+    const delay = timeout > 0 ? Math.min(MAX_AGENT_WAIT_MS, timeout) : 0;
     if (delay === 0) return { agent: initial, timedOut: true };
     const lease = this.sessions.get(caller.parentId)!.mcpLease!;
     const signal = AbortSignal.any([requestSignal, lease.signal]);
@@ -675,20 +682,21 @@ export class SessionManager {
     });
   }
 
-  async sendToAgent(caller: McpCaller, id: string, text: string, signal: AbortSignal): Promise<AgentToolError | null> {
+  async sendToAgent(caller: McpCaller, id: string, text: string, requestSignal: AbortSignal): Promise<AgentToolError | null> {
     if (!spawnTask.safeParse(text).success) return 'invalid-input';
     const error = this.agentToolCallerError(caller);
     if (error) return error;
+    const signal = AbortSignal.any([requestSignal, this.sessions.get(caller.parentId)!.mcpLease!.signal]);
     const run = this.opts.agents?.getOwned(caller.parentId, id);
     if (!run) return 'unknown-agent';
     const child = run.sessionId ? this.sessions.get(run.sessionId) : undefined;
     if (run.state === 'ended' || run.state === 'cancelled') return 'ended';
-    if (!child) return 'agent-not-ready';
+    if (!child) return run.state === 'pending-approval' || run.state === 'starting' ? 'agent-not-ready' : 'ended';
     const invalidFolder = this.currentAgent(child.rec)?.role.workingFolder === 'worktree' ? 'worktree-unavailable' : 'invalid-cwd';
     const ready = (view: AgentRunView | null | undefined): AgentToolError | null => {
-      if (signal.aborted) return 'cancelled';
       const retired = this.agentToolCallerError(caller);
       if (retired) return retired;
+      if (signal.aborted) return 'cancelled';
       if (!view) return 'unknown-agent';
       if (view.state === 'ended' || view.state === 'cancelled' || child.rec.endedAt !== null) return 'ended';
       if (view.state === 'pending-approval' || view.state === 'starting' || child.startingChild ||
@@ -706,13 +714,19 @@ export class SessionManager {
     const sent = this.beforeReopenedStart(child, false, () => this.sendPrompt(child, text, false, () => {
       refused = ready(this.opts.agents?.getOwned(caller.parentId, id));
       return refused ? 'busy' : null;
-    }));
+    }), signal);
     const rejected = typeof sent === 'string' || sent === null ? sent : (await sent)?.error ?? null;
+    if (rejected) {
+      const retired = this.agentToolCallerError(caller);
+      if (retired) return retired;
+      if (signal.aborted) return 'cancelled';
+    }
     if (refused) return refused;
     switch (rejected) {
       case null: return null;
       case 'invalid-cwd': return invalidFolder;
       case 'cli-not-found': return this.disabledProviders.has(child.rec.provider) ? 'provider-disabled' : rejected;
+      case 'unsupported': return 'unsupported-role-policy';
       case 'confirm-required': return 'busy';
       case 'busy': case 'ended': case 'spawn-failed': return rejected;
       default: return 'spawn-failed';
@@ -839,7 +853,7 @@ export class SessionManager {
     const parent = this.sessions.get(parentId);
     if (!parent || parent.gen !== generation || parent.revokedSpawnGeneration === generation) return;
     parent.revokedSpawnGeneration = generation;
-    this.retireMcpLease(parent);
+    this.retireMcpLease(parent, 'local-server-unavailable');
     this.cancelStaleMcpSpawns(parent);
   }
 
@@ -1751,15 +1765,19 @@ export class SessionManager {
     } catch { return null; }
   }
 
-  private beforeReopenedStart(rt: Runtime, confirmed: boolean, run: () => CtlError | null): SessionCommandResult {
+  private beforeReopenedStart(rt: Runtime, confirmed: boolean, run: () => CtlError | null,
+    requestSignal?: AbortSignal): SessionCommandResult {
+    if (requestSignal?.aborted) return 'ended';
     if (rt.status === 'ended' || this.closed || rt.live || !rt.rec.runtime?.reopenPending) return run();
     if (this.reopenChecks.has(rt) || rt.handoff) return 'busy';
     if (!this.workingDirectory(rt.rec)) return 'invalid-cwd';
     const { rec } = rt;
     const { provider, nativeId } = rec;
     const abort = new AbortController();
+    const signal = requestSignal ? AbortSignal.any([abort.signal, requestSignal]) : abort.signal;
     const cancelled = (): CtlFailure | null => {
       if (this.closed) return { error: 'spawn-failed' };
+      if (requestSignal?.aborted) return { error: 'ended' };
       if (abort.signal.aborted) return abort.signal.reason as CtlFailure;
       if (rt.rec !== rec) return { error: 'ended' };
       return null;
@@ -1775,7 +1793,7 @@ export class SessionManager {
         !(provider === 'claude' && liveness === 'live');
       return { liveness: priorWrite ? 'stopped' as const : liveness, mtime };
     };
-    const pending = Promise.resolve().then(async (): Promise<CtlFailure | null> => {
+    const work = Promise.resolve().then(async (): Promise<CtlFailure | null> => {
       await rt.closing;
       const before = cancelled();
       if (before) return before;
@@ -1783,7 +1801,7 @@ export class SessionManager {
       const afterLookup = cancelled();
       if (afterLookup) return afterLookup;
       if (initial?.liveness === 'live') return RUNNING_ELSEWHERE;
-      const foreign = await this.checkForeignProcess(nativeId, abort.signal);
+      const foreign = await this.checkForeignProcess(nativeId, signal);
       const after = cancelled();
       if (after) return after;
       const current = lookup();
@@ -1800,7 +1818,15 @@ export class SessionManager {
         this.saveRuntime(rt);
       }
       return result ? { error: result } : null;
-    }).finally(() => {
+    });
+    let onAbort: (() => void) | undefined;
+    const result = requestSignal ? Promise.race([work, new Promise<CtlFailure>(resolve => {
+      onAbort = () => resolve(cancelled() ?? { error: 'ended' });
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) onAbort();
+    })]) : work;
+    const pending = result.finally(() => {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
       if (this.reopenChecks.get(rt)?.abort === abort) this.reopenChecks.delete(rt);
     });
     this.reopenChecks.set(rt, { abort, pending });
@@ -2677,8 +2703,11 @@ export class SessionManager {
       rt.orchestration = 'checking';
       lease.signal.addEventListener('abort', () => {
         if (rt.mcpLease !== lease) return;
+        delete rt.mcpLease;
+        rt.orchestration = 'local-server-unavailable';
+        if (this.sessions.get(rt.rec.id) !== rt) return;
         this.revokeRoleSpawns(rt.rec.id, generation);
-        if (this.sessions.get(rt.rec.id) === rt && !this.closed) this.publish(rt);
+        if (!this.closed) this.publish(rt);
       }, { once: true });
       options = { ...options, mcp: createSessionMcp(lease), sessionInstructions: ORCHESTRATION_INSTRUCTIONS };
     } else {
@@ -3015,7 +3044,7 @@ export class SessionManager {
         const firstInit = !rt.initSeen;
         rt.initSeen = true;
         // The supported provider startup paths were verified to accept per-session MCP.
-        if (rt.mcpLease) rt.orchestration = 'available';
+        if (rt.mcpLease && !rt.mcpLease.signal.aborted) rt.orchestration = 'available';
         if (!e.resumePending) rt.resuming = false;
         if (e.model !== null) rt.resolvedModel = e.model;
         if (e.models.length > 0) rt.models = e.models.map(m => ({ ...m }));
@@ -3083,7 +3112,10 @@ export class SessionManager {
         const handoffCapture = rt.handoffTurn?.text != null;
         this.activity(rt);
         if (this.closed || rt.gen !== gen) return;
-        if (rt.rec.agentId && !capture) rt.agentReply = clip(e.text, AGENT_RESULT_CAP);
+        if (rt.rec.agentId && !capture) {
+          const parent = rt.rec.parentId === null ? undefined : this.sessions.get(rt.rec.parentId);
+          rt.agentReply = redactAgentText(e.text, AGENT_RESULT_CAP, parent?.mcpLease);
+        }
         if (rt.deltaTimer) clearTimeout(rt.deltaTimer);
         rt.deltaTimer = null;
         rt.deltaText = '';
@@ -3223,8 +3255,8 @@ export class SessionManager {
       case 'notice': {
         if (e.code === 'resumeFailed') this.handleResumeFailure(rt, e);
         else {
-          if (rt.rec.provider === 'agy' && e.code === 'warning' && e.detail === 'Dashboard tools are unavailable after agy session/load.') {
-            this.retireMcpLease(rt, 'unsupported-cli');
+          if (rt.rec.provider === 'agy' && isAgyMcpUnavailableNotice(e)) {
+            this.retireMcpLease(rt, e.orchestration);
             this.cancelStaleMcpSpawns(rt);
             this.publish(rt);
           }
