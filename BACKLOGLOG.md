@@ -2,6 +2,10 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6 Task 6: e2e layout spec
+
+- Writer: Codex Sol medium. `e2e/layout.spec.ts` with the plan's four tests; typechecks, not run (phase-end e2e needs Samet's approval). The dockview sash selector and mouse drop are unverified at runtime.
+
 ## 2026-12-05 — Phase 6 Task 4 review fixes
 
 - Reviewer: Codex Sol high (read-only, 1 high, 5 medium, 6 low). Writer: Codex Sol high. Skipped: the Child-agents reveal finding (the Task 5 layout menu reopens closed panels) and Diff file selection surviving tab switches (low).

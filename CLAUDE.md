@@ -26,6 +26,7 @@ Layout after phase 1 Task 5.
   - `sessions/` — `repo.ts` (`createSessionRepo`: controlled sessions and chat items in `app.db`)
   - `readers/` — `claude`, `codex`, `agy`, `model`, `statusline`
   - `bridge/statusline.ts` — opt-in Claude statusline bridge (install, uninstall, byte-identical restore)
+  - `layouts/` — `repo.ts`, `schema.ts` (named layouts and `layout.current` in `app.db`)
   - `sessions/` — `repo.ts` (controlled sessions + chat items in `app.db`), `manager.ts` (`SessionManager`: status machine, lazy resume, approvals, delta coalescing), `clientMsg.ts` (zod schemas for ctl/chat client messages)
   - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`
 - `core/test/` — Vitest suites and protocol fixtures. `helpers/fakeClaude.mjs` replays `fixtures/claude-stream/`. `helpers/fakeJsonRpc.mjs` replays `fixtures/codex-app-server/` and `fixtures/agy-acp/`. `boundary.test.ts` checks core import boundaries and `acpTypeOnly.test.ts` guards type-only ACP SDK imports.
@@ -36,6 +37,7 @@ Layout after phase 1 Task 5.
 - `ui/src/` — React 18 renderer: `App.tsx`, `coreStore.ts` (state store over `window.core`), `i18n/` (en/tr dictionaries, `useT`), `components/`, `sound.ts`, `mascots`, `styles.css`
   - controlled sessions: `components/NewSession`, `ChatView` (+ `ChatItems`), `Composer`, `BypassConfirm`, `ApprovalCard`; `coreStore` has `controlled`, `chat`, `request()`
   - roles and child agents: `components/RoleSettings`, `RoleLauncher`, `ChildAgentTree`; `coreStore` tracks `roles` and `agentRuns`
+  - layouts: `layout/` (`DockHost` dockview host with portals, `DockContext`/`usePanelVisible`, `panels`, `templates`, `sanitize`, `persist`), `components/panels/` (Chat, Diff, Agents, Limits, Placeholder), `components/LayoutMenu`, `components/approvalState` (approval drafts above the dock)
 - `app/main/` — Electron main: `index.ts` (single instance, quit flow), `coreProcess.ts` (utilityProcess + Job Object, one restart), `window.ts` (sandboxed window, new MessageChannel per load)
 - `app/main/pickFolder.ts` — `pick-folder` IPC handler (top-frame check)
 - `app/preload/index.ts` — builds to CJS `out/preload/index.cjs`; exposes `window.core`
