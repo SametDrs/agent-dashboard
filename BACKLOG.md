@@ -20,7 +20,7 @@
 ## Phase 6 manual smoke (2026-12-05)
 
 - Passed: templates, drag/split/tab/close, saved layouts, language switch. Relaunch restore passed.
-- Fixed (2026-12-05, see BACKLOGLOG): composer menu portal, New session wrap, session cards, chip mascot, limits "No data yet" + agy startup poll. Remaining before `v2` → `main`: rerun `control-multi` + `layout` e2e (approval). Original bug list:
+- Fixed (2026-12-05, see BACKLOGLOG): composer menu portal, New session wrap, session cards, chip mascot, limits "No data yet" + agy startup poll. E2E `control-multi` + `layout` rerun: 29 passed. Phase 6 done; `v2` fast-forwarded to `main`. Next: small phase (screenshot harness first, then model picker for Codex/agy, limits in the sidebar, sidebar filtered by selected folders), then the design phase. Original bug list:
   - Composer `⋯` menu text still overlaps the neighbouring panel (f39b204 moved it right; it must stay inside the Chat panel or render in a portal).
   - New session card: large box buttons squeezed to the right, layout shifts.
   - Active session cards do not resize with their panel.

@@ -7,7 +7,7 @@ Newest first. One entry per finished task: date, task, commit, writer/reviewer, 
 - Samet's Windows smoke (disposable profile): templates, drag/split/tab/close, saved layouts, relaunch restore and language switch passed.
 - Bugs found and fixed (writer Codex Sol high, then medium; manager verified with Playwright screenshots at 1400x900 and 1000x700): composer `⋯` menu now renders in a portal on `document.body`, flips inside the viewport and follows its trigger on scroll/resize (`ui/src/components/ComposerMenu.tsx`); New session controls wrap; active session cards follow the dock width; WorkspaceBar session chip mascot no longer overlaps the name. Limits: empty at startup predates phase 6; agy usage now polls as soon as settings allow (resolved agy binary), Claude limits come from the newest statusline that carries quota data, and empty cards show "No data yet".
 - Manager fixed a Codex test edit in `core/test/hub.test.ts` (statusline mtime set to 1970 fell out of the recent window).
-- Tests: `ui/src` 381 passed; full vitest 1513 passed, 4 skipped, 2 load-related timeouts (`mcpServer`, `sessionManager`) that pass alone (318/318); `tsc -b` and build clean. E2E not rerun after these fixes (needs approval).
+- Tests: `ui/src` 381 passed; full vitest 1513 passed, 4 skipped, 2 load-related timeouts (`mcpServer`, `sessionManager`) that pass alone (318/318); `tsc -b` and build clean. E2E rerun after the fixes (approved): `control-multi` + `layout` 29 passed. Phase 6 done, `v2` fast-forwarded to `main`.
 
 ## 2026-12-05 — Phase 6 e2e run (approved by Samet)
 
