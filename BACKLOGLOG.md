@@ -2,6 +2,11 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6 e2e run (approved by Samet)
+
+- First run: 40 passed, 2 failed. `layout.spec.ts` assumed a two-child horizontal root, but dockview wraps the split in a single-child vertical branch, and it measured panels before the restored dock had mounted; the manager fixed the spec. `control-multi.spec.ts` showed a real regression: the composer `⋯` menu opened leftward out of the Chat panel under the sidebar; `.cmenu-actions` now anchors left.
+- Second run: 42 passed, 5 skipped (real-CLI smoke specs), 0 failed.
+
 ## 2026-12-05 — Phase 6 phase-end review, round B (renderer, preload, main)
 
 - Writer: Codex Sol high. Manager kept the preload `pagehide` port close (Codex had removed it) and made the renderer's `pagehide` layout flush a capturing listener so it runs first; the preload test checks send-before-close.

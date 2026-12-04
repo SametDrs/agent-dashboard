@@ -88,6 +88,16 @@ async function splitRatio(page: Page) {
   return chat.width / (chat.width + agents.width);
 }
 
+// Dockview may wrap the root in single-child branches; find the two-way split that holds Chat.
+function chatSplit(node: SerializedDockview['grid']['root']): number | undefined {
+  if (!Array.isArray(node.data)) return undefined;
+  if (node.data.length === 1) return chatSplit(node.data[0]);
+  if (node.data.length !== 2) return undefined;
+  const [left, right] = node.data;
+  if (!left.size || !right.size || Array.isArray(left.data) || !left.data.views.includes('chat')) return undefined;
+  return left.size / (left.size + right.size);
+}
+
 function hasChatAndDiff(node: SerializedDockview['grid']['root']): boolean {
   return Array.isArray(node.data) ? node.data.some(hasChatAndDiff)
     : node.data.views.includes('chat') && node.data.views.includes('diff');
@@ -118,15 +128,14 @@ test('template switch and relaunch restore the layout', async () => {
 
   await expect.poll(async () => {
     const grid = await persistedGrid(app);
-    const groups = grid?.root.data;
-    if (grid?.orientation !== 'HORIZONTAL' || !Array.isArray(groups) || groups.length !== 2) return Infinity;
-    const [left, right] = groups;
-    if (!left.size || !right.size || Array.isArray(left.data) || !left.data.views.includes('chat')) return Infinity;
-    return Math.abs(left.size / (left.size + right.size) - resized);
+    const split = grid && chatSplit(grid.root);
+    if (!split) return Infinity;
+    return Math.abs(split - resized);
   }).toBeLessThanOrEqual(0.02);
 
   const restored = await relaunch(app, profile);
-  await expect.poll(async () => Math.abs(await splitRatio(restored.page) - resized)).toBeLessThanOrEqual(0.02);
+  // The restored dock mounts after the first snapshot; until then the panels have no box.
+  await expect.poll(async () => Math.abs(await splitRatio(restored.page).catch(() => Infinity) - resized)).toBeLessThanOrEqual(0.02);
   await expect(tab(restored.page, 'Office')).toHaveCount(0);
   await expect(panel(restored.page, 'office')).toHaveCount(0);
 });

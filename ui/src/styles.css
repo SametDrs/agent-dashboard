@@ -405,7 +405,7 @@
   .cspace{flex:1}
   .cmenu{position:relative}
   .cmenu summary{list-style:none;cursor:pointer;padding:4px 10px;color:var(--muted);border:1px solid var(--line);border-radius:8px}
-  .cmenu-actions{position:absolute;z-index:1;right:0;bottom:calc(100% + 6px);display:grid;gap:4px;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:8px;white-space:nowrap}
+  .cmenu-actions{position:absolute;z-index:1;left:0;bottom:calc(100% + 6px);display:grid;gap:4px;padding:4px;background:var(--panel);border:1px solid var(--line);border-radius:8px;white-space:nowrap}
   .cmenu-actions .btn{text-align:left}
 
   /* ---------- approvals ---------- */
