@@ -5,6 +5,7 @@ import { AgyUsagePoller, runAgyUsage } from './agyUsage';
 import { installBridge, uninstallBridge } from './bridge/statusline';
 import { DailyTokens } from './daily';
 import { openAppDb, type AppDb } from './db';
+import { createLayoutRepo, LayoutError, type LayoutRepo } from './layouts/repo';
 import { createWorktreeSessionLinker } from './linking';
 import { startSessionMcpServer, type SessionMcpServer } from './mcp/server';
 import { registerAgentTools } from './mcp/tools';
@@ -57,6 +58,7 @@ const maxSubscriptions = 64;
 const recentFolderLimit = 10;
 type WorkspaceCommand = Extract<CtlClientMsg, { type: `ctlWorkspace${string}` | 'ctlHistoryResume' }>;
 type RoleCommand = Extract<CtlClientMsg, { type: 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete' }>;
+type LayoutCommand = Extract<CtlClientMsg, { type: `ctlLayout${string}` }>;
 
 function lowerBound(lines: ConvLine[], seq: number) {
   let lo = 0, hi = lines.length;
@@ -99,6 +101,7 @@ export class CoreHub {
   private readonly worktreeRunPaths = new Map<string, string>();
   private linkWorktreeSession = createWorktreeSessionLinker([]);
   private roles: RoleRepo | undefined;
+  private layouts: LayoutRepo | undefined;
   private daily: DailyTokens | undefined;
   private watcher: DashboardWatcher | undefined;
   private agyPolling: { poller: AgyUsagePoller; abort: AbortController } | undefined;
@@ -137,6 +140,7 @@ export class CoreHub {
       () => this.daily?.last7(localDay(Date.now())) ?? [], () => this.manager?.list() ?? [], () => this.providerInfos(),
       () => this.listWorkspaces(true), providers => this.roleViews(providers),
       () => this.manager?.listAgentRuns() ?? [],
+      () => this.layouts?.list() ?? [], () => this.layouts?.getCurrent() ?? null,
     );
   }
 
@@ -524,6 +528,42 @@ export class CoreHub {
     return { ...reply, ok: true, roleId };
   }
 
+  private layoutReply(msg: LayoutCommand): Extract<ServerMsg, { type: 'ctlReply' }> {
+    const reply = { type: 'ctlReply', requestId: msg.requestId } as const;
+    const repo = this.layouts!;
+    let layoutId: string | undefined;
+    try {
+      switch (msg.type) {
+        case 'ctlLayoutGet': {
+          const layout = repo.get(msg.id);
+          return layout ? { ...reply, ok: true, layout } : { ...reply, ok: false, error: 'layout-not-found' };
+        }
+        case 'ctlLayoutSetCurrent':
+          repo.setCurrent(msg.current);
+          return { ...reply, ok: true };
+        case 'ctlLayoutSave':
+          layoutId = repo.save(msg.id, msg.name, msg.doc).id;
+          break;
+        case 'ctlLayoutRename':
+          repo.rename(msg.id, msg.name);
+          break;
+        case 'ctlLayoutDelete':
+          repo.delete(msg.id);
+          break;
+      }
+    } catch (error) {
+      if (error instanceof LayoutError) return { ...reply, ok: false, error: error.code };
+      console.error(`CoreHub: ${msg.type} failed:`, error);
+      return { ...reply, ok: false, error: 'invalid-input' };
+    }
+    try {
+      this.broadcast({ type: 'layouts', layouts: repo.list() });
+    } catch (error) {
+      console.error('CoreHub: layout publication failed:', error);
+    }
+    return { ...reply, ok: true, ...(layoutId !== undefined && { layoutId }) };
+  }
+
   private receiveCtl(client: CoreClient, msg: CtlClientMsg) {
     const manager = this.manager!;
     // Only ctl requests get a ctlReply; chat messages answer with chat pages.
@@ -557,6 +597,13 @@ export class CoreHub {
     };
     try {
       switch (msg.type) {
+        case 'ctlLayoutGet':
+        case 'ctlLayoutSave':
+        case 'ctlLayoutRename':
+        case 'ctlLayoutDelete':
+        case 'ctlLayoutSetCurrent':
+          answer(this.layoutReply(msg));
+          return;
         case 'ctlRoleList':
         case 'ctlRoleSave':
         case 'ctlRoleDelete':
@@ -723,6 +770,7 @@ export class CoreHub {
     this.db = openAppDb(this.dataDir);
     this.workspaces = createWorkspaceRepo(this.db);
     this.roles = createRoleRepo(this.db);
+    this.layouts = createLayoutRepo(this.db);
     this.settings = loadSettings(this.db);
     this.bridgeWanted = this.settings.statuslineBridge;
     const agents = createAgentRepo(this.db);

@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 6 Task 2: layout storage in core
+
+- Writer: Codex Sol medium (two runs: the first stopped on `store.ts` scope and the migration number). Manager added `layouts`/`currentLayout` to two UI snapshot fixtures. No separate review (not critical).
+- Migration is v7 → v8, not the plan's 8 → 9 (the checkout was at v7). Recorded in `CONST.md`.
+- Names are compared case-insensitively in JS under `BEGIN IMMEDIATE`, because SQLite NOCASE covers ASCII only.
+- Tests: layoutRepo + db + hub 87 passed, coreStore 30 passed, `tsc -b` clean.
+
 ## 2026-12-04 — Phase 6 Task 1: phase 5 smoke follow-ups
 
 - Plan written: `docs/superpowers/plans/2026-12-04-v2-phase6-layout.md` (6 tasks, dockview 8.11.1).

@@ -35,6 +35,10 @@ const migrations: (string | ((db: DatabaseSync) => void))[] = [
   CREATE INDEX agent_runs_parent_id ON agent_runs (parent_id, id);
   CREATE INDEX controlled_sessions_parent_ended ON controlled_sessions (parent_id, ended_at);`,
   migrateAgentWorktrees,
+  `CREATE TABLE layouts (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, json TEXT NOT NULL,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+  CREATE UNIQUE INDEX layouts_name ON layouts (name COLLATE NOCASE);`,
 ];
 
 function migrateAgentWorktrees(db: DatabaseSync): void {

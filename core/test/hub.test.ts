@@ -1665,3 +1665,42 @@ test('broadcasts a request-less automatic hand-off after publishing the ended so
   const manager = (hub as unknown as { manager: SessionManager }).manager;
   expect(manager.page(done.targetSessionId!, null).items).toContainEqual(expect.objectContaining({ kind: 'user', text: expect.stringContaining('Keep this prompt') }));
 }, 15_000);
+
+test('hub broadcasts layouts after save/rename/delete and includes them in the snapshot', async () => {
+  await startHub();
+  const client = await connect();
+  expect(await client.next('snapshot')).toMatchObject({ layouts: [], currentLayout: null });
+  const doc = { v: 1, dock: { arbitrary: ['opaque'] } } as const;
+  client.send({ type: 'ctlLayoutSave', requestId: 1, id: null, name: 'Office', doc });
+  const saved = await client.next('ctlReply');
+  expect(saved).toEqual({ type: 'ctlReply', requestId: 1, ok: true, layoutId: expect.any(String) });
+  const id = saved.layoutId!;
+  expect((await client.next('layouts')).layouts).toEqual([{ id, name: 'Office', updatedAt: expect.any(Number) }]);
+
+  client.send({ type: 'ctlLayoutGet', requestId: 2, id });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: true, layout: doc });
+  const current = { layoutId: id, doc };
+  client.send({ type: 'ctlLayoutSetCurrent', requestId: 3, current });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 3, ok: true });
+  expect(client.inbox.some(message => message.type === 'layouts')).toBe(false);
+
+  const observer = await connect();
+  const snapshot = await observer.next('snapshot');
+  expect(snapshot.layouts).toEqual([{ id, name: 'Office', updatedAt: expect.any(Number) }]);
+  expect(snapshot.currentLayout).toEqual(current);
+
+  client.send({ type: 'ctlLayoutRename', requestId: 4, id, name: 'Work' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: true });
+  expect((await observer.next('layouts')).layouts).toEqual([{ id, name: 'Work', updatedAt: expect.any(Number) }]);
+  client.send({ type: 'ctlLayoutDelete', requestId: 5, id });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 5, ok: true });
+  expect((await observer.next('layouts')).layouts).toEqual([]);
+  client.send({ type: 'ctlLayoutGet', requestId: 6, id });
+  expect(await client.next('ctlReply')).toEqual({
+    type: 'ctlReply', requestId: 6, ok: false, error: 'layout-not-found',
+  });
+  client.send({ type: 'ctlLayoutSave', requestId: 7, id: null, name: 'Bad\tname', doc });
+  expect(await client.next('ctlReply')).toEqual({
+    type: 'ctlReply', requestId: 7, ok: false, error: 'layout-name-invalid',
+  });
+});

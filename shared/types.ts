@@ -89,9 +89,16 @@ export type EventText =
   | { k: 'limit'; window: LimitKey; pct: number };
 /** Stable value of `Limits.agy.error` when the /usage output lacks the Gemini windows. */
 export const AGY_INCOMPLETE = 'agy:incomplete';
+export type TemplateId = 'mixed' | 'office' | 'simple';
+export interface LayoutDoc { v: 1; dock: Record<string, unknown> }
+export interface LayoutView { id: string; name: string; updatedAt: number }
+export type CurrentLayout = { template: TemplateId } | { layoutId?: string; doc: LayoutDoc };
+export type LayoutCtlError = 'layout-name-invalid' | 'layout-name-taken' | 'layout-too-large' | 'layout-limit' | 'layout-not-found';
+
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings;
-      controlled: ControlledSession[]; providers: ProviderInfo[]; workspaces: Workspace[]; roles?: RoleView[]; agentRuns: AgentRunView[] }
+      controlled: ControlledSession[]; providers: ProviderInfo[]; workspaces: Workspace[]; roles?: RoleView[]; agentRuns: AgentRunView[];
+      layouts: LayoutView[]; currentLayout: CurrentLayout | null }
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
   | { type: 'event'; kind: EventKind; msg: string /* JSON of EventText */; agentId: string | null }
@@ -104,6 +111,7 @@ export type ServerMsg =
   | { type: 'providers'; providers: ProviderInfo[] }
   | { type: 'workspaces'; workspaces: Workspace[] }
   | { type: 'roles'; roles: RoleView[] }
+  | { type: 'layouts'; layouts: LayoutView[] }
   | { type: 'agentRun'; agent: AgentRunView }
   // Controlled sessions (phase 2). `ctl` carries the full current state of one session.
   | { type: 'ctl'; session: ControlledSession }
@@ -112,6 +120,7 @@ export type ServerMsg =
   // Accumulated partial text of the current assistant message; '' clears it. Never persisted.
   | { type: 'chatDelta'; sessionId: string; text: string }
   | HandoffDoneMsg
+  | LayoutReplyMsg
   | WorktreeReplyMsg;
 
 export interface CtlReplyMsg<ErrorCode extends string = CtlError> {
@@ -119,11 +128,13 @@ export interface CtlReplyMsg<ErrorCode extends string = CtlError> {
   ok: boolean; error?: ErrorCode;
   workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[]; history?: WorkspaceHistoryEntry[];
   roleId?: string; roles?: RoleView[]; agentId?: string;
+  layoutId?: string; layout?: LayoutDoc;
   preview?: WorktreePreview; conflictPaths?: string[];
   /** Spawn refusals outside the generic control error vocabulary carry their precise code here. */
   spawnError?: SpawnError;
 }
 export type WorktreeReplyMsg = CtlReplyMsg<CtlError | WorktreeError>;
+export type LayoutReplyMsg = CtlReplyMsg<LayoutCtlError | 'invalid-input'>;
 export type RoleCtlError = 'unknown-role' | 'role-name-taken';
 /** Server-initiated recovery has no client request ID (client IDs are non-negative). */
 export const SELF_HANDOFF_REQUEST_ID = -1;
@@ -146,6 +157,11 @@ export type ClientMsg =
   | { type: 'ctlRoleSave'; requestId: number; id: string | null; role: RoleInput }
   | { type: 'ctlRoleDelete'; requestId: number; id: string }
   | { type: 'ctlRoleSpawn'; sessionId: string; role: string; task: string; requestId: number }
+  | { type: 'ctlLayoutGet'; requestId: number; id: string }
+  | { type: 'ctlLayoutSave'; requestId: number; id: string | null; name: string; doc: LayoutDoc }
+  | { type: 'ctlLayoutRename'; requestId: number; id: string; name: string }
+  | { type: 'ctlLayoutDelete'; requestId: number; id: string }
+  | { type: 'ctlLayoutSetCurrent'; requestId: number; current: CurrentLayout }
   | { type: 'ctlAgentWorktreePreview'; requestId: number; agentId: string }
   | { type: 'ctlAgentWorktreeResolve'; requestId: number; agentId: string; revision?: string; action: WorktreeAction }
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.

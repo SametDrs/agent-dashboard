@@ -10,6 +10,7 @@ type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
 /** Timeline of one subscribed controlled session. */
 export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string }
 export type CtlReply = CtlReplyMsg;
+type ServerCtlReply = Extract<ServerMsg, { type: 'ctlReply' }>;
 type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlExternalResume' | 'ctlExternalHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
   | 'ctlWorkspaceList' | 'ctlWorkspaceRecent' | 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive'
   | 'ctlWorkspaceHistory' | 'ctlHistoryResume' | 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete' | 'ctlRoleSpawn';
@@ -164,7 +165,7 @@ export function createCoreStore(transport: Transport) {
   const pendingOlder = new Map<number, string>();
   const pendingChatOlder = new Map<number, string>();
   const pendingRequests = new Map<number, {
-    resolve: (reply: WorktreeReplyMsg) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; handoffSource?: string;
+    resolve: (reply: ServerCtlReply) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; handoffSource?: string;
   }>();
   const acceptedHandoffs = new Map<number, string>();
   // Completion is broadcast across ports, so each store needs its own request ID range.
@@ -300,7 +301,7 @@ export function createCoreStore(transport: Transport) {
         const handoffSource = message.type === 'ctlHandoff' ? message.sessionId
           : message.type === 'ctlExternalHandoff' ? message.targetId : undefined;
         // Each request ID keeps its original command and accepts that command's reply vocabulary.
-        pendingRequests.set(requestId, { resolve: resolve as (reply: WorktreeReplyMsg) => void, reject, timer, handoffSource });
+        pendingRequests.set(requestId, { resolve: resolve as (reply: ServerCtlReply) => void, reject, timer, handoffSource });
         transport.send({ ...message, requestId });
       });
     },
