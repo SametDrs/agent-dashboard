@@ -45,6 +45,7 @@ const schemas = {
   ctlAgentWorktreePreview: z.strictObject({ type: z.literal('ctlAgentWorktreePreview'), agentId: roleId, requestId }),
   ctlAgentWorktreeResolve: z.strictObject({ type: z.literal('ctlAgentWorktreeResolve'), agentId: roleId, requestId,
     revision: z.string().regex(/^[a-f0-9]{64}$/u).optional(), action: z.enum(['merge', 'discard']) }),
+  ctlModelList: z.object({ type: z.literal('ctlModelList'), requestId, provider, refresh: z.boolean().optional() }),
   ctlWorkspaceList: z.object({ type: z.literal('ctlWorkspaceList'), requestId }),
   ctlWorkspaceRecent: z.object({ type: z.literal('ctlWorkspaceRecent'), requestId }),
   ctlWorkspaceAdd: z.object({ type: z.literal('ctlWorkspaceAdd'), requestId, path: folderPath }),

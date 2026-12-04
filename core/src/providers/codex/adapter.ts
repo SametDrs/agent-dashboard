@@ -148,6 +148,23 @@ function childEnv(mcp: StartOptions['mcp']): NodeJS.ProcessEnv {
   return env
 }
 
+export function spawnCodex(cmd: Command, cwd: string, mcp?: StartOptions['mcp']) {
+  const args = [...cmd.prefixArgs, 'app-server']
+  if (mcp) {
+    const server = `mcp_servers.${mcp.name}`
+    // TODO: Verify the token is excluded from shell child environments on Codex 0.172.0.
+    args.push('-c', `${server}.url=${JSON.stringify(mcp.url)}`,
+      '-c', `${server}.bearer_token_env_var=${JSON.stringify(MCP_TOKEN_ENV)}`,
+      '-c', `shell_environment_policy.exclude=${JSON.stringify([MCP_TOKEN_ENV])}`)
+  }
+  const child = spawn(cmd.command, args, {
+    cwd, env: childEnv(mcp), stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true,
+    detached: process.platform !== 'win32',
+  })
+  trackProcessTree(child)
+  return child
+}
+
 function isMode(mode: PermissionMode): mode is keyof typeof policies {
   return mode === 'ask' || mode === 'bypass'
 }
@@ -743,19 +760,7 @@ function startSession(
   })
 
   try {
-    const args = [...cmd.prefixArgs, 'app-server']
-    if (mcp) {
-      const server = `mcp_servers.${mcp.name}`
-      // TODO: Verify the token is excluded from shell child environments on Codex 0.172.0.
-      args.push('-c', `${server}.url=${JSON.stringify(mcp.url)}`,
-        '-c', `${server}.bearer_token_env_var=${JSON.stringify(MCP_TOKEN_ENV)}`,
-        '-c', `shell_environment_policy.exclude=${JSON.stringify([MCP_TOKEN_ENV])}`)
-    }
-    child = spawn(cmd.command, args, {
-      cwd: opts.cwd, env: childEnv(mcp), stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true,
-      detached: process.platform !== 'win32',
-    })
-    trackProcessTree(child)
+    child = spawnCodex(cmd, opts.cwd, mcp)
     child.once('spawn', begin)
     child.once('exit', onExit)
     child.once('close', onClose)

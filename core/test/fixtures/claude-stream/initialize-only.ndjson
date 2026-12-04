@@ -1,0 +1,2 @@
+{"dir":"in","msg":{"type":"control_request","request_id":"init-1","request":{"subtype":"initialize"}}}
+{"dir":"out","msg":{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{"models":[{"value":"test-claude","displayName":"Test Claude","supportedEffortLevels":["low","high"],"isDefault":true}]}}}}

@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdir, readdir, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import type { ModelOption } from '../../../../shared/types'
 import { isDashboardTool, prepareSessionPrompt, sessionMcpRedactor, validateSessionMcp } from '../../mcp/orchestration'
 import { killProcessTree, trackProcessTree } from '../processTree'
 import { StringDecoder } from 'node:string_decoder'
@@ -58,6 +59,7 @@ const WIRE_PERMISSION_MODE: Record<string, PermissionMode> = {
 
 /** Env keys removed from the child env: the first two make `claude` refuse to start inside a Claude Code session. */
 const DROPPED_ENV = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'ELECTRON_RUN_AS_NODE']
+const STREAM_ARGS = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose']
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -209,10 +211,7 @@ export function buildClaudeArgs(opts: StartOptions, mcpConfigPath?: string): str
   // Claude always runs with an id the manager picked (capabilities.chooseSessionId).
   if (opts.sessionId === null) throw new Error('claude adapter: sessionId must be a UUID')
   const args = [
-    '-p',
-    '--input-format', 'stream-json',
-    '--output-format', 'stream-json',
-    '--verbose',
+    ...STREAM_ARGS,
     '--include-partial-messages',
     '--permission-prompts', 'host',
     // Required in addition to `--permission-prompts host`, otherwise no can_use_tool request is sent.
@@ -261,6 +260,15 @@ function childEnv(): NodeJS.ProcessEnv {
   return env
 }
 
+export function spawnClaude(cmd: { command: string; prefixArgs: string[] }, cwd: string, args = STREAM_ARGS) {
+  const child = spawn(cmd.command, [...cmd.prefixArgs, ...args], {
+    cwd, env: childEnv(), stdio: ['pipe', 'pipe', 'pipe'], shell: false, windowsHide: true,
+    detached: process.platform !== 'win32',
+  })
+  trackProcessTree(child)
+  return child
+}
+
 /** Text of a tool_result `content`: a string, or the joined `text` of its text items. */
 function resultText(content: unknown): string {
   if (typeof content === 'string') return content
@@ -281,16 +289,18 @@ function resultText(content: unknown): string {
   }
 }
 
-function parseModels(response: unknown): { value: string; label: string }[] {
+export function parseClaudeModels(response: unknown): ModelOption[] {
   const list = response && typeof response === 'object' ? (response as { models?: unknown }).models : undefined
   if (!Array.isArray(list)) return []
-  const out: { value: string; label: string }[] = []
+  const out: ModelOption[] = []
   for (const m of list) {
     if (!m || typeof m !== 'object') continue
-    const value = (m as { value?: unknown }).value
-    const label = (m as { displayName?: unknown }).displayName
+    const { value, displayName, supportedEffortLevels, isDefault } = m as Record<string, unknown>
     if (typeof value !== 'string' || value === '') continue
-    out.push({ value, label: typeof label === 'string' && label !== '' ? label : value })
+    const option: ModelOption = { value, label: typeof displayName === 'string' && displayName !== '' ? displayName : value }
+    if (Array.isArray(supportedEffortLevels)) option.efforts = supportedEffortLevels.filter(level => typeof level === 'string')
+    if (typeof isDefault === 'boolean') option.isDefault = isDefault
+    out.push(option)
   }
   return out
 }
@@ -419,7 +429,7 @@ function startSession(
   let resumeFailed = false
   let curId = opts.sessionId as string // validated: a UUID
   let curModel: string | null = opts.model
-  let curModels: { value: string; label: string }[] = []
+  let curModels: ModelOption[] = []
 
   const emit = (e: AdapterEvent): void => {
     if (exitEmitted) return
@@ -532,16 +542,8 @@ function startSession(
   function launch(): void {
     let c: ChildProcessWithoutNullStreams
     try {
-      c = spawn(cmd.command, [...cmd.prefixArgs, ...buildClaudeArgs(opts, config?.path)], {
-        cwd: opts.cwd,
-        env: childEnv(),
-        stdio: ['pipe', 'pipe', 'pipe'],
-        shell: false,
-        windowsHide: true,
-        detached: process.platform !== 'win32',
-      })
+      c = spawnClaude(cmd, opts.cwd, buildClaudeArgs(opts, config?.path))
       child = c
-      trackProcessTree(c)
     } catch (err) {
       // Report synchronous launch failures through the same path as an asynchronous spawn failure.
       queueMicrotask(() => failLaunch(err))
@@ -591,7 +593,7 @@ function startSession(
     control({ subtype: 'initialize' }, INITIALIZE_TIMEOUT_MS).then(
       (response) => {
         if (exited || resumeFailed) return
-        curModels = parseModels(response)
+        curModels = parseClaudeModels(response)
         emitInit()
       },
       (err: Error) => {

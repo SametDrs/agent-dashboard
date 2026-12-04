@@ -9,6 +9,8 @@ import { createLayoutRepo, LayoutError, type LayoutRepo } from './layouts/repo';
 import { createWorktreeSessionLinker } from './linking';
 import { startSessionMcpServer, type SessionMcpServer } from './mcp/server';
 import { registerAgentTools } from './mcp/tools';
+import { createModelCatalog, type ModelCatalog } from './models/catalog';
+import { probeModels } from './models/probe';
 import { paths, type Paths } from './paths';
 import { bridgeBackupPath } from './process/recoverBridge';
 import { createAgyAdapter } from './providers/agy/adapter';
@@ -58,6 +60,7 @@ const maxSubscriptions = 64;
 const recentFolderLimit = 10;
 const worktreePublicationMs = 100;
 type WorkspaceCommand = Extract<CtlClientMsg, { type: `ctlWorkspace${string}` | 'ctlHistoryResume' }>;
+type ModelListCommand = Extract<CtlClientMsg, { type: 'ctlModelList' }>;
 type RoleCommand = Extract<CtlClientMsg, { type: 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete' }>;
 type LayoutCommand = Extract<CtlClientMsg, { type: `ctlLayout${string}` }>;
 type Snapshot = Extract<ServerMsg, { type: 'snapshot' }>;
@@ -93,6 +96,7 @@ export class CoreHub {
   private codex: { command: string; adapter: ProviderAdapter } | undefined;
   private fixedAgy: ProviderAdapter | undefined;
   private manager: SessionManager | undefined;
+  private catalog: ModelCatalog | undefined;
   private mcp: SessionMcpServer | undefined;
   private ready = false;
   private owner = false;
@@ -353,22 +357,29 @@ export class CoreHub {
     return binary;
   }
 
+  private providerCommand(provider: Provider) {
+    const fixed = provider === 'claude' ? this.claudeCommand : this.fixedCommands[provider];
+    const command = fixed?.[0] ?? this.providerBinary(provider);
+    return command ? { command, prefixArgs: fixed?.slice(1) ?? [] } : null;
+  }
+
   /** The Claude adapter for a create/resume: the fixed e2e command, else the binary from settings (null = not found). */
   private claudeAdapter(): ProviderAdapter | null {
+    const command = this.providerCommand('claude');
+    if (!command) return null;
     const options = { mcpTempDir: this.claudeMcpTempDir };
     if (this.claudeCommand) {
-      return this.fixedClaude ??= createClaudeAdapter({ command: this.claudeCommand[0], prefixArgs: this.claudeCommand.slice(1) }, options);
+      return this.fixedClaude ??= createClaudeAdapter(command, options);
     }
-    const binary = this.providerBinary('claude');
-    return binary ? createClaudeAdapter({ command: binary, prefixArgs: [] }, options) : null;
+    return createClaudeAdapter(command, options);
   }
 
   private codexAdapter(): ProviderAdapter | null {
-    const fixed = this.fixedCommands.codex;
-    const command = fixed?.[0] ?? this.providerBinary('codex');
-    if (!command) return null;
+    const resolved = this.providerCommand('codex');
+    if (!resolved) return null;
+    const { command } = resolved;
     if (this.codex?.command !== command) {
-      const adapter = createCodexAdapter({ command, prefixArgs: fixed?.slice(1) ?? [] }, () => {
+      const adapter = createCodexAdapter(resolved, () => {
         if (this.codex?.adapter === adapter) this.publishProviders();
       });
       this.codex = { command, adapter };
@@ -378,11 +389,12 @@ export class CoreHub {
 
   /** The agy adapter for a create/resume: the fixed e2e command, else the binary from settings (null = not found). */
   private agyAdapter(): ProviderAdapter | null {
+    const command = this.providerCommand('agy');
+    if (!command) return null;
     if (this.fixedCommands.agy) {
-      return this.fixedAgy ??= createAgyAdapter({ command: this.fixedCommands.agy[0], prefixArgs: this.fixedCommands.agy.slice(1) });
+      return this.fixedAgy ??= createAgyAdapter(command);
     }
-    const binary = this.providerBinary('agy');
-    return binary ? createAgyAdapter({ command: binary, prefixArgs: [] }) : null;
+    return createAgyAdapter(command);
   }
 
   /** The adapter for a launch, when the provider is enabled and its binary resolves. */
@@ -399,8 +411,7 @@ export class CoreHub {
     return PROVIDERS.map(provider => {
       let command: string | null = null;
       try {
-        const fixed = provider === 'claude' ? this.claudeCommand : this.fixedCommands[provider];
-        command = fixed?.[0] ?? this.providerBinary(provider);
+        command = this.providerCommand(provider)?.command ?? null;
       } catch (error) {
         console.error(`CoreHub: ${provider} lookup failed:`, error);
       }
@@ -479,6 +490,22 @@ export class CoreHub {
       }
     }, worktreePublicationMs);
   };
+
+  private async modelListReply(msg: ModelListCommand): Promise<Extract<ServerMsg, { type: 'ctlReply' }>> {
+    const { provider, requestId } = msg;
+    const reply = { type: 'ctlReply', requestId } as const;
+    if (!this.settings?.enabledProviders[provider]) return { ...reply, ok: false, error: 'unsupported' };
+    try {
+      const { models, source, at } = await this.catalog!.list(provider, msg.refresh ?? false);
+      if (!this.settings.enabledProviders[provider]) return { ...reply, ok: false, error: 'unsupported' };
+      if ((source === 'none' || source === 'static') && !this.providerCommand(provider)) {
+        return { ...reply, ok: false, error: 'cli-not-found', detail: provider };
+      }
+      return { ...reply, ok: true, models, modelSource: source, modelsAt: at };
+    } catch {
+      return { ...reply, ok: false, error: 'busy' };
+    }
+  }
 
   private workspaceReply(msg: WorkspaceCommand): Extract<ServerMsg, { type: 'ctlReply' }> {
     const repo = this.workspaces!;
@@ -659,6 +686,9 @@ export class CoreHub {
             () => answer({ type: 'ctlReply', requestId, ok: false, error: 'worktree-unavailable' }));
           return;
         }
+        case 'ctlModelList':
+          void this.modelListReply(msg).then(answer);
+          return;
         case 'ctlWorkspaceList':
         case 'ctlWorkspaceRecent':
         case 'ctlWorkspaceAdd':
@@ -798,10 +828,18 @@ export class CoreHub {
     this.roles = createRoleRepo(this.db);
     this.layouts = createLayoutRepo(this.db);
     this.settings = loadSettings(this.db);
+    const catalog = this.catalog = createModelCatalog({
+      db: this.db, now: Date.now,
+      probe: (provider, signal) => {
+        const command = this.settings?.enabledProviders[provider] ? this.providerCommand(provider) : null;
+        return command ? probeModels(provider, command, signal) : Promise.resolve(null);
+      },
+    });
     this.bridgeWanted = this.settings.statuslineBridge;
     const agents = createAgentRepo(this.db);
     const manager = this.manager = new SessionManager({
       repo: createSessionRepo(this.db),
+      catalog,
       dataDir: this.dataDir,
       agents,
       roles: () => this.roleViews(),

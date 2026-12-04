@@ -2,6 +2,10 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6.5 Task 3: model catalog in core
+
+- `core/src/models/catalog.ts`, `probe.ts`, hub `ctlModelList`, `SessionManager` remembers `init` models; Claude and Codex adapters share their launch helpers with the probe. Writer Codex Sol high. Tests: `modelCatalog`, `hub`, `claudeAdapter`, `codexAdapter`, `boundary` 227 passed; `tsc -b` clean. Reviews run in parallel with Task 4.
+
 ## 2026-12-05 — Phase 6.5 Task 2: model list probe
 
 - `core/scripts/probe-model-list.ts` (writer Codex Sol medium), run by the manager against the real CLIs; results in `docs/superpowers/research/2026-12-05-model-list-probe.md`.

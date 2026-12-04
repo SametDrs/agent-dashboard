@@ -1,4 +1,6 @@
 export type Provider = 'claude' | 'codex' | 'agy';
+export interface ModelOption { value: string; label: string; efforts?: string[]; isDefault?: boolean }
+export type ModelSource = 'live' | 'cache' | 'static' | 'none';
 export type AgentStatus = 'run' | 'done' | 'err' | 'stuck';
 export interface Tokens { input: number; output: number; cache: number }
 export interface DiffStat { files: number; added: number; removed: number }
@@ -130,6 +132,7 @@ export interface CtlReplyMsg<ErrorCode extends string = CtlError> {
   type: 'ctlReply'; requestId: number; sessionId?: string; detail?: string;
   ok: boolean; error?: ErrorCode;
   workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[]; history?: WorkspaceHistoryEntry[];
+  models?: ModelOption[]; modelSource?: ModelSource; modelsAt?: number | null;
   roleId?: string; roles?: RoleView[]; agentId?: string;
   layoutId?: string; layout?: LayoutDoc;
   preview?: WorktreePreview; conflictPaths?: string[];
@@ -152,6 +155,7 @@ export type ClientMsg =
   | { type: 'older'; targetId: string; beforeSeq: number; requestId?: number }
   | { type: 'settings'; settings: ServerSettings } | { type: 'refreshAgy' } | { type: 'refreshProviders' }
   | { type: 'refreshWorktreeAvailability'; workspaceId: string }
+  | { type: 'ctlModelList'; requestId: number; provider: Provider; refresh?: boolean }
   | { type: 'ctlWorkspaceList' | 'ctlWorkspaceRecent'; requestId: number }
   | { type: 'ctlWorkspaceAdd'; requestId: number; path: string }
   | { type: 'ctlWorkspaceRename'; requestId: number; workspaceId: string; name: string }

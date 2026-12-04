@@ -12,6 +12,7 @@ import type {
 import { createSessionMcp, ORCHESTRATION_INSTRUCTIONS, sessionMcpRedactor } from '../mcp/orchestration';
 import { redactAgentText } from '../mcp/redaction';
 import type { McpLease } from '../mcp/server';
+import type { ModelCatalog } from '../models/catalog';
 import { isAgyMcpUnavailableNotice } from '../providers/agy/notices';
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES } from '../providers/capabilities';
 import { boundedEditedFiles, NeedsRestartError, type AdapterEvent, type ApprovalAsk, type ProviderAdapter, type ProviderSession, type StartOptions } from '../providers/types';
@@ -55,6 +56,7 @@ type ExtendedSessionRepo = 'handoffItems' | 'findByNativeId' | 'transaction' | '
 
 export interface SessionManagerOptions {
   repo: Omit<SessionRepo, ExtendedSessionRepo> & Partial<Pick<SessionRepo, ExtendedSessionRepo>>;
+  catalog?: ModelCatalog;
   workspaces: WorkspaceRepo;
   agents?: AgentRepo;
   dataDir?: string;
@@ -2899,6 +2901,7 @@ export class SessionManager {
   /** Closes every live process and waits for them to exit. Records are not marked ended. Idempotent. */
   async closeAll(): Promise<void> {
     this.closed = true;
+    const closeCatalog = this.opts.catalog?.closeAll();
     this.cancelSpawns(() => true);
     this.safe('cancel reserved agents', () => this.settleUnstarted());
     const resumes = [...this.externalResumes.values()];
@@ -2927,7 +2930,7 @@ export class SessionManager {
     }
     // Startup and send callbacks can reenter shutdown before their caller closes its staged process.
     await Promise.resolve();
-    await Promise.allSettled([this.worktreeRecovery, ...this.handoffStarts, ...this.handoffDiffs, ...this.spawnStarts, ...this.worktreeOperations.values(),
+    await Promise.allSettled([closeCatalog, this.worktreeRecovery, ...this.handoffStarts, ...this.handoffDiffs, ...this.spawnStarts, ...this.worktreeOperations.values(),
       ...resumeChecks.map(({ pending }) => pending)]);
     await Promise.allSettled([...this.closings]);
   }
@@ -3452,7 +3455,10 @@ export class SessionManager {
         if (rt.mcpLease && !rt.mcpLease.signal.aborted) rt.orchestration = 'available';
         if (!e.resumePending) rt.resuming = false;
         if (e.model !== null) rt.resolvedModel = e.model;
-        if (e.models.length > 0) rt.models = e.models.map(m => ({ ...m }));
+        if (e.models.length > 0) {
+          rt.models = e.models.map(({ value, label }) => ({ value, label }));
+          this.safe('remember models', () => this.opts.catalog?.remember(rt.rec.provider, e.models));
+        }
         if (rt.status === 'starting' && !rt.startingChild) {
           rt.status = 'idle';
           if (this.currentAgent(rt.rec)?.state === 'starting') this.agentState(rt, 'idle');

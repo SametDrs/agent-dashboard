@@ -641,6 +641,36 @@ const fakeClaude = join(__dirname, 'helpers', 'fakeClaude.mjs');
 const fixture = (name: string) => join(__dirname, 'fixtures', 'claude-stream', name);
 type Conn = Awaited<ReturnType<typeof connect>>;
 
+test('hub replies to ctlModelList; disabled provider is unsupported; missing binary without cache is cli-not-found', async () => {
+  vi.spyOn(binaries, 'resolveAgyBinary').mockReturnValue(null);
+  vi.spyOn(binaries, 'resolveCodexBinary').mockReturnValue(null);
+  const cached = [{ value: 'cached-codex', label: 'Cached Codex' }];
+  const db = openAppDb(dataDir);
+  try {
+    db.setSetting('models.cache', JSON.stringify({ codex: { models: cached, at: 11 } }));
+  } finally {
+    db.close();
+  }
+  await startClaudeHub('initialize-only.ndjson');
+  const client = await connect();
+  const { settings } = await client.next('snapshot');
+
+  client.send({ type: 'ctlModelList', requestId: 1, provider: 'claude' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: true, modelSource: 'live',
+    modelsAt: expect.any(Number), models: [{ value: 'test-claude', label: 'Test Claude', efforts: ['low', 'high'], isDefault: true }] });
+  client.send({ type: 'ctlModelList', requestId: 2, provider: 'agy', refresh: true });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: false, error: 'cli-not-found', detail: 'agy' });
+  client.send({ type: 'ctlModelList', requestId: 3, provider: 'codex', refresh: true });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 3, ok: true, modelSource: 'cache', modelsAt: 11, models: cached });
+
+  client.send({ type: 'settings', settings: { ...settings, enabledProviders: { ...settings.enabledProviders, claude: false } } });
+  await client.next('settings');
+  client.send({ type: 'ctlModelList', requestId: 4, provider: 'claude' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: false, error: 'unsupported' });
+  client.push({ type: 'ctlModelList', requestId: 5, provider: 'claude', refresh: 'yes' });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 5, ok: false, error: 'invalid-input' });
+});
+
 async function startClaudeHub(fixtureName: string) {
   const created = new CoreHub({ home, dataDir, claudeCommand: [process.execPath, fakeClaude, '--fixture', fixture(fixtureName)] });
   hub = created;

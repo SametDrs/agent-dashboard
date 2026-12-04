@@ -357,7 +357,9 @@ describe('claude adapter: stream', () => {
     expect(init.nativeId).toBe(SID)
     expect(init.model).toBeNull()
     expect(init.models.length).toBeGreaterThan(0)
-    expect(init.models.find((m) => m.value === 'haiku')).toEqual({ value: 'haiku', label: 'Haiku 5.5' })
+    expect(init.models.find((m) => m.value === 'haiku')).toEqual({
+      value: 'haiku', label: 'Haiku 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    })
     r.session.send(userText('new-session.ndjson'))
     const end = await r.next('turn.end')
     expect(end).toMatchObject({ ok: true, interrupted: false })
