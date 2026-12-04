@@ -11,7 +11,9 @@ export function canReviewWorktree(run: AgentRunView): boolean {
   return run.state !== 'starting' && run.state !== 'pending-approval' && run.state !== 'waiting' && run.state !== 'running';
 }
 
-export function WorktreeReview({ run, connected, onClose }: { run: AgentRunView; connected: boolean; onClose: () => void }) {
+export function WorktreeReview({ run, connected, onClose, onBusyChange }: {
+  run: AgentRunView; connected: boolean; onClose: () => void; onBusyChange?: (busy: boolean) => void;
+}) {
   const t = useT();
   const title = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -25,7 +27,9 @@ export function WorktreeReview({ run, connected, onClose }: { run: AgentRunView;
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [previewUnavailable, setPreviewUnavailable] = useState(false);
   const cleanupAction = run.worktree === 'cleanup-merge' ? 'merge' : run.worktree === 'cleanup-discard' ? 'discard' : null;
+  const partial = run.worktree === 'partial';
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -33,42 +37,57 @@ export function WorktreeReview({ run, connected, onClose }: { run: AgentRunView;
     close.current?.focus();
     return () => {
       mounted.current = false;
+      onBusyChange?.(false);
       if (opener instanceof HTMLElement) queueMicrotask(() => opener.focus({ preventScroll: true }));
     };
   }, []);
 
   useEffect(() => {
     let current = true;
-    setLoading(connected);
+    setLoading(connected && !cleanupAction);
     setPreview(undefined);
     setFailure(undefined);
     setTransportError(undefined);
     setConfirmDiscard(false);
-    if (connected) {
+    setPreviewUnavailable(false);
+    if (connected && !cleanupAction) {
       void requestWorktree({ type: 'ctlAgentWorktreePreview', agentId: run.id }).then(reply => {
         if (!current) return;
         if (reply.ok && reply.preview) setPreview(reply.preview);
-        else setFailure(reply);
+        else {
+          setFailure(reply);
+          setPreviewUnavailable(reply.error === 'worktree-unavailable');
+        }
         setLoading(false);
       }, error => {
         if (!current) return;
         setTransportError(error);
+        setPreviewUnavailable(true);
         setLoading(false);
       });
     }
     return () => { current = false; };
   }, [run.id, connected, attempt]);
 
+  const canResolve = connected && !busy && !loading && !partial;
+  const canDiscard = canResolve && (!!preview || previewUnavailable);
+  const canMerge = canResolve && !!preview && !preview.truncated && !preview.submodulePaths?.length;
+
   async function resolve(action: WorktreeAction) {
-    if (!connected || !preview || resolving.current || (!cleanupAction && action === 'merge' && preview.truncated)) return;
+    if (resolving.current || !(cleanupAction ? canResolve : action === 'merge' ? canMerge : canDiscard)) return;
     resolving.current = true;
+    onBusyChange?.(true);
     setBusy(true);
     setFailure(undefined);
     setTransportError(undefined);
     try {
-      const reply = await requestWorktree({ type: 'ctlAgentWorktreeResolve', agentId: run.id, revision: preview.revision, action });
+      const reply = await requestWorktree({ type: 'ctlAgentWorktreeResolve', agentId: run.id, action,
+        ...(!cleanupAction && preview && { revision: preview.revision }) });
       if (!mounted.current) return;
-      if (reply.ok) onClose();
+      if (reply.ok) {
+        onBusyChange?.(false);
+        onClose();
+      }
       else {
         setFailure(reply);
         if (reply.error === 'worktree-stale') setPreview(undefined);
@@ -78,6 +97,7 @@ export function WorktreeReview({ run, connected, onClose }: { run: AgentRunView;
     } finally {
       resolving.current = false;
       if (mounted.current) {
+        onBusyChange?.(false);
         setBusy(false);
         setConfirmDiscard(false);
       }
@@ -95,14 +115,15 @@ export function WorktreeReview({ run, connected, onClose }: { run: AgentRunView;
 
   const code = failure?.error;
   const error = !connected ? t('ctl.error.disconnected') : transportError ? requestErrorText(transportError, t) :
-    code === 'worktree-unavailable' || code === 'worktree-stale' || code === 'worktree-conflict' ? t(`ctl.error.${code}`) :
+    code === 'worktree-unavailable' || code === 'worktree-stale' || code === 'worktree-conflict' ||
+    code === 'worktree-partial' || code === 'worktree-cleanup-failed' ? t(`ctl.error.${code}`) :
       failure ? replyErrorText({ ...failure, error: code }, t) : '';
-  const canResolve = connected && !!preview && !busy && !loading;
-  return <div className="shade open" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
+  function closeReview() { if (!resolving.current) onClose(); }
+  return <div className="shade open" onClick={event => { if (event.target === event.currentTarget) closeReview(); }}>
     <div className="settings" style={{ width: 'min(900px, 100%)' }} ref={dialog} role="dialog" aria-modal="true" aria-labelledby={title} onKeyDown={keepFocus}>
       <div className="sh">
         <h3 id={title}>{t('worktree.title')}</h3>
-        <button type="button" ref={close} className="x" aria-label={t('new.close')} onClick={onClose}>×</button>
+        <button type="button" ref={close} className="x" aria-label={t('new.close')} disabled={busy} onClick={closeReview}>×</button>
       </div>
       <div className="sb" aria-busy={loading || busy || undefined}>
         {loading && <p role="status">{t('worktree.loading')}</p>}
@@ -112,6 +133,7 @@ export function WorktreeReview({ run, connected, onClose }: { run: AgentRunView;
           {preview.truncated ? <p>{t('worktree.truncated')}</p> :
             <div style={preview.files.length ? { height: 'min(50vh, 500px)' } : undefined}><DiffView files={preview.files} /></div>}
           {!!preview.unassigned.length && <>
+            {!!preview.submodulePaths?.length && <p role="status">{t('worktree.submodulePaths')}</p>}
             <h4>{t('worktree.unassigned')}</h4>
             <ul>{preview.unassigned.map(file => <li key={file}>{file}</li>)}</ul>
           </>}
@@ -119,18 +141,18 @@ export function WorktreeReview({ run, connected, onClose }: { run: AgentRunView;
         {cleanupAction && <p>{t(cleanupAction === 'merge' ? 'worktree.merged' : 'worktree.discarded')}</p>}
         {confirmDiscard && <p>{t('worktree.confirmDiscard')}</p>}
         <div className="role-actions">
-          <button type="button" className="btn" disabled={!connected || loading || busy} onClick={() => setAttempt(value => value + 1)}>
+          {!cleanupAction && <button type="button" className="btn" disabled={!connected || loading || busy} onClick={() => setAttempt(value => value + 1)}>
             {t('worktree.refresh')}
-          </button>
+          </button>}
           {cleanupAction ? <button type="button" className="btn primary" disabled={!canResolve} onClick={() => void resolve(cleanupAction)}>
             {t('worktree.retryCleanup')}
-          </button> : <>
+          </button> : !partial && <>
             {confirmDiscard && <button type="button" className="btn" disabled={busy} onClick={() => setConfirmDiscard(false)}>{t('new.cancel')}</button>}
-            <button type="button" className="btn" disabled={!canResolve}
+            <button type="button" className="btn" disabled={!canDiscard}
               onClick={() => confirmDiscard ? void resolve('discard') : setConfirmDiscard(true)}>
               {t(confirmDiscard ? 'worktree.confirmDiscardAction' : 'worktree.discard')}
             </button>
-            <button type="button" className="btn primary" disabled={!canResolve || preview?.truncated || confirmDiscard}
+            <button type="button" className="btn primary" disabled={!canMerge || confirmDiscard}
               onClick={() => void resolve('merge')}>{t('worktree.merge')}</button>
           </>}
         </div>

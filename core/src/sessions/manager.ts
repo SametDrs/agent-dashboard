@@ -1,6 +1,6 @@
 // Controlled sessions: owns every provider process the app started, turns adapter events into persisted
 // chat items, and keeps the per-session status machine (see CONST.md "Session manager").
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '../../../shared/types';
@@ -46,6 +46,7 @@ const SPAWN_APPROVAL_PREFIX = 'spawn:';
 const RUNNING_ELSEWHERE = { error: 'busy', detail: 'running-elsewhere' } as const;
 export const MAX_AGENT_WAIT_MS = 20_000;
 const IDLE_AGENT_STATES: ReadonlySet<AgentState> = new Set(['idle', 'completed', 'failed', 'cancelled', 'ended']);
+const EMPTY_PATCH_REVISION = createHash('sha256').digest('hex');
 
 type AdapterSource = ProviderAdapter | null | (() => ProviderAdapter | null);
 type ItemBody = ChatItem extends infer T ? T extends ChatItem ? Omit<T, 'seq' | 'ts'> : never : never;
@@ -155,6 +156,7 @@ interface Runtime {
   live: boolean;
   proc: ProviderSession | null;
   closeFailed?: true;
+  cleanExitGeneration?: number;
   /** Model reported by the CLI's init (display only; the record keeps the requested model). */
   resolvedModel: string | null;
   /** Bumped on every attach and detach: events of an older process are ignored. */
@@ -406,6 +408,9 @@ export class SessionManager {
   private readonly agentWaiters = new Map<string, () => void>();
   private readonly worktrees: ReturnType<typeof createAgentWorktrees> | null;
   private readonly worktreeOperations = new Map<string, Promise<unknown>>();
+  private readonly worktreeCheckouts = new Map<string, Promise<unknown>>();
+  private readonly worktreeAvailability = new Map<string, { checking?: Promise<boolean>; available?: boolean }>();
+  private worktreeRecovery?: Promise<void>;
   private readonly resolvingWorktrees = new Set<string>();
   private readonly reviewedWorktrees = new Map<string, string>();
   private readonly now: () => number;
@@ -446,9 +451,12 @@ export class SessionManager {
       const orphaned = rec.parentId !== null && !this.openRoot(rec.parentId, rec.workspaceId);
       const missingRun = !!rec.agentId && !this.currentAgent(rec);
       const disposition = this.currentAgent(rec)?.worktreeDisposition;
-      if (disposition && disposition.state !== 'applying') {
-        this.sessions.set(rec.id, rt);
-        this.safe('end resolved worktree session', () => this.endRuntime(rt));
+      if (disposition?.state === 'merged' || disposition?.state === 'discarded') {
+        this.safe('end resolved worktree session', () => this.sessionTransaction(() => {
+          const now = this.now();
+          this.opts.repo.update(rec.id, { endedAt: now, updatedAt: now });
+          this.updateAgent(rt, 'ended', null, undefined, now);
+        }));
         continue;
       }
       const missingConversation = rec.nativeId === '' || (rec.parentId !== null && !this.hasChildConversation(rt));
@@ -487,6 +495,44 @@ export class SessionManager {
     }
     this.settleUnstarted();
     for (const rt of this.sessions.values()) this.settleStoppedAgent(rt, 'interrupted');
+    this.worktreeRecovery ??= this.recoverWorktreeAllocations();
+    if (this.opts.issueMcpLease) {
+      for (const rt of this.sessions.values()) {
+        const workspace = rt.rec.workspaceId && this.opts.workspaces.get(rt.rec.workspaceId);
+        if (rt.rec.parentId === null && workspace && !workspace.archived) void this.checkWorktreeAvailability(workspace.path);
+      }
+    }
+  }
+
+  private async recoverWorktreeAllocations(): Promise<void> {
+    if (!this.worktrees) return;
+    try {
+      await this.worktrees.sweep();
+      for (const run of this.opts.agents?.allocatingWorktrees() ?? []) {
+        await this.undoWorktreeAllocation(run.id, run.worktree!);
+      }
+    } catch { this.log('worktree startup cleanup failed'); }
+  }
+
+  private async undoWorktreeAllocation(id: string, tree: AgentWorktree): Promise<void> {
+    try {
+      await this.worktrees!.remove(tree, true);
+      this.sessionTransaction(() => this.opts.agents!.clearWorktree(id));
+    } catch { this.log('worktree allocation cleanup failed'); }
+  }
+
+  private checkWorktreeAvailability(workspace: string): Promise<boolean> {
+    if (!this.worktrees) return Promise.resolve(false);
+    const active = this.worktreeAvailability.get(workspace);
+    if (active?.checking) return active.checking;
+    const entry = active ?? {};
+    entry.checking = this.worktrees.available(workspace).then(available => {
+      entry.available = available;
+      delete entry.checking;
+      return available;
+    });
+    this.worktreeAvailability.set(workspace, entry);
+    return entry.checking;
   }
 
   private openRoot(parentId: string, workspaceId: string | null): Runtime | undefined {
@@ -629,13 +675,21 @@ export class SessionManager {
   }
 
   private worktreeOperation<T>(id: string, action: () => Promise<WorktreeResult<T>>): Promise<WorktreeResult<T>> {
-    const pending = Promise.resolve().then(action).catch((error: unknown): WorktreeFailure =>
-      error instanceof Error && error.message === 'worktree-stale' ? { ok: false, error: 'worktree-stale' } : worktreeUnavailable());
+    const pending = Promise.resolve(this.worktreeRecovery).then(action).catch(worktreeUnavailable);
     this.worktreeOperations.set(id, pending);
     return pending.finally(() => {
       this.worktreeOperations.delete(id);
       this.resolvingWorktrees.delete(id);
     });
+  }
+
+  private async resolveInCheckout(tree: AgentWorktree, action: () => Promise<WorktreeResult>): Promise<WorktreeResult> {
+    const key = normalizeWorkspacePath(tree.original.common)?.key ?? tree.original.common;
+    const previous = this.worktreeCheckouts.get(key);
+    const pending = Promise.resolve(previous).catch(() => {}).then(action);
+    this.worktreeCheckouts.set(key, pending);
+    try { return await pending; }
+    finally { if (this.worktreeCheckouts.get(key) === pending) this.worktreeCheckouts.delete(key); }
   }
 
   private worktreeReviewBusy(run: AgentRun): boolean {
@@ -649,19 +703,17 @@ export class SessionManager {
     if (this.worktreeOperations.has(id)) return Promise.resolve({ ok: false, error: 'busy' });
     return this.worktreeOperation<{ preview: WorktreePreview }>(id, async () => {
       const run = this.opts.agents?.get(id);
-      if (this.closed || !this.worktrees || !run?.worktree || run.worktreeDisposition?.cleaned) return worktreeUnavailable();
+      if (this.closed || !this.worktrees || !run?.worktree || !run.worktreeReady) return worktreeUnavailable();
       if (this.worktreeReviewBusy(run)) return { ok: false, error: 'busy' };
       const disposition = run.worktreeDisposition;
-      if (disposition && disposition.state !== 'applying') {
+      if (disposition?.state === 'partial') return { ok: false, error: 'worktree-partial', conflictPaths: disposition.paths };
+      if (disposition?.state === 'merged' || disposition?.state === 'discarded') {
         return { ok: true, preview: { revision: disposition.revision, files: [], unassigned: [], truncated: false } };
       }
       const { preview } = await this.worktrees.preview(run.worktree);
       const latest = this.opts.agents?.get(id);
       if (!latest || latest.sessionId !== run.sessionId || this.worktreeReviewBusy(latest)) return { ok: false, error: 'busy' };
-      if (!run.worktreeReady) {
-        preview.truncated = true;
-        preview.files = [];
-      } else preview.unassigned = this.unassignedWorktreePaths(run, run.worktree, preview);
+      preview.unassigned = [...new Set([...this.unassignedWorktreePaths(run, run.worktree, preview), ...preview.unassigned])];
       this.reviewedWorktrees.delete(id);
       this.reviewedWorktrees.set(id, preview.revision);
       if (this.reviewedWorktrees.size > 256) this.reviewedWorktrees.delete(this.reviewedWorktrees.keys().next().value!);
@@ -672,11 +724,19 @@ export class SessionManager {
   private unassignedWorktreePaths(run: AgentRun, tree: AgentWorktree, preview: WorktreePreview): string[] {
     const key = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
     const unassigned = new Map(preview.files.map(file => [key(file.path), file.path]));
-    const attribute = (files: readonly string[] = []) => {
+    const cwdPrefix = key(path.relative(tree.path, tree.cwd).split(path.sep).join('/'));
+    const relativeToTree = (file: string, from: string) => {
+      const relative = path.relative(tree.path, path.resolve(from, file));
+      return path.isAbsolute(relative) ? '' : key(relative.split(path.sep).join('/'));
+    };
+    const attribute = (files: readonly string[] = [], reader = false) => {
       for (const file of files) {
         if (!file || file.includes('\0')) continue;
-        const relative = path.relative(tree.path, path.resolve(tree.cwd, file));
-        if (!path.isAbsolute(relative)) unassigned.delete(key(relative.split(path.sep).join('/')));
+        const rootRelative = relativeToTree(file, tree.path);
+        const cwdRelative = relativeToTree(file, tree.cwd);
+        const rootFirst = reader || (cwdPrefix && rootRelative.startsWith(`${cwdPrefix}/`));
+        const [first, second] = rootFirst ? [rootRelative, cwdRelative] : [cwdRelative, rootRelative];
+        if (!unassigned.delete(first)) unassigned.delete(second);
       }
     };
     let sessionId = run.sessionId;
@@ -689,7 +749,7 @@ export class SessionManager {
       const snapshot = this.opts.externalLookup?.(`${rec.provider}:${rec.nativeId}`);
       if (snapshot?.nativeId === rec.nativeId && snapshot.provider === rec.provider && snapshot.cwd &&
           normalizeWorkspacePath(snapshot.cwd)?.key === normalizeWorkspacePath(tree.cwd)?.key) {
-        attribute(snapshot.diffs.map(file => file.path));
+        attribute(snapshot.diffs.map(file => file.path), true);
       }
       const results = new Map<string, string[] | null>();
       for (const item of this.opts.repo.handoffItems?.(sessionId) ?? []) {
@@ -713,75 +773,106 @@ export class SessionManager {
     return [...unassigned.values()];
   }
 
-  resolveAgentWorktree(id: string, revision: string, action: WorktreeAction): Promise<WorktreeResult> {
+  resolveAgentWorktree(id: string, revision: string | undefined, action: WorktreeAction): Promise<WorktreeResult> {
     if (this.worktreeOperations.has(id)) return Promise.resolve({ ok: false, error: 'busy' });
     this.resolvingWorktrees.add(id);
     return this.worktreeOperation<object>(id, async () => {
-      const { agents } = this.opts;
-      const run = agents?.get(id);
-      const service = this.worktrees;
-      if (this.closed || !agents || !service || !run?.worktree) return worktreeUnavailable();
-      if (this.worktreeReviewBusy(run)) return { ok: false, error: 'busy' };
-      let disposition = run.worktreeDisposition;
-      const matches = (value: WorktreeDisposition) => value.revision === revision &&
-        action === (value.state === 'discarded' ? 'discard' : 'merge');
-      if (!disposition && this.reviewedWorktrees.get(id) !== revision) return { ok: false, error: 'worktree-stale' };
-      if (disposition && disposition.state !== 'applying') {
-        if (!matches(disposition)) return { ok: false, error: 'worktree-stale' };
-        if (disposition.cleaned) return { ok: true };
-      }
-
-      const runtimes = [...this.sessions.values()].filter(rt => rt.rec.agentId === id);
-      for (const rt of runtimes) {
-        this.cancelReopenCheck(rt, { error: 'busy' });
-        rt.finishClose?.();
-        if (rt.live) {
-          this.detach(rt);
-          rt.status = 'idle';
-          this.publish(rt);
-        }
-      }
-      await Promise.all(runtimes.map(rt => rt.closing));
-      if (runtimes.some(rt => rt.closeFailed)) return worktreeUnavailable();
-
-      const persist = (value: WorktreeDisposition | null) => agents.setWorktreeDisposition(id, value);
-      if (!disposition || disposition.state === 'applying') {
-        const { preview, patch } = await service.preview(run.worktree);
-        if (disposition?.state === 'applying') {
-          const applied = preview.revision === disposition.revision && patch &&
-            (await service.apply(run.worktree, patch, preview.files.map(file => file.path), () => {}, true)).applied;
-          if (!applied) {
-            persist(null);
-            this.reviewedWorktrees.delete(id);
-            return { ok: false, error: 'worktree-stale' };
-          }
-          // The interrupted merge already resolved the worktree. A different action needs a new review.
-          disposition = { state: 'merged', revision: disposition.revision };
-          persist(disposition);
-        } else {
-          if (preview.revision !== revision) return { ok: false, error: 'worktree-stale' };
-          if (action === 'merge') {
-            if (!patch || !run.worktreeReady) return worktreeUnavailable();
-            const merged = await service.apply(run.worktree, patch, preview.files.map(file => file.path),
-              () => persist({ state: 'applying', revision }));
-            if (!merged.applied) return { ok: false, error: 'worktree-conflict', conflictPaths: merged.conflictPaths };
-          }
-          disposition = { state: action === 'merge' ? 'merged' : 'discarded', revision };
-          persist(disposition);
-        }
-      }
-
-      this.reviewedWorktrees.delete(id);
-      const latest = agents.get(id)!;
-      const child = latest.sessionId ? this.sessions.get(latest.sessionId) : undefined;
-      if (child && child.rec.endedAt === null) this.endRuntime(child);
-      this.publishAgentRun(latest.parentId, id);
-      if (!matches(disposition)) return { ok: false, error: 'worktree-stale' };
-      await service.remove(run.worktree, revision);
-      persist({ ...disposition, cleaned: true });
-      this.publishAgentRun(latest.parentId, id);
-      return { ok: true };
+      const tree = this.opts.agents?.get(id)?.worktree;
+      if (!tree) return worktreeUnavailable();
+      return this.resolveInCheckout(tree, () => this.resolveCheckedWorktree(id, revision, action));
     });
+  }
+
+  private async resolveCheckedWorktree(id: string, revision: string | undefined, action: WorktreeAction): Promise<WorktreeResult> {
+    const { agents } = this.opts;
+    const run = agents?.get(id);
+    const service = this.worktrees;
+    const tree = run?.worktree;
+    if (this.closed || !agents || !service || !tree || !run.worktreeReady) return worktreeUnavailable();
+    let disposition = run.worktreeDisposition;
+    if (disposition?.state === 'merged' || disposition?.state === 'discarded') return this.cleanupResolvedWorktree(run, tree, disposition);
+    if (disposition?.state === 'partial') return { ok: false, error: 'worktree-partial', conflictPaths: disposition.paths };
+    if (this.worktreeReviewBusy(run)) return { ok: false, error: 'busy' };
+    if (!disposition && (revision ? this.reviewedWorktrees.get(id) !== revision : action === 'merge')) {
+      return { ok: false, error: 'worktree-stale' };
+    }
+
+    const runtimes = [...this.sessions.values()].filter(rt => rt.rec.agentId === id);
+    for (const rt of runtimes) {
+      this.cancelReopenCheck(rt, { error: 'busy' });
+      rt.finishClose?.();
+      if (rt.live) {
+        this.detach(rt);
+        rt.status = 'idle';
+        this.publish(rt);
+      }
+    }
+    await Promise.all(runtimes.map(rt => rt.closing));
+    if (runtimes.some(rt => rt.closeFailed)) return worktreeUnavailable();
+
+    const persist = (value: WorktreeDisposition | null) => agents.setWorktreeDisposition(id, value);
+    const partial = (revision: string, paths: string[]): WorktreeFailure => {
+      persist({ state: 'partial', revision, paths });
+      this.reviewedWorktrees.delete(id);
+      this.publishAgentRun(run.parentId, id);
+      return { ok: false, error: 'worktree-partial', conflictPaths: paths };
+    };
+    const candidate = await service.preview(tree).catch(() => null);
+    const files = candidate?.preview.files.map(file => file.path) ?? [];
+    if (disposition?.state === 'applying') {
+      if (!candidate?.patch || candidate.preview.revision !== disposition.revision) {
+        return partial(disposition.revision, disposition.paths ?? []);
+      }
+      const recovered = await service.apply(tree, candidate.patch, files, () => {}, true).catch(() => null);
+      if (!recovered || (!recovered.applied && recovered.partial)) return partial(disposition.revision, disposition.paths ?? files);
+      if (!recovered.applied) {
+        persist(null);
+        this.reviewedWorktrees.delete(id);
+        return { ok: false, error: 'worktree-stale' };
+      }
+      disposition = { state: 'merged', revision: disposition.revision };
+    } else {
+      if (candidate && candidate.preview.revision !== revision) return { ok: false, error: 'worktree-stale' };
+      if (!candidate && (revision || action === 'merge')) return worktreeUnavailable();
+      if (action === 'merge') {
+        if (!candidate?.patch || !revision) return worktreeUnavailable();
+        let journaled = false;
+        const merged = await service.apply(tree, candidate.patch, files, () => {
+          persist({ state: 'applying', revision, paths: files });
+          journaled = true;
+        });
+        if (!merged.applied) {
+          if (merged.partial) return partial(revision, merged.conflictPaths);
+          if (journaled) persist(null);
+          return { ok: false, error: 'worktree-conflict', conflictPaths: merged.conflictPaths };
+        }
+      }
+      disposition = { state: action === 'merge' ? 'merged' : 'discarded', revision: revision ?? EMPTY_PATCH_REVISION };
+    }
+    try { persist(disposition); }
+    catch {
+      if (disposition.state === 'merged' || agents.get(id)?.worktreeDisposition?.state === 'discarded') {
+        return { ok: false, error: 'worktree-cleanup-failed' };
+      }
+      return worktreeUnavailable();
+    }
+    return this.cleanupResolvedWorktree(run, tree, disposition);
+  }
+
+  private async cleanupResolvedWorktree(run: AgentRun, tree: AgentWorktree,
+    disposition: Extract<WorktreeDisposition, { cleaned?: boolean }>): Promise<WorktreeResult> {
+    if (disposition.cleaned) return { ok: true };
+    const { id, parentId, sessionId } = run;
+    this.reviewedWorktrees.delete(id);
+    try {
+      const child = sessionId ? this.sessions.get(sessionId) : undefined;
+      if (child && child.rec.endedAt === null) this.endRuntime(child);
+      this.publishAgentRun(parentId, id);
+      await this.worktrees!.remove(tree);
+      this.opts.agents!.setWorktreeDisposition(id, { ...disposition, cleaned: true });
+      this.publishAgentRun(parentId, id);
+      return { ok: true };
+    } catch { return { ok: false, error: 'worktree-cleanup-failed' }; }
   }
 
   agentToolCallerError(caller: McpCaller): SpawnError | null {
@@ -953,6 +1044,23 @@ export class SessionManager {
   }
 
   requestRoleSpawn(caller: SpawnCaller, name: string, task: string): SpawnAccepted | SpawnRejected {
+    return this.reserveRoleSpawn(caller, name, task, workspace => {
+      const available = this.worktreeAvailability.get(workspace)?.available === true;
+      void this.checkWorktreeAvailability(workspace);
+      return available;
+    });
+  }
+
+  requestRoleSpawnChecked(caller: SpawnCaller, name: string, task: string): Promise<SpawnAccepted | SpawnRejected> {
+    return Promise.resolve(this.reserveRoleSpawn(caller, name, task, workspace => this.checkWorktreeAvailability(workspace)));
+  }
+
+  private reserveRoleSpawn(caller: SpawnCaller, name: string, task: string,
+    available: (workspace: string) => boolean): SpawnAccepted | SpawnRejected;
+  private reserveRoleSpawn(caller: SpawnCaller, name: string, task: string,
+    available: (workspace: string) => Promise<boolean>): SpawnAccepted | SpawnRejected | Promise<SpawnAccepted | SpawnRejected>;
+  private reserveRoleSpawn(caller: SpawnCaller, name: string, task: string, available: (workspace: string) => boolean | Promise<boolean>):
+    SpawnAccepted | SpawnRejected | Promise<SpawnAccepted | SpawnRejected> {
     const roleName = spawnRoleName.safeParse(name);
     if (!roleName.success || !spawnTask.safeParse(task).success) return { ok: false, error: 'invalid-input' };
     const parent = this.sessions.get(caller.parentId);
@@ -977,7 +1085,6 @@ export class SessionManager {
       if (inactiveReason) return { ok: false, error: inactiveReason };
       const workspace = parent.rec.workspaceId && this.opts.workspaces.get(parent.rec.workspaceId);
       if (!workspace || workspace.archived || !existingWorkspacePath(workspace.path)) return { ok: false, error: 'invalid-cwd' };
-      if (role.workingFolder === 'worktree' && !this.worktrees?.available(workspace.path)) return worktreeUnavailable();
       const adapter = this.adapter(role.provider);
       if (!adapter) return { ok: false, error: 'cli-not-found' };
       const policy = rolePolicy(role, {
@@ -985,43 +1092,55 @@ export class SessionManager {
       });
       if (!policy.ok || validateEffort(role.effort, adapter.efforts)) return { ok: false, error: 'unsupported-role-policy' };
 
-      const { spawnApprovalMode, concurrentAgentLimit } = this.spawnSettings();
-      const now = this.now();
-      if (this.closed || parent.rec !== parentRecord || this.openRoot(caller.parentId, workspace.id) !== parent ||
-        (authority.source === 'mcp' && !this.hasSpawnLease(parent, authority.generation))) return { ok: false, error: 'ended' };
-      if (this.disabledProviders.has(parent.rec.provider) || this.disabledProviders.has(role.provider)) {
-        return { ok: false, error: 'provider-disabled' };
-      }
-      const active = this.activeChildren();
-      // A root cannot exceed its own limit. Over the app-wide threshold, another root needs approval.
-      if ([...active.values()].filter(id => id === caller.parentId).length >= concurrentAgentLimit) {
-        return { ok: false, error: 'busy' };
-      }
-      const reason = spawnApprovalReasons(role, spawnApprovalMode, policy.requiresBypassConfirmation, active.size >= concurrentAgentLimit);
-      const id = randomUUID();
-      const state = reason.length ? 'pending-approval' : 'starting';
-      agents.insert({ id, parentId: caller.parentId, workspaceId: workspace.id, role, task, state, now });
-      const spawn: SpawnReservation = {
-        ...authority, id, parent, provider: role.provider, abort: new AbortController(),
-      };
-      this.spawns.set(id, spawn);
-      if (reason.length) {
-        const { name: roleName, provider, model, effort } = role;
-        const card: PendingApproval = {
-          id: SPAWN_APPROVAL_PREFIX + id, sessionId: caller.parentId, kind: 'spawn', tool: 'spawn_agent',
-          summary: roleName, detail: '', canAllowSession: false, createdAt: now,
-          spawn: { agentId: id, role: roleName, provider, model, effort, taskPreview: agentTaskPreview(task), reason,
-            bypass: policy.requiresBypassConfirmation },
+      const reserve = (): SpawnAccepted | SpawnRejected => {
+        const { spawnApprovalMode, concurrentAgentLimit } = this.spawnSettings();
+        const now = this.now();
+        if (this.closed || parent.rec !== parentRecord || this.openRoot(caller.parentId, workspace.id) !== parent ||
+          (authority.source === 'mcp' && !this.hasSpawnLease(parent, authority.generation))) return { ok: false, error: 'ended' };
+        if (this.disabledProviders.has(parent.rec.provider) || this.disabledProviders.has(role.provider)) {
+          return { ok: false, error: 'provider-disabled' };
+        }
+        const active = this.activeChildren();
+        // A root cannot exceed its own limit. Over the app-wide threshold, another root needs approval.
+        if ([...active.values()].filter(id => id === caller.parentId).length >= concurrentAgentLimit) {
+          return { ok: false, error: 'busy' };
+        }
+        const reason = spawnApprovalReasons(role, spawnApprovalMode, policy.requiresBypassConfirmation, active.size >= concurrentAgentLimit);
+        const id = randomUUID();
+        const state = reason.length ? 'pending-approval' : 'starting';
+        agents.insert({ id, parentId: caller.parentId, workspaceId: workspace.id, role, task, state, now });
+        const spawn: SpawnReservation = {
+          ...authority, id, parent, provider: role.provider, abort: new AbortController(),
         };
-        const timer = setTimeout(() => this.cancelSpawn(spawn, 'approval-expired'), SPAWN_APPROVAL_MS);
-        spawn.approval = { card, deadline: now + SPAWN_APPROVAL_MS, timer };
-        parent.pending.push(card);
-      } else {
-        this.queueRoleChild(spawn);
-      }
-      this.publishAgentRun(caller.parentId, id);
-      if (spawn.approval) this.publish(parent);
-      return { ok: true, id, state };
+        this.spawns.set(id, spawn);
+        if (reason.length) {
+          const { name: roleName, provider, model, effort } = role;
+          const card: PendingApproval = {
+            id: SPAWN_APPROVAL_PREFIX + id, sessionId: caller.parentId, kind: 'spawn', tool: 'spawn_agent',
+            summary: roleName, detail: '', canAllowSession: false, createdAt: now,
+            spawn: { agentId: id, role: roleName, provider, model, effort, taskPreview: agentTaskPreview(task), reason,
+              bypass: policy.requiresBypassConfirmation },
+          };
+          const timer = setTimeout(() => this.cancelSpawn(spawn, 'approval-expired'), SPAWN_APPROVAL_MS);
+          spawn.approval = { card, deadline: now + SPAWN_APPROVAL_MS, timer };
+          parent.pending.push(card);
+        } else {
+          this.queueRoleChild(spawn);
+        }
+        this.publishAgentRun(caller.parentId, id);
+        if (spawn.approval) this.publish(parent);
+        return { ok: true, id, state };
+      };
+      if (role.workingFolder !== 'worktree') return reserve();
+      const availableHere = available(workspace.path);
+      if (typeof availableHere === 'boolean') return availableHere ? reserve() : worktreeUnavailable();
+      return availableHere.then(value => {
+        if (!value || this.opts.workspaces.get(workspace.id)?.archived !== false) return worktreeUnavailable();
+        return reserve();
+      }).catch(error => {
+        this.log(`reserve agent failed: ${message(error)}`);
+        return { ok: false, error: 'spawn-failed' };
+      });
     } catch (error) {
       this.log(`reserve agent failed: ${message(error)}`);
       return { ok: false, error: 'spawn-failed' };
@@ -1196,7 +1315,8 @@ export class SessionManager {
     if (!workspace || workspace.archived) return fail('unknown-workspace', 'spawn-failed');
     const { provider, model, effort, permissionMode } = child.role;
     this.launchingAgents.set(id, { parentId: child.parentId, signal });
-    let result: CreateResult;
+    let result: CreateResult | undefined;
+    let allocated: AgentWorktree | undefined;
     try {
       let cwd = workspace.path;
       if (child.role.workingFolder === 'worktree') {
@@ -1205,12 +1325,13 @@ export class SessionManager {
           cwd = child.worktreePath;
         } else {
           try {
+            await this.worktreeRecovery;
             const tree = await this.worktrees.allocate(workspace.path, metadata => {
               if (this.closed || signal.aborted || this.openRoot(child.parentId, child.workspaceId) !== parent ||
                   agents!.get(id)?.state !== 'starting') throw new Error('ended');
               this.sessionTransaction(() => agents!.setWorktree(id, metadata));
+              allocated = metadata;
             }, parent.rec.cwd);
-            agents!.markWorktreeReady(id);
             cwd = tree.cwd;
           } catch {
             return this.closed || signal.aborted ? fail('ended', 'cancelled') : fail('worktree-unavailable', 'worktree-unavailable');
@@ -1221,9 +1342,17 @@ export class SessionManager {
       if (!currentWorkspace || currentWorkspace.archived) return fail('unknown-workspace', 'spawn-failed');
       result = await this.startNew({ provider, model, effort, permissionMode, cwd }, undefined, { run: child, signal });
     } finally {
+      if (allocated && !result?.ok) {
+        const sessionId = agents!.get(id)?.sessionId;
+        const runtime = sessionId ? this.sessions.get(sessionId) : undefined;
+        await runtime?.closing;
+        if (!runtime?.closeFailed && (!runtime || !this.hasChildConversation(runtime))) {
+          await this.undoWorktreeAllocation(id, allocated);
+        }
+      }
       this.launchingAgents.delete(id);
       const current = agents?.get(id);
-      if (current?.worktree) this.publishAgentRun(current.parentId, id);
+      if (current && (allocated || current.worktree)) this.publishAgentRun(current.parentId, id);
     }
     if (result.ok) return result;
     if (result.error === 'ended') return fail('ended', 'cancelled');
@@ -1265,6 +1394,10 @@ export class SessionManager {
     if (!caps.permissionModes.includes(req.permissionMode)) return { ok: false, error: 'unsupported' };
     const effortError = validateEffort(req.effort, adapter.efforts);
     if (effortError) return { ok: false, error: effortError };
+    if (!child && !source?.rec.parentId && this.worktrees && this.opts.issueMcpLease) {
+      // MCP's synchronous reservation uses the root's last completed asynchronous Git check.
+      await this.checkWorktreeAvailability(folder.path);
+    }
     const cancellation = startupCancellation();
     if (cancellation) return cancellation;
     const id = randomUUID();
@@ -1392,6 +1525,7 @@ export class SessionManager {
         this.sessionTransaction(() => {
           this.opts.repo.insert(rec);
           agents!.update(run.id, { sessionId: id, updatedAt: now });
+          if (run.worktree && !run.worktreeReady) agents!.markWorktreeReady(run.id);
         });
       } else {
         rec.workspaceId = this.opts.workspaces.attachSession(id, folder, now);
@@ -1409,6 +1543,7 @@ export class SessionManager {
       startupEvents = null;
       if (proc) {
         this.trackClose(rt, proc);
+        if (child && agents?.get(child.run.id)?.worktree) await rt.closing;
         this.log(`create failed: ${message(error)}`);
       }
       if (!child) this.safe('remove failed create', () => this.opts.repo.remove(id));
@@ -1861,8 +1996,8 @@ export class SessionManager {
     for (const entry of history) {
       if (!entry.parentId) continue;
       const rec = repo.get(entry.sessionId);
-      const disposition = rec?.agentId && this.opts.agents?.get(rec.agentId)?.worktreeDisposition;
-      if (disposition && disposition.state !== 'applying') entry.resumeUnavailableReason = 'worktree-resolved';
+      const disposition = rec?.agentId ? this.opts.agents?.get(rec.agentId)?.worktreeDisposition : undefined;
+      if (disposition?.state === 'merged' || disposition?.state === 'discarded') entry.resumeUnavailableReason = 'worktree-resolved';
       if (entry.canResume) entry.canResume = !!rec && this.childReopenError(rec) === null;
     }
     if (!externalList || !repo.findByNativeId) return history;
@@ -2054,7 +2189,8 @@ export class SessionManager {
 
   private worktreeStartGuard(rec: SessionRecord): 'busy' | 'unsupported' | null {
     if (rec.agentId && this.resolvingWorktrees.has(rec.agentId)) return 'busy';
-    return this.currentAgent(rec)?.worktreeDisposition ? 'unsupported' : null;
+    const run = this.currentAgent(rec);
+    return run?.worktreeDisposition || run?.worktreeInvalid ? 'unsupported' : null;
   }
 
   send(sessionId: string, text: string, confirm = false): SessionCommandResult {
@@ -2761,7 +2897,7 @@ export class SessionManager {
     }
     // Startup and send callbacks can reenter shutdown before their caller closes its staged process.
     await Promise.resolve();
-    await Promise.allSettled([...this.handoffStarts, ...this.handoffDiffs, ...this.spawnStarts, ...this.worktreeOperations.values(),
+    await Promise.allSettled([this.worktreeRecovery, ...this.handoffStarts, ...this.handoffDiffs, ...this.spawnStarts, ...this.worktreeOperations.values(),
       ...resumeChecks.map(({ pending }) => pending)]);
     await Promise.allSettled([...this.closings]);
   }
@@ -2962,6 +3098,7 @@ export class SessionManager {
   private adopt(rt: Runtime, gen: number, proc: ProviderSession): boolean {
     if (rt.gen === gen && !this.closed) {
       rt.proc = proc;
+      delete rt.closeFailed;
       this.confirmModel(rt, rt.rec.model);
       rt.confirmed = { model: rt.rec.model, permissionMode: rt.rec.permissionMode, effort: rt.rec.effort };
       rt.confirmedSeq = { ...rt.setSeq };
@@ -2969,13 +3106,14 @@ export class SessionManager {
       rt.abortExpected = null;
       return true;
     }
-    this.trackClose(rt, proc);
+    this.trackClose(rt, proc, undefined, gen);
     return false;
   }
 
-  private trackClose(rt: Runtime, proc: ProviderSession, retiring?: SetRetirement) {
+  private trackClose(rt: Runtime, proc: ProviderSession, retiring?: SetRetirement, processGeneration = rt.gen - 1) {
+    const generation = rt.gen;
     const closeFailed = (error: unknown) => {
-      rt.closeFailed = true;
+      if (rt.gen === generation && rt.cleanExitGeneration !== processGeneration) rt.closeFailed = true;
       this.log(`close failed: ${message(error)}`);
     };
     const close = () => {
@@ -3228,6 +3366,10 @@ export class SessionManager {
   }
 
   private onEvent(rt: Runtime, gen: number, e: AdapterEvent) {
+    if (e.type === 'exit' && e.code === 0 && (gen === rt.gen || (gen + 1 === rt.gen && !rt.live))) {
+      rt.cleanExitGeneration = gen;
+      delete rt.closeFailed;
+    }
     if (gen !== rt.gen || rt.status === 'ended' || this.closed) return;
     if (rt.agentWriteEvents) {
       rt.agentWriteEvents.push(e);

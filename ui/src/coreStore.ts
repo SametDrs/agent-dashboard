@@ -290,11 +290,13 @@ export function createCoreStore(transport: Transport) {
     request<T extends CtlRequest | WorktreeRequest>(message: T): Promise<T extends WorktreeRequest ? WorktreeReplyMsg : CtlReply> {
       if (!state.connected) return Promise.reject(new Error('disconnected'));
       const requestId = ++lastRequestId;
+      const timeout = message.type === 'ctlAgentWorktreeResolve' ? 600_000
+        : message.type === 'ctlAgentWorktreePreview' ? 300_000 : requestTimeoutMs;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           pendingRequests.delete(requestId);
           reject(new Error('timeout'));
-        }, requestTimeoutMs);
+        }, timeout);
         const handoffSource = message.type === 'ctlHandoff' ? message.sessionId
           : message.type === 'ctlExternalHandoff' ? message.targetId : undefined;
         // Each request ID keeps its original command and accepts that command's reply vocabulary.

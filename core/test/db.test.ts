@@ -34,11 +34,11 @@ function createV3Schema(db: DatabaseSync): void {
 const v5SessionColumns = `id, provider, native_id, cwd, model, effort, permission_mode, parent_id, title,
   created_at, updated_at, ended_at, runtime_json, workspace_id, handoff_source_session_id`;
 
-test('openAppDb creates app.db and user_version is 6', () => {
+test('openAppDb creates app.db and user_version is 7', () => {
   const nested = join(dir, 'a', 'b');
   openAppDb(nested).close();
   expect(existsSync(join(nested, 'app.db'))).toBe(true);
-  expect(userVersion(join(nested, 'app.db'))).toBe(6);
+  expect(userVersion(join(nested, 'app.db'))).toBe(7);
 });
 
 test('workspace path_key is the only unique path column', () => {
@@ -77,7 +77,7 @@ test('opening twice on the same dir runs migrations once', () => {
   const second = openAppDb(dir);
   first.setSetting('k', '1');
   expect(second.getSetting('k')).toBe('1');
-  expect(userVersion(join(dir, 'app.db'))).toBe(6);
+  expect(userVersion(join(dir, 'app.db'))).toBe(7);
   first.close();
   second.close();
 });
@@ -112,7 +112,7 @@ test('v3 attaches open and ended rows by cwd', () => {
   const db = openAppDb(dir);
   try {
     const version = userVersion(file);
-    expect(version).toBe(6);
+    expect(version).toBe(7);
     const rows = db.raw().prepare(`SELECT id, native_id AS nativeId, cwd, title, ended_at AS endedAt,
       runtime_json AS runtime, workspace_id AS workspaceId, handoff_source_session_id AS handoffSourceSessionId
       FROM controlled_sessions WHERE id IN ('open', 'ended') ORDER BY id DESC`).all();
@@ -168,7 +168,7 @@ test('v4 migration seeds roles once and preserves existing data', () => {
   const names = (handle: DatabaseSync) => handle.prepare('SELECT name FROM roles ORDER BY name').all().map(row => row.name);
   const starters = ['coder', 'coder-critical', 'researcher', 'reviewer', 'reviewer-critical', 'scout'];
   try {
-    expect(userVersion(file)).toBe(6);
+    expect(userVersion(file)).toBe(7);
     expect(readRows(db.raw())).toEqual(legacyRows);
     expect(names(db.raw())).toEqual(starters);
     db.raw().prepare('DELETE FROM roles WHERE name = ?').run('scout');
@@ -269,12 +269,64 @@ test('v6 upgrades a populated v5 database without changing existing rows', () =>
   }
   const upgraded = openAppDb(dir);
   try {
-    expect(userVersion(file)).toBe(6);
+    expect(userVersion(file)).toBe(7);
     expect(rows(upgraded.raw())).toEqual(before);
     expect(upgraded.raw().prepare('SELECT agent_id FROM controlled_sessions').all()).toEqual([{ agent_id: null }, { agent_id: null }]);
     expect(upgraded.raw().prepare('SELECT * FROM agent_runs').all()).toEqual([]);
     expect(upgraded.raw().prepare("SELECT name FROM pragma_index_info('controlled_sessions_parent_ended')").all())
       .toEqual([{ name: 'parent_id' }, { name: 'ended_at' }]);
+  } finally {
+    upgraded.close();
+  }
+});
+
+test.each([false, true])('v7 preserves populated v6 rows and cascades agent deletion (legacy worktree table: %s)', legacyWorktrees => {
+  const file = join(dir, 'app.db');
+  const legacy = openAppDb(dir);
+  const readRuns = (db: DatabaseSync) => db.prepare('SELECT * FROM agent_runs ORDER BY id').all();
+  const readWorktrees = (db: DatabaseSync) =>
+    db.prepare('SELECT * FROM agent_worktree_details ORDER BY agent_id').all();
+  let runs: ReturnType<typeof readRuns>;
+  let worktrees: ReturnType<typeof readWorktrees> = [];
+  try {
+    const raw = legacy.raw();
+    legacy.setSetting('server', '{"language":"tr"}');
+    raw.exec(`DROP TABLE agent_worktree_details;
+      PRAGMA user_version = 6;
+      INSERT INTO agent_runs (id, parent_id, workspace_id, role_json, task, state, created_at, updated_at)
+        VALUES ('first', 'parent', 'workspace', '{}', 'First task', 'running', 1, 2),
+               ('second', 'parent', 'workspace', '{}', 'Second task', 'running', 3, 4);`);
+    runs = readRuns(raw);
+    if (legacyWorktrees) {
+      raw.exec(`CREATE TABLE agent_worktree_details (
+        agent_id TEXT PRIMARY KEY, worktree_location TEXT NOT NULL,
+        worktree_disposition TEXT, worktree_ready INTEGER NOT NULL DEFAULT 0);
+        INSERT INTO agent_worktree_details VALUES ('first', 'managed', 'keep', 1),
+                                                  ('second', 'managed', NULL, 0);`);
+      worktrees = readWorktrees(raw);
+    }
+  } finally {
+    legacy.close();
+  }
+
+  const upgraded = openAppDb(dir);
+  try {
+    const raw = upgraded.raw();
+    expect(userVersion(file)).toBe(7);
+    expect(upgraded.getSetting('server')).toBe('{"language":"tr"}');
+    expect(readRuns(raw)).toEqual(runs);
+    expect(readWorktrees(raw)).toEqual(worktrees);
+    expect(raw.prepare('PRAGMA foreign_key_list(agent_worktree_details)').all()).toMatchObject([
+      { table: 'agent_runs', from: 'agent_id', to: 'id', on_delete: 'CASCADE' },
+    ]);
+    if (!legacyWorktrees) {
+      raw.exec(`INSERT INTO agent_worktree_details (agent_id, worktree_location)
+        VALUES ('first', 'managed'), ('second', 'managed');`);
+    }
+    const remainingWorktree = readWorktrees(raw)[1];
+    raw.prepare('DELETE FROM agent_runs WHERE id = ?').run('first');
+    expect(readRuns(raw)).toEqual([runs[1]]);
+    expect(readWorktrees(raw)).toEqual([remainingWorktree]);
   } finally {
     upgraded.close();
   }

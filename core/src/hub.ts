@@ -507,16 +507,17 @@ export class CoreHub {
           return;
         case 'ctlRoleSpawn': {
           const { sessionId, requestId, role, task } = msg;
-          const result = manager.requestRoleSpawn({ parentId: sessionId, source: 'renderer' }, role, task);
-          if (result.ok) {
-            answer({ type: 'ctlReply', requestId, ok: true, sessionId, agentId: result.id });
-          } else {
+          void manager.requestRoleSpawnChecked({ parentId: sessionId, source: 'renderer' }, role, task).then(result => {
+            if (result.ok) {
+              answer({ type: 'ctlReply', requestId, ok: true, sessionId, agentId: result.id });
+              return;
+            }
             const spawnError = result.error;
             const error = spawnError === 'provider-disabled' ? 'cli-not-found'
               : spawnError === 'depth-limit' || spawnError === 'unsupported-role-policy' || spawnError === 'worktree-unavailable'
                 ? 'unsupported' : spawnError;
             answer({ type: 'ctlReply', requestId, ok: false, error, ...(error !== spawnError && { spawnError }) });
-          }
+          });
           return;
         }
         case 'ctlAgentWorktreePreview':

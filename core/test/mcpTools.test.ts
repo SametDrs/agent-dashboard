@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -38,6 +39,8 @@ function setup(mode: SpawnApprovalMode = 'never', limit = 5, options: {
   checkForeignProcess?: SessionManagerOptions['checkForeignProcess'];
   onStart?: (opts: StartOptions, lease: McpLease | undefined) => void;
   provider?: Provider;
+  worktrees?: boolean;
+  close?: (opts: StartOptions) => Promise<void>;
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'dashboard-tools-'));
   const cwd = join(directory, 'workspace');
@@ -55,11 +58,12 @@ function setup(mode: SpawnApprovalMode = 'never', limit = 5, options: {
       starts.push({ opts, emit, send });
       options.onStart?.(opts, leases.at(-1));
       return { send, respond: () => false, interrupt: async () => {}, setModel: async () => {},
-        setPermissionMode: async () => {}, close: async () => {} };
+        setPermissionMode: async () => {}, close: async () => options.close?.(opts) };
     },
   };
   const manager = new SessionManager({
     repo, workspaces: createWorkspaceRepo(db), agents, checkForeignProcess: options.checkForeignProcess,
+    ...(options.worktrees && { dataDir: directory }),
     roles: () => options.roles ?? [{ ...role, name: 'unavailable', inactiveReason: 'provider-disabled' }, role],
     spawnSettings: () => ({ spawnApprovalMode: mode, concurrentAgentLimit: limit }),
     issueMcpLease(parentId, generation) {
@@ -108,6 +112,56 @@ async function spawn({ call }: Awaited<ReturnType<ReturnType<typeof setup>['conn
   expect(reply.content).toEqual([{ type: 'text', text: JSON.stringify(accepted) }]);
   return accepted;
 }
+
+function git(cwd: string, ...args: string[]) {
+  execFileSync('git', ['-c', 'core.hooksPath=', '-c', 'core.autocrlf=false', ...args], {
+    cwd, timeout: 5000, windowsHide: true,
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key))),
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(cwd, 'no-config'), GIT_TERMINAL_PROMPT: '0' },
+  });
+}
+
+test.each(['non-git', 'unborn'])('MCP rejects worktree spawn in a %s workspace before starting a child', async kind => {
+  const { root, connect, starts, cwd, agents } = setup('never', 5, {
+    worktrees: true, roles: [{ ...role, workingFolder: 'worktree' }],
+  });
+  if (kind === 'unborn') git(cwd, 'init', '--initial-branch=main');
+  const api = await connect(await root());
+  expect(await api.call('spawn_agent', { role: role.name, task: 'Review the patch' })).toEqual(failure('worktree-unavailable'));
+  expect(starts).toHaveLength(1);
+  expect(agents.list()).toEqual([]);
+});
+
+test('MCP send is frozen during resolution and refused after disposition', async () => {
+  let release!: () => void;
+  let closeStarted!: () => void;
+  const closing = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { closeStarted = resolve; });
+  const { root, connect, manager, starts, cwd, agents } = setup('never', 5, {
+    worktrees: true, roles: [{ ...role, workingFolder: 'worktree' }],
+    close: async opts => { if (opts.cwd !== cwd) { closeStarted(); await closing; } },
+  });
+  git(cwd, 'init', '--initial-branch=main');
+  writeFileSync(join(cwd, 'source.txt'), 'base\n');
+  git(cwd, 'add', '.');
+  git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'Base');
+  const api = await connect(await root());
+  const { id } = await spawn(api);
+  await vi.waitFor(() => expect(starts).toHaveLength(2), { timeout: 4000 });
+  const child = starts[1];
+  child.emit({ type: 'init', nativeId: agents.get(id)!.sessionId!, model: null, models: [] });
+  child.emit(done);
+  const preview = await manager.previewAgentWorktree(id);
+  if (!preview.ok) throw new Error(preview.error);
+  const resolving = manager.resolveAgentWorktree(id, preview.preview.revision, 'discard');
+  try {
+    await started;
+    expect(await api.call('send_to_agent', { id, message: 'Late prompt' })).toEqual(failure('busy'));
+  } finally { release(); }
+  expect(await resolving).toEqual({ ok: true });
+  expect(await api.call('send_to_agent', { id, message: 'After discard' })).toEqual(failure('ended'));
+  expect(child.send).toHaveBeenCalledOnce();
+}, 15_000);
 
 test('foreign ids are indistinguishable from missing ids', async () => {
   const { root, connect, starts } = setup();

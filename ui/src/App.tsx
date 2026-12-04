@@ -312,12 +312,13 @@ function AppBody() {
     tokens: null, duration: '—', project: projectName(diffSession.cwd),
   } : readerTarget && enabledProviders[readerTarget.provider] !== false ? readerTarget : null;
   const launcherParent = dialog?.type === 'role' && chatSession?.id === dialog.sessionId ? chatRoot : undefined;
-  // The launcher uses the folder mode as an availability flag. Core validates the saved role and checkout.
-  const launchableRoles = roles.map(role => role.workingFolder === 'worktree' ? { ...role, workingFolder: 'shared' as const } : role);
   const worktreeRun = dialog?.type === 'worktree' ? agentRuns.find(run => run.id === dialog.id) : undefined;
+  const worktreeResolved = worktreeRun?.worktree === 'merged' || worktreeRun?.worktree === 'discarded';
+  const worktreeBusy = useRef(false);
   const orphanedReviews = agentRuns.filter(run => canReviewWorktree(run) && !rootSessions.some(root => root.id === run.parentId) &&
     (workspaceId === null || run.workspaceId === workspaceId || !activeWorkspaces.some(item => item.id === run.workspaceId)));
-  const staleDialog = dialog?.type === 'role' ? !launcherParent : dialog && 'tab' in dialog && (
+  const staleDialog = dialog?.type === 'role' ? !launcherParent : dialog?.type === 'worktree' ? !worktreeRun || worktreeResolved
+    : dialog && 'tab' in dialog && (
     !target || (dialog.closeOnEnd && readerTarget?.endedAt != null) ||
     (dialog.parentId !== undefined && !rootSessions.some(root => root.id === dialog.parentId))
   );
@@ -354,6 +355,7 @@ function AppBody() {
   );
   const pendingCount = pendingAll.length;
   function changeDialog(next: Dialog | null) {
+    if (dialog?.type === 'worktree' && worktreeBusy.current) return;
     external.leave();
     if (next?.type === 'agent' || next?.type === 'session') {
       const { id, type } = next;
@@ -481,8 +483,8 @@ function AppBody() {
   useEffect(() => {
     if (!staleDialog) return;
     setDialog(current => current === dialog ? null : current);
-    showToast(tRef.current('ctl.error.ended'));
-  }, [dialog, staleDialog, showToast]);
+    if (!worktreeResolved) showToast(tRef.current('ctl.error.ended'));
+  }, [dialog, staleDialog, worktreeResolved, showToast]);
 
   useEffect(() => {
     if (!resume || !awaitingOpenSession) return;
@@ -639,13 +641,14 @@ function AppBody() {
       <PendingBadge count={pendingCount} onOpen={() => { pickSession(pendingAll[0].sessionId); closeDialog(); }} />
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
-    {dialog?.type === 'role' && launcherParent && <RoleLauncher sessionId={dialog.sessionId} roles={launchableRoles} name={dialog.name} initialTask={dialog.task}
+    {dialog?.type === 'role' && launcherParent && <RoleLauncher sessionId={dialog.sessionId} roles={roles} name={dialog.name} initialTask={dialog.task}
       disabled={!connected || launcherParent.handoffPending}
       onClose={closeDialog} onSpawned={() => {
         if (dialog.draft !== undefined) composerState.setDraft(dialog.sessionId, current => current === dialog.draft ? '' : current);
         setDialog(current => current === dialog ? null : current);
       }} />}
-    {worktreeRun && <WorktreeReview key={worktreeRun.id} run={worktreeRun} connected={connected} onClose={closeDialog} />}
+    {worktreeRun && !worktreeResolved && <WorktreeReview key={worktreeRun.id} run={worktreeRun} connected={connected}
+      onBusyChange={value => { worktreeBusy.current = value; }} onClose={closeDialog} />}
     {historyWorkspace && <div ref={historyBackground}>
       <WorkspaceHistory workspace={historyWorkspace} connected={connected} snapshotEpoch={snapshotEpoch}
         onClose={closeDialog} onResumed={id => selectSessionFromDialog(id, true)} providers={providers} enabledProviders={enabledProviders} controlledLinks={links}

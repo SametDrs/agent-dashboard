@@ -208,7 +208,8 @@ function HistoryDialog({
                   </div>
                   {entry.firstUserText && <p className="history-preview">{entry.firstUserText}</p>}
                   {!actions && (!canResume || external) && <p className="history-preview" id={unavailableId}>
-                    {t(providerDisabled ? 'role.spawnError.provider-disabled' : 'history.resumeUnavailable')}
+                    {t(entry.resumeUnavailableReason === 'worktree-resolved' ? 'history.worktreeResolved'
+                      : providerDisabled ? 'role.spawnError.provider-disabled' : 'history.resumeUnavailable')}
                   </p>}
                 </div>
                 {actions ? <ExternalSessionActions actions={{ ...actions, providers }} describedBy={titleId}

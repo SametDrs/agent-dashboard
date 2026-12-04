@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 Task 9 review fixes and phase-end test run
+
+- Commits: see git log: fix: harden role worktree merge, cleanup and isolation; test: repair session MCP protocol fixtures.
+- Writer: Codex Sol high (Task 9 fixes, both reviews merged into one brief, all findings fixed); Codex Sol medium (protocol fixtures, db v7 expectations); manager kept the synthetic agy load fixture minimal (empty session/load result) because a full result hung the hub lease test.
+- Key fixes: resolve serialized per Git common dir; effective autocrlf/eol passed to isolated git; runGit rejects on spawn error and timeout; junctions rejected before staging; GIT_CONFIG_GLOBAL points to a nonexistent file; global excludes honored; apply failure classified as applied/unapplied/partial (`worktree-partial`); cleanup without preview (`worktree-cleanup-failed`); allocation journaled and undone; Discard without preview; v7 migration with ON DELETE CASCADE; async git availability.
+- Found at phase end: claude/agy protocol fixture tests had failed since cfc9a39 (Task 4 synthetic session-mcp fixtures missing fields); fixed.
+- Tests: full vitest 1432 passed, 4 skipped; `npx tsc -b` clean; e2e 36 passed (untracked real-CLI smoke excluded).
+
 ## 2026-12-04 — Phase 5 Task 10: fake CLI e2e for MCP role delegation
 
 - Commit: see git log: test(e2e): cover MCP role delegation and child lifecycle.

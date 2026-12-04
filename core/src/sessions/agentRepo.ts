@@ -1,9 +1,30 @@
+import path from 'node:path';
+import { z } from 'zod';
 import type { AgentFailure, AgentRunView, AgentState, Role } from '../../../shared/types';
 import type { AppDb } from '../db';
 import { roleInputSchema } from '../roles/schema';
 import type { AgentWorktree } from '../workspaces/agentWorktree';
 
-export type WorktreeDisposition = { state: 'applying' | 'merged' | 'discarded'; revision: string; cleaned?: boolean };
+const absolute = z.string().refine(file => path.isAbsolute(file) && !file.includes('\0'));
+const relative = z.string().min(1).refine(file => !path.win32.isAbsolute(file) && !path.posix.isAbsolute(file) &&
+  !file.includes('\0') && !file.split(process.platform === 'win32' ? /[/\\]/u : '/').includes('..'));
+const revision = z.string().regex(/^[a-f0-9]{64}$/u);
+const treeSchema = z.object({
+  original: z.object({ root: absolute, gitDir: absolute, common: absolute, objects: absolute,
+    format: z.enum(['sha1', 'sha256']), identity: z.string().min(1) }),
+  cwd: absolute, path: absolute,
+  base: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u),
+}).refine(tree => {
+  const cwd = path.relative(tree.path, tree.cwd);
+  return !path.isAbsolute(cwd) && cwd !== '..' && !cwd.startsWith(`..${path.sep}`);
+});
+const dispositionSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('allocating') }),
+  z.object({ state: z.literal('applying'), revision, paths: z.array(relative).max(500).optional() }),
+  z.object({ state: z.literal('partial'), revision, paths: z.array(relative).max(500) }),
+  z.object({ state: z.enum(['merged', 'discarded']), revision, cleaned: z.boolean().optional() }),
+]);
+export type WorktreeDisposition = z.infer<typeof dispositionSchema>;
 
 export interface AgentRun {
   id: string;
@@ -21,6 +42,7 @@ export interface AgentRun {
   worktree: AgentWorktree | null;
   worktreeReady: boolean;
   worktreeDisposition: WorktreeDisposition | null;
+  worktreeInvalid: boolean;
 }
 
 type NewAgentRun = Pick<AgentRun, 'id' | 'parentId' | 'workspaceId' | 'role' | 'task'> & {
@@ -37,6 +59,8 @@ export interface AgentRepo {
   update(id: string, patch: AgentPatch): void;
   setWorktree(id: string, tree: AgentWorktree): void;
   markWorktreeReady(id: string): void;
+  clearWorktree(id: string): void;
+  allocatingWorktrees(): AgentRun[];
   setWorktreeDisposition(id: string, disposition: WorktreeDisposition | null): void;
   moveChildren(parentId: string, replacementId: string, now: number): void;
 }
@@ -60,14 +84,21 @@ function read(row: unknown): AgentRun | null {
     const json = JSON.parse(r.role_json) as { id?: unknown } | null;
     const role = roleInputSchema.safeParse(json);
     if (!role.success || typeof json?.id !== 'string') return null;
+    const parse = (value: string | null): unknown => {
+      try { return value === null ? null : JSON.parse(value); } catch { return undefined; }
+    };
+    const location = parse(r.worktree_location);
+    const tree = treeSchema.safeParse({ ...(location as object), path: r.worktree_path, base: r.worktree_base_commit });
+    const disposition = dispositionSchema.nullable().safeParse(parse(r.worktree_disposition));
+    const worktreeInvalid = r.worktree_location !== null && (!tree.success || !disposition.success);
     return {
       id: r.id, parentId: r.parent_id, sessionId: r.session_id, workspaceId: r.workspace_id,
-      role: { ...role.data, id: json.id }, task: r.task, state: r.state, result: r.result, error: r.failure,
+      role: { ...role.data, id: json.id }, task: r.task, state: r.state, result: r.result,
+      error: worktreeInvalid ? 'worktree-unavailable' : r.failure,
       updatedAt: r.updated_at, worktreePath: r.worktree_path, worktreeBaseCommit: r.worktree_base_commit,
-      worktree: r.worktree_location && r.worktree_path && r.worktree_base_commit
-        ? { ...JSON.parse(r.worktree_location), path: r.worktree_path, base: r.worktree_base_commit } as AgentWorktree : null,
-      worktreeDisposition: r.worktree_disposition ? JSON.parse(r.worktree_disposition) as WorktreeDisposition : null,
-      worktreeReady: r.worktree_ready === 1,
+      worktree: worktreeInvalid ? null : tree.data ?? null,
+      worktreeDisposition: worktreeInvalid ? null : disposition.data ?? null,
+      worktreeReady: r.worktree_ready === 1, worktreeInvalid,
     };
   } catch {
     return null;
@@ -82,7 +113,8 @@ function view(run: AgentRun): AgentRunView {
   const disposition = run.worktreeDisposition;
   const worktree = disposition?.state === 'merged' ? (disposition.cleaned ? 'merged' : 'cleanup-merge')
     : disposition?.state === 'discarded' ? (disposition.cleaned ? 'discarded' : 'cleanup-discard')
-      : run.worktree ? 'review' : undefined;
+      : disposition?.state === 'partial' ? 'partial'
+        : run.worktreeReady && run.worktree ? 'review' : undefined;
   return {
     id: run.id, parentId: run.parentId, sessionId: run.sessionId, workspaceId: run.workspaceId,
     roleId: run.role.id, role: run.role.name, provider: run.role.provider,
@@ -94,10 +126,6 @@ function view(run: AgentRun): AgentRunView {
 
 export function createAgentRepo(appDb: AppDb): AgentRepo {
   const db = appDb.raw();
-  // The companion table extends existing v6 run rows without touching legacy worktree fields.
-  db.exec(`CREATE TABLE IF NOT EXISTS agent_worktree_details (
-    agent_id TEXT PRIMARY KEY REFERENCES agent_runs(id), worktree_location TEXT NOT NULL,
-    worktree_disposition TEXT, worktree_ready INTEGER NOT NULL DEFAULT 0)`);
   const insert = db.prepare(`INSERT INTO agent_runs (id, parent_id, workspace_id, role_json, task, state, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
   const select = `SELECT agent_runs.*, worktree_location, worktree_disposition, worktree_ready FROM agent_runs
@@ -106,8 +134,10 @@ export function createAgentRepo(appDb: AppDb): AgentRepo {
   const owned = db.prepare(`${select} WHERE parent_id = ? AND id = ?`);
   const list = db.prepare(`${select} ORDER BY created_at, id`);
   const savePath = db.prepare('UPDATE agent_runs SET worktree_path = ?, worktree_base_commit = ? WHERE id = ?');
-  const saveLocation = db.prepare('INSERT INTO agent_worktree_details (agent_id, worktree_location) VALUES (?, ?)');
-  const markReady = db.prepare('UPDATE agent_worktree_details SET worktree_ready = 1 WHERE agent_id = ?');
+  const saveLocation = db.prepare('INSERT INTO agent_worktree_details (agent_id, worktree_location, worktree_disposition) VALUES (?, ?, ?)');
+  const markReady = db.prepare('UPDATE agent_worktree_details SET worktree_ready = 1, worktree_disposition = NULL WHERE agent_id = ?');
+  const clearLocation = db.prepare('DELETE FROM agent_worktree_details WHERE agent_id = ?');
+  const allocating = db.prepare(`${select} WHERE worktree_ready = 0`);
   const setDisposition = db.prepare('UPDATE agent_worktree_details SET worktree_disposition = ? WHERE agent_id = ?');
   const approve = db.prepare(`UPDATE agent_runs SET state = 'starting', updated_at = ?
     WHERE id = ? AND state = 'pending-approval' AND session_id IS NULL`);
@@ -128,12 +158,18 @@ export function createAgentRepo(appDb: AppDb): AgentRepo {
         .run(...keys.map(key => patch[key] ?? null), id);
     },
     setWorktree: (id, tree) => {
-      saveLocation.run(id, JSON.stringify({ original: tree.original, cwd: tree.cwd }));
+      saveLocation.run(id, JSON.stringify({ original: tree.original, cwd: tree.cwd }), JSON.stringify({ state: 'allocating' }));
       savePath.run(tree.path, tree.base, id);
     },
     markWorktreeReady: id => {
       if (Number(markReady.run(id).changes) !== 1) throw new Error('worktree-unavailable');
     },
+    clearWorktree: id => {
+      clearLocation.run(id);
+      savePath.run(null, null, id);
+    },
+    allocatingWorktrees: () => allocating.all().map(read).filter((run): run is AgentRun => run !== null && run.worktree !== null &&
+      (run.worktreeDisposition === null || run.worktreeDisposition.state === 'allocating')),
     setWorktreeDisposition: (id, disposition) => {
       if (Number(setDisposition.run(disposition ? JSON.stringify(disposition) : null, id).changes) !== 1) {
         throw new Error('worktree-unavailable');

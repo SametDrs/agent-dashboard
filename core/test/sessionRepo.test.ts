@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { openAppDb, type AppDb } from '../src/db';
 import { createSessionRepo, type SessionRecord } from '../src/sessions/repo';
+import { createAgentRepo } from '../src/sessions/agentRepo';
 import { DatabaseSync } from '../src/util/sqlite';
 import type { ChatItem } from '../../shared/types';
 
@@ -36,8 +37,27 @@ test('migrates a phase-1 db (user_version 1) without losing settings', () => {
   const repo = createSessionRepo(db);
   repo.insert(rec('a'));
   expect(repo.open()).toEqual([rec('a')]);
-  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(6);
+  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(7);
   expect(db.raw().prepare('SELECT COUNT(*) AS count FROM workspaces').get()).toEqual({ count: 0 });
+});
+
+test('migrates legacy worktree details, retains runs with invalid metadata and cascades deletions', () => {
+  db = openAppDb(dir);
+  const agents = createAgentRepo(db);
+  agents.insert({ id: 'child', parentId: 'parent', workspaceId: 'workspace', task: 'Review', state: 'starting', now: 1,
+    role: { id: 'role', name: 'reviewer', provider: 'claude', effort: null, model: null, instructions: '',
+      allowedTools: null, permissionMode: 'ask', workingFolder: 'worktree', appearanceId: null } });
+  db.raw().exec(`DROP TABLE agent_worktree_details;
+    CREATE TABLE agent_worktree_details (
+      agent_id TEXT PRIMARY KEY REFERENCES agent_runs(id), worktree_location TEXT NOT NULL,
+      worktree_disposition TEXT, worktree_ready INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO agent_worktree_details VALUES ('child', 'invalid json', NULL, 1);
+    PRAGMA user_version = 6;`);
+  db.close();
+  db = openAppDb(dir);
+  expect(createAgentRepo(db).get('child')).toMatchObject({ id: 'child', worktree: null, error: 'worktree-unavailable' });
+  db.raw().exec("DELETE FROM agent_runs WHERE id = 'child'");
+  expect(db.raw().prepare('SELECT COUNT(*) AS count FROM agent_worktree_details').get()).toEqual({ count: 0 });
 });
 
 test('session links round-trip through insert and update', () => {

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -11,6 +11,7 @@ import { appendHandoffDiff, buildHandoffFallback, GIT_DIFF_TIMEOUT_MS, HANDOFF_T
 import { approvalSummary, HANDOFF_CAPTURE_MS, SessionManager, TEXT_CAP, type CreateRequest, type SessionManagerOptions } from '../src/sessions/manager';
 import { createSessionRepo, type SessionRepo } from '../src/sessions/repo';
 import { createAgentRepo } from '../src/sessions/agentRepo';
+import { createAgentWorktrees } from '../src/workspaces/agentWorktree';
 import { SPAWN_APPROVAL_MS } from '../src/sessions/spawnPolicy';
 import { existingWorkspacePath } from '../src/workspaces/path';
 import * as workspacePaths from '../src/workspaces/path';
@@ -721,12 +722,13 @@ function fixtureGit(folder: string, ...args: string[]) {
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
       GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'no-config'), GIT_TERMINAL_PROMPT: '0' },
   });
+  if (args[0] === 'init') fixtureGit(folder, 'config', 'core.autocrlf', 'false');
 }
 
 const separateRole: Role = { ...childRole, workingFolder: 'worktree' };
 const worktreeOptions = () => ({ dataDir: join(dir, 'data') });
 
-async function launchWorktree(subfolder = false, trackedBase = 'original\n') {
+async function launchWorktree(subfolder = false, trackedBase = 'original\n', options: Partial<SessionManagerOptions> = {}) {
   const original = cwd;
   fixtureGit(original, 'init', '--initial-branch=main');
   if (subfolder) {
@@ -738,8 +740,8 @@ async function launchWorktree(subfolder = false, trackedBase = 'original\n') {
   writeFileSync(join(original, '.gitignore'), '*.ignored\n');
   fixtureGit(original, 'add', '.');
   fixtureGit(original, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'Base');
-  const setup = await spawnSetup('never', 5, separateRole, worktreeOptions());
-  const accepted = setup.manager.requestRoleSpawn(setup.caller, 'reviewer', 'Edit files');
+  const setup = await spawnSetup('never', 5, separateRole, { ...worktreeOptions(), ...options });
+  const accepted = await setup.manager.requestRoleSpawnChecked(setup.caller, 'reviewer', 'Edit files');
   if (!accepted.ok) throw new Error(accepted.error);
   await vi.waitFor(() => expect(setup.fake.starts).toHaveLength(2), { timeout: 4000 });
   const childId = setup.agents.get(accepted.id)!.sessionId!;
@@ -768,13 +770,21 @@ test('isolated child edits leave the parent unchanged and share its workspace id
   } });
 });
 
-test.each(['non-git', 'unborn', 'bare'])('non-git and unborn workspaces reject a separate role before provider launch (%s)', async kind => {
-  if (kind !== 'non-git') fixtureGit(cwd, 'init', '--initial-branch=main', ...(kind === 'bare' ? ['--bare'] : []));
+test.each(['non-git', 'unborn', 'bare with a commit'])('invalid workspaces reject a separate role before provider launch (%s)', async kind => {
+  if (kind === 'unborn') fixtureGit(cwd, 'init', '--initial-branch=main');
+  if (kind === 'bare with a commit') {
+    const seed = join(dir, 'seed');
+    mkdirSync(seed);
+    fixtureGit(seed, 'init', '--initial-branch=main');
+    fixtureGit(seed, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'Base');
+    cpSync(join(seed, '.git'), cwd, { recursive: true });
+    fixtureGit(cwd, 'config', 'core.bare', 'true');
+  }
   const { manager, agents, fake, parentId } = await spawnSetup('never', 5, separateRole, worktreeOptions());
   const id = 'invalid-repo';
   seedChild(parentId, id, separateRole);
   const before = fake.starts.length;
-  expect(manager.requestRoleSpawn({ parentId, source: 'renderer' }, 'reviewer', 'Edit')).toEqual({ ok: false, error: 'worktree-unavailable' });
+  expect(await manager.requestRoleSpawnChecked({ parentId, source: 'renderer' }, 'reviewer', 'Edit')).toEqual({ ok: false, error: 'worktree-unavailable' });
   const rejected = await manager.startRoleChild(id, new AbortController().signal);
   expect(rejected).toEqual({ ok: false, error: 'worktree-unavailable' });
   expect(agents.get(id)?.error).toBe('worktree-unavailable');
@@ -816,7 +826,7 @@ test('retries cleanup without reapplying a merged patch', async () => {
     if (disposition?.state === 'merged') throw new Error('Interrupted after apply');
     update(agentId, disposition);
   });
-  expect(await manager.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: false, error: 'worktree-unavailable' });
+  expect(await manager.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: false, error: 'worktree-cleanup-failed' });
   expect(readFileSync(join(cwd, 'edited.txt'), 'utf8')).toBe(text);
   expect(existsSync(childFolder)).toBe(true);
   await manager.closeAll();
@@ -863,7 +873,7 @@ test('an unresolved worktree survives End and shutdown until an explicit discard
 });
 
 test('a persisted merge disposition retries cleanup after restart without reading a new patch', async () => {
-  const { manager, agents, fake, id, childFolder } = await launchWorktree();
+  const { manager, agents, fake, id, childId, childFolder } = await launchWorktree();
   writeFileSync(join(childFolder, 'merged.txt'), 'Merged\n');
   fake.last().emit(result);
   const revision = await reviewRevision(manager, id);
@@ -872,18 +882,162 @@ test('a persisted merge disposition retries cleanup after restart without readin
     update(agentId, disposition);
     if (disposition?.state === 'merged') throw new Error('Interrupted before cleanup');
   });
-  expect(await manager.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: false, error: 'worktree-unavailable' });
+  expect(await manager.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: false, error: 'worktree-cleanup-failed' });
   expect(existsSync(childFolder)).toBe(true);
   expect(agents.get(id)?.worktreeDisposition).toEqual({ state: 'merged', revision });
   await manager.closeAll();
   const restored = makeManagerWith({ claude: fake.adapter }, undefined, undefined, worktreeOptions());
   restored.load();
+  expect(restored.list().some(session => session.id === childId)).toBe(false);
   // A subsequent edit of the parent's result must neither be overwritten nor prevent cleanup.
   writeFileSync(join(cwd, 'merged.txt'), 'Parent follow-up\n');
-  expect(await restored.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: true });
+  rmSync(childFolder, { recursive: true });
+  expect(await restored.resolveAgentWorktree(id, undefined, 'merge')).toEqual({ ok: true });
   expect(await restored.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: true });
   expect(existsSync(childFolder)).toBe(false);
   expect(readFileSync(join(cwd, 'merged.txt'), 'utf8')).toBe('Parent follow-up\n');
+});
+
+test('attributes repo-relative reader edits and successful tool edits across a child hand-off', async () => {
+  let snapshot: ExternalSessionSnapshot | null = null;
+  const { manager, fake, agents, id, childId, childFolder } = await launchWorktree(true, 'base\n', {
+    externalLookup: () => snapshot,
+  });
+  writeFileSync(join(childFolder, 'edited.txt'), 'tool edit\n');
+  fake.last().emit({ type: 'tool.call', toolUseId: 'edit', name: 'Edit', input: { file_path: 'src/edited.txt' } });
+  fake.last().emit({ type: 'tool.result', toolUseId: 'edit', ok: true, text: '' });
+  fake.last().emit(result);
+  const current = repo.get(childId)!;
+  const replacement = '87654321-1234-4321-8123-123456789abc';
+  repo.update(childId, { endedAt: ++clock });
+  repo.insert({ ...current, id: replacement, nativeId: replacement, handoffSourceSessionId: childId });
+  agents.update(id, { sessionId: replacement });
+  writeFileSync(join(childFolder, 'other.txt'), 'reader edit\n');
+  writeFileSync(join(childFolder, 'shell.txt'), 'shell edit\n');
+  snapshot = { targetId: `claude:${replacement}`, provider: 'claude', nativeId: replacement, cwd: childFolder,
+    title: 'Child', mtime: 1, firstUserText: null, liveness: 'stopped', lines: [],
+    diffs: [{ path: 'src/other.txt', added: 1, removed: 1, unified: '' }] };
+  expect(await manager.previewAgentWorktree(id)).toMatchObject({ ok: true, preview: { unassigned: ['src/shell.txt'] } });
+});
+
+test.each(['clean exit', 'new start'])('a %s clears an earlier worktree close failure', async recovery => {
+  const { manager, fake, id, childId } = await launchWorktree();
+  const first = fake.last();
+  first.emit(result);
+  vi.spyOn(first, 'close').mockRejectedValueOnce(new Error('Could not close'));
+  const revision = await reviewRevision(manager, id);
+  expect(await manager.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: false, error: 'worktree-unavailable' });
+  if (recovery === 'clean exit') first.emit({ type: 'exit', code: 0, stderrTail: '' });
+  else {
+    expect(manager.restart(childId)).toBeNull();
+    await vi.waitFor(() => expect(fake.starts).toHaveLength(3));
+    fake.last().init(childId);
+  }
+  expect(await manager.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: true });
+});
+
+test.each(['apply failure', 'interrupted apply'])('classifies partial changes after %s and preserves both folders', async failure => {
+  const { manager, agents, fake, id, childFolder } = await launchWorktree();
+  writeFileSync(join(childFolder, 'edited.txt'), 'first change\n');
+  writeFileSync(join(childFolder, 'other.txt'), 'second change\n');
+  fake.last().emit(result);
+  const revision = await reviewRevision(manager, id);
+  if (failure === 'interrupted apply') {
+    agents.setWorktreeDisposition(id, { state: 'applying', revision });
+    writeFileSync(join(cwd, 'edited.txt'), 'first change\n');
+  } else {
+    const persist = agents.setWorktreeDisposition.bind(agents);
+    vi.spyOn(agents, 'setWorktreeDisposition').mockImplementation((agentId, disposition) => {
+      persist(agentId, disposition);
+      if (disposition?.state === 'applying') writeFileSync(join(cwd, 'edited.txt'), 'first change\n');
+    });
+  }
+  expect(await manager.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: false, error: 'worktree-partial',
+    conflictPaths: ['edited.txt', 'other.txt'] });
+  expect(agents.get(id)?.worktreeDisposition).toMatchObject({ state: 'partial', revision });
+  expect(existsSync(childFolder)).toBe(true);
+  expect(readFileSync(join(cwd, 'other.txt'), 'utf8')).toBe('original\n');
+});
+
+test('an interrupted apply with a clean forward check clears the journal and requires a new review', async () => {
+  const { manager, agents, fake, id, childFolder } = await launchWorktree();
+  writeFileSync(join(childFolder, 'edited.txt'), 'child edit\n');
+  fake.last().emit(result);
+  const revision = await reviewRevision(manager, id);
+  agents.setWorktreeDisposition(id, { state: 'applying', revision });
+  expect(await manager.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: false, error: 'worktree-stale' });
+  expect(agents.get(id)?.worktreeDisposition).toBeNull();
+  expect(await manager.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: false, error: 'worktree-stale' });
+  expect(await reviewRevision(manager, id)).toBe(revision);
+  expect(await manager.resolveAgentWorktree(id, revision, 'merge')).toEqual({ ok: true });
+});
+
+test('startup cleans interrupted allocations and stale review scratch directories', async () => {
+  fixtureGit(cwd, 'init');
+  fixtureGit(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'Base');
+  const { manager, parentId, fake } = await spawnSetup('never', 5, separateRole, worktreeOptions());
+  const id = 'interrupted-allocation';
+  const agents = seedChild(parentId, id, separateRole);
+  const service = createAgentWorktrees(worktreeOptions().dataDir);
+  const tree = await service.allocate(cwd, metadata => agents.setWorktree(id, metadata));
+  const scratch = join(worktreeOptions().dataDir, 'worktrees', 'review-stale');
+  mkdirSync(scratch);
+  expect(agents.get(id)?.worktreeDisposition).toEqual({ state: 'allocating' });
+  await manager.closeAll();
+  const restored = makeManagerWith({ claude: fake.adapter }, undefined, undefined, worktreeOptions());
+  restored.load();
+  await restored.closeAll();
+  expect(agents.get(id)?.worktree).toBeNull();
+  expect(existsSync(tree.path)).toBe(false);
+  expect(existsSync(scratch)).toBe(false);
+});
+
+test('a provider start failure automatically removes the unused worktree', async () => {
+  fixtureGit(cwd, 'init');
+  fixtureGit(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'Base');
+  const { manager, agents, fake, caller } = await spawnSetup('never', 5, separateRole, worktreeOptions());
+  let folder!: string;
+  vi.spyOn(fake.adapter, 'start').mockImplementationOnce(opts => { folder = opts.cwd; throw new Error('provider spawn failed'); });
+  const spawned = await manager.requestRoleSpawnChecked(caller, 'reviewer', 'Edit files');
+  if (!spawned.ok) throw new Error(spawned.error);
+  await vi.waitFor(() => expect(agents.get(spawned.id)).toMatchObject({ state: 'failed', worktree: null }), { timeout: 5000 });
+  expect(folder).toBeTruthy();
+  expect(existsSync(folder)).toBe(false);
+});
+
+test('a second resolve waits for the same original checkout and checks against the first merge', async () => {
+  const { manager, fake, agents, caller, id, childFolder } = await launchWorktree();
+  const first = fake.last();
+  writeFileSync(join(childFolder, 'edited.txt'), 'first change\n');
+  first.emit(result);
+  const second = await manager.requestRoleSpawnChecked(caller, 'reviewer', 'Second edit');
+  if (!second.ok) throw new Error(second.error);
+  await vi.waitFor(() => expect(fake.starts).toHaveLength(3), { timeout: 4000 });
+  const next = fake.last();
+  next.init(agents.get(second.id)!.sessionId!);
+  writeFileSync(join(fake.starts[2].opts.cwd, 'edited.txt'), 'second change\n');
+  next.emit(result);
+  const [a, b] = await Promise.all([reviewRevision(manager, id), reviewRevision(manager, second.id)]);
+  const release = holdClose(first);
+  const merged = manager.resolveAgentWorktree(id, a, 'merge');
+  const conflicting = manager.resolveAgentWorktree(second.id, b, 'merge');
+  try {
+    await vi.waitFor(() => expect(first.closed).toBe(1));
+    expect(next.closed).toBe(0);
+  } finally { release(); }
+  expect(await merged).toEqual({ ok: true });
+  expect(await conflicting).toEqual({ ok: false, error: 'worktree-conflict', conflictPaths: ['edited.txt'] });
+  expect(readFileSync(join(cwd, 'edited.txt'), 'utf8')).toBe('first change\n');
+}, 20_000);
+
+test('allows explicit discard without a revision only when preview fails', async () => {
+  const { manager, fake, id, childFolder } = await launchWorktree();
+  fake.last().emit(result);
+  expect(await manager.resolveAgentWorktree(id, undefined, 'discard')).toEqual({ ok: false, error: 'worktree-stale' });
+  rmSync(join(childFolder, '.git'));
+  expect(await manager.previewAgentWorktree(id)).toEqual({ ok: false, error: 'worktree-unavailable' });
+  expect(await manager.resolveAgentWorktree(id, undefined, 'discard')).toEqual({ ok: true });
+  expect(existsSync(childFolder)).toBe(false);
 });
 
 test('new sends are frozen during resolve and final validation waits for the child to close', async () => {
@@ -896,6 +1050,9 @@ test('new sends are frozen during resolve and final validation waits for the chi
   try {
     await vi.waitFor(() => expect(fake.last().closed).toBe(1));
     expect(manager.send(childId, 'Late prompt')).toBe('busy');
+    expect(manager.restart(childId)).toBe('busy');
+    expect(manager.set(childId, { effort: 'high' })).toBe('busy');
+    expect(manager.handoff(childId, 'claude')).toBe('busy');
     expect(await manager.resolveAgentWorktree(id, revision, 'discard')).toEqual({ ok: false, error: 'busy' });
     writeFileSync(join(childFolder, 'edited.txt'), 'changed while closing\n');
   } finally {

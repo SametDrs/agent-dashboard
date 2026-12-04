@@ -72,6 +72,101 @@ test('the composer can launch a role configured for a separate worktree', async 
   await waitFor(() => expect(request).toHaveBeenCalledWith({ type: 'ctlRoleSpawn', sessionId: 'parent', role: 'editor', task: 'Update docs' }));
 });
 
+test('offers two-step discard when an orphaned worktree preview fails', async () => {
+  const run: AgentRunView = { id: 'agent', parentId: 'ended-parent', roleId: 'role', role: 'editor', provider: 'codex',
+    taskPreview: 'Update docs', workspaceId: firstWorkspace.id, sessionId: 'child', state: 'ended', error: null,
+    result: null, updatedAt: 1, worktree: 'review' };
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings,
+    workspaces: [firstWorkspace], agentRuns: [run] });
+  vi.mocked(requestWorktree).mockResolvedValueOnce({ type: 'ctlReply', requestId: 30, ok: false, error: 'worktree-unavailable' })
+    .mockResolvedValueOnce({ type: 'ctlReply', requestId: 31, ok: true });
+  fireEvent.click(render(<App />).getByRole('button', { name: 'Review changes' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Review worktree changes' }));
+  await dialog.findByRole('alert');
+  fireEvent.click(dialog.getByRole('button', { name: 'Discard changes' }));
+  expect(requestWorktree).toHaveBeenCalledTimes(1);
+  fireEvent.click(dialog.getByRole('button', { name: 'Confirm discard' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(requestWorktree).toHaveBeenLastCalledWith({ type: 'ctlAgentWorktreeResolve', agentId: 'agent', action: 'discard' });
+});
+
+const reviewRun: AgentRunView = { id: 'agent', parentId: 'ended-parent', roleId: 'role', role: 'editor', provider: 'codex',
+  taskPreview: 'Update docs', workspaceId: firstWorkspace.id, sessionId: 'child', state: 'ended', error: null,
+  result: null, updatedAt: 1, worktree: 'review' };
+const reviewRevision = 'a'.repeat(64);
+const reviewPreview = { revision: reviewRevision, files: [], unassigned: [], truncated: false };
+
+test.each(['cleanup-merge', 'cleanup-discard'] as const)('retries %s without fetching a patch', async worktree => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings,
+    workspaces: [firstWorkspace], agentRuns: [{ ...reviewRun, worktree }] });
+  vi.mocked(requestWorktree).mockResolvedValueOnce({ type: 'ctlReply', requestId: 30, ok: false, error: 'worktree-cleanup-failed' })
+    .mockResolvedValueOnce({ type: 'ctlReply', requestId: 31, ok: true });
+  fireEvent.click(render(<App />).getByRole('button', { name: 'Review changes' }));
+  const retry = screen.getByRole('button', { name: 'Retry cleanup' });
+  expect(requestWorktree).not.toHaveBeenCalled();
+  fireEvent.click(retry);
+  expect((await screen.findByRole('alert')).textContent).toContain('The changes were resolved, but the child worktree could not be removed.');
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(requestWorktree).toHaveBeenLastCalledWith({ type: 'ctlAgentWorktreeResolve', agentId: 'agent',
+    action: worktree === 'cleanup-merge' ? 'merge' : 'discard' });
+});
+
+test('a Turkish worktree review refreshes after stale and allows discard of a truncated patch', async () => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings: { ...settings, language: 'tr' },
+    workspaces: [firstWorkspace], agentRuns: [reviewRun] });
+  vi.mocked(requestWorktree).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: true, preview: reviewPreview })
+    .mockResolvedValueOnce({ type: 'ctlReply', requestId: 2, ok: false, error: 'worktree-stale' })
+    .mockResolvedValueOnce({ type: 'ctlReply', requestId: 3, ok: true, preview: { ...reviewPreview, truncated: true } });
+  fireEvent.click(render(<App />).getByRole('button', { name: 'Değişiklikleri incele' }));
+  const dialog = within(screen.getByRole('dialog', { name: 'Çalışma ağacı değişikliklerini incele' }));
+  const merge = dialog.getByRole<HTMLButtonElement>('button', { name: 'Değişiklikleri birleştir' });
+  await waitFor(() => expect(merge.disabled).toBe(false));
+  fireEvent.click(merge);
+  expect((await dialog.findByRole('alert')).textContent).toContain('Değişiklikler güncellendi.');
+  fireEvent.click(dialog.getByRole('button', { name: 'Önizlemeyi yenile' }));
+  await dialog.findByText(/Yamanın tamamı gösterilemedi/);
+  expect(merge.disabled).toBe(true);
+  expect(dialog.getByRole<HTMLButtonElement>('button', { name: 'Değişiklikleri at' }).disabled).toBe(false);
+});
+
+test('blocks closing while resolving and clears the dialog when the run is merged', async () => {
+  const snapshot = { ...initialDashState, connected: true, settings, workspaces: [firstWorkspace], agentRuns: [reviewRun] };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  vi.mocked(requestWorktree).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: true, preview: reviewPreview });
+  let finish!: (reply: Awaited<ReturnType<typeof requestWorktree>>) => void;
+  vi.mocked(requestWorktree).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const view = render(<App />);
+  fireEvent.click(view.getByRole('button', { name: 'Review changes' }));
+  const dialog = view.getByRole('dialog');
+  const merge = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Merge changes' });
+  await waitFor(() => expect(merge.disabled).toBe(false));
+  fireEvent.click(merge);
+  expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Close' }).disabled).toBe(true);
+  fireEvent.click(dialog.parentElement!);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(view.getByRole('dialog')).toBe(dialog);
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, agentRuns: [{ ...reviewRun, worktree: 'merged' }] });
+  view.rerender(<App />);
+  await act(async () => finish({ type: 'ctlReply', requestId: 2, ok: true }));
+  expect(view.queryByRole('dialog')).toBeNull();
+  fireEvent.keyDown(document, { key: ',' });
+  expect(view.getByRole('dialog', { name: 'Settings' })).toBeTruthy();
+});
+
+test('shows persisted partial-apply paths and preserves both folders in the UI', async () => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings,
+    workspaces: [firstWorkspace], agentRuns: [{ ...reviewRun, worktree: 'partial' }] });
+  vi.mocked(requestWorktree).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: false,
+    error: 'worktree-partial', conflictPaths: ['guide.txt'] });
+  fireEvent.click(render(<App />).getByRole('button', { name: 'Review changes' }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect((await dialog.findByRole('alert')).textContent).toContain('Both folders were kept.');
+  expect(dialog.getByText('guide.txt')).toBeTruthy();
+  expect(dialog.queryByRole('button', { name: 'Merge changes' })).toBeNull();
+  expect(dialog.queryByRole('button', { name: 'Discard changes' })).toBeNull();
+});
+
 test('global badge finds a spawn approval after reconnect', async () => {
   const first = controlledWith('first', 'First parent', []);
   const second = controlledWith('second', 'Second parent', []);
@@ -251,6 +346,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.mocked(request).mockReset();
+  vi.mocked(requestWorktree).mockReset();
   vi.mocked(onHandoffDone).mockReset();
   vi.unstubAllGlobals();
 });

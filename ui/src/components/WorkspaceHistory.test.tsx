@@ -38,6 +38,16 @@ function resumeButton() {
   return screen.getByRole<HTMLButtonElement>('button', { name: 'Resume' });
 }
 
+test.each([
+  ['en', 'This child session cannot be resumed because its worktree was merged or discarded.'],
+  ['tr', 'Çalışma ağacı birleştirildiği veya atıldığı için bu alt oturum sürdürülemez.'],
+] as const)('shows the worktree resolution reason in %s', async (language, reason) => {
+  vi.mocked(request).mockResolvedValueOnce(history({ ...entry, canResume: false, resumeUnavailableReason: 'worktree-resolved' }));
+  render(<LanguageContext.Provider value={language}><WorkspaceHistory {...props} /></LanguageContext.Provider>);
+  await searchDelay();
+  expect(screen.getByText(reason)).toBeTruthy();
+});
+
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => {
   cleanup();

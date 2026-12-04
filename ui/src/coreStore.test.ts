@@ -403,6 +403,23 @@ test('request resolves on ctlReply, rejects on timeout and on disconnect', async
   }
 });
 
+test('worktree preview and resolve replies still correlate after two minutes', async () => {
+  vi.useFakeTimers();
+  try {
+    const { store, t } = connected();
+    const preview = store.request({ type: 'ctlAgentWorktreePreview', agentId: 'a1' });
+    const resolve = store.request({ type: 'ctlAgentWorktreeResolve', agentId: 'a1', action: 'discard' });
+    const [first, second] = t.sent;
+    if (first.type !== 'ctlAgentWorktreePreview' || second.type !== 'ctlAgentWorktreeResolve') throw new Error('Expected worktree requests');
+    const replies = Promise.all([preview, resolve]);
+    const check = expect(replies).resolves.toMatchObject([{ ok: true }, { ok: false, error: 'worktree-partial' }]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    t.receive({ type: 'ctlReply', requestId: second.requestId, ok: false, error: 'worktree-partial' });
+    t.receive({ type: 'ctlReply', requestId: first.requestId, ok: true });
+    await check;
+  } finally { vi.useRealTimers(); }
+});
+
 test('hand-off acceptance resolves the request and completion notifies subscribers after the target is available', async () => {
   const { t, store } = connected();
   const notify = vi.fn((message: HandoffDoneMsg) => {

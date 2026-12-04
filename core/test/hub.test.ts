@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,11 +18,13 @@ import * as handoffSummary from '../src/sessions/handoffSummary';
 import * as external from '../src/sessions/external';
 import { ClaudeTranscript } from '../src/readers/claude';
 import { SessionManager } from '../src/sessions/manager';
+import { createAgentRepo } from '../src/sessions/agentRepo';
 import { createSessionRepo } from '../src/sessions/repo';
 import { JsonlTail } from '../src/util/jsonlTail';
 import { DatabaseSync } from '../src/util/sqlite';
 import { localDay } from '../src/watcher';
 import { existingWorkspacePath } from '../src/workspaces/path';
+import { createAgentWorktrees } from '../src/workspaces/agentWorktree';
 import * as workspaceRepos from '../src/workspaces/repo';
 import { createWorkspaceRepo } from '../src/workspaces/repo';
 import { aiStep, buildAgyDb, errStep, genRow, userStep, type FixtureStep } from './helpers/agyFixture';
@@ -77,6 +80,53 @@ test('worktree review controls validate requests and expose only stable errors',
   client.push({ type: 'ctlAgentWorktreeResolve', requestId: 92, agentId: 'missing-agent', revision: 'a'.repeat(64), action: 'discard' });
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 92, ok: false, error: 'worktree-unavailable' });
 });
+
+test('routes real Git preview, conflict, merge and previewless discard through CoreHub', async () => {
+  const cwd = join(home, 'checkout');
+  await mkdir(cwd);
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=', ...args], {
+    cwd, timeout: 5000, windowsHide: true,
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key))),
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'no-config'), GIT_TERMINAL_PROMPT: '0' },
+  });
+  git('init', '--initial-branch=main');
+  git('config', 'core.autocrlf', 'false');
+  await put(join(cwd, 'edit.txt'), 'base\n');
+  git('add', '.');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'Base');
+  const worktrees = createAgentWorktrees(dataDir);
+  const db = openAppDb(dataDir);
+  try {
+    const agents = createAgentRepo(db);
+    for (const id of ['merge', 'discard']) {
+      agents.insert({ id, parentId: 'parent', workspaceId: 'workspace', task: 'Edit', state: 'starting', now: 1,
+        role: { id: 'role', name: 'editor', provider: 'claude', effort: null, model: null, instructions: '',
+          allowedTools: null, permissionMode: 'ask', workingFolder: 'worktree', appearanceId: null } });
+      const tree = await worktrees.allocate(cwd, created => agents.setWorktree(id, created));
+      agents.markWorktreeReady(id);
+      agents.update(id, { state: 'ended' });
+      await put(join(tree.path, 'edit.txt'), 'child\n');
+      if (id === 'discard') await rm(join(tree.path, '.git'));
+    }
+  } finally { db.close(); }
+  await startHub();
+  const client = await connect();
+  const review = async (msg: Extract<ClientMsg, { type: 'ctlAgentWorktreePreview' | 'ctlAgentWorktreeResolve' }>) => {
+    client.send(msg);
+    return client.next('ctlReply', 5000);
+  };
+  const preview = await review({ type: 'ctlAgentWorktreePreview', requestId: 10, agentId: 'merge' });
+  expect(preview).toMatchObject({ ok: true, preview: { files: [{ path: 'edit.txt' }] } });
+  const revision = preview.preview!.revision;
+  await put(join(cwd, 'edit.txt'), 'parent\n');
+  expect(await review({ type: 'ctlAgentWorktreeResolve', requestId: 11, agentId: 'merge', revision, action: 'merge' })).toEqual({
+    type: 'ctlReply', requestId: 11, ok: false, error: 'worktree-conflict', conflictPaths: ['edit.txt'],
+  });
+  await put(join(cwd, 'edit.txt'), 'base\n');
+  expect(await review({ type: 'ctlAgentWorktreeResolve', requestId: 12, agentId: 'merge', revision, action: 'merge' })).toMatchObject({ ok: true });
+  expect(await readFile(join(cwd, 'edit.txt'), 'utf8')).toBe('child\n');
+  expect(await review({ type: 'ctlAgentWorktreeResolve', requestId: 13, agentId: 'discard', action: 'discard' })).toMatchObject({ ok: true });
+}, 20_000);
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'dashboard-hub-'));
   dataDir = join(home, 'data');

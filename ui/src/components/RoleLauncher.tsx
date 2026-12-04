@@ -20,7 +20,7 @@ interface RoleLauncherProps {
 
 export function RoleLauncher({ sessionId, roles, name, initialTask, disabled, onClose, onSpawned }: RoleLauncherProps) {
   const t = useT();
-  const active = roles.filter(role => !role.inactiveReason && role.workingFolder === 'shared');
+  const active = roles.filter(role => !role.inactiveReason);
   const named = roles.find(role => role.name.toLowerCase() === name?.toLowerCase());
   const [roleId, setRoleId] = useState(named?.id ?? (name ? '' : active[0]?.id ?? ''));
   const [task, setTask] = useState(initialTask ?? '');
@@ -35,8 +35,7 @@ export function RoleLauncher({ sessionId, roles, name, initialTask, disabled, on
   const close = useRef<HTMLButtonElement>(null);
   const taskField = useRef<HTMLTextAreaElement>(null);
   const role = active.find(item => item.id === roleId);
-  const description = named && !role && roleId === named.id
-    ? named.inactiveReason ?? (named.workingFolder === 'worktree' ? 'worktree-unavailable' : null) : null;
+  const description = named && !role && roleId === named.id ? named.inactiveReason : null;
   const invalid = task.includes('\0') || task.trim().length > maxRoleTask;
   const canSubmit = !disabled && !busy && !!role && !!task.trim() && !invalid;
   const confirming = role?.permissionMode === 'bypass' && role.id === confirmId && canSubmit;

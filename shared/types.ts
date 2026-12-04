@@ -30,9 +30,9 @@ export interface Limits {
 }
 export interface ConvLine { seq: number; kind: 'sys'|'user'|'ai'|'tool'|'out'; text: string; ts: number }
 export interface FileDiff { path: string; added: number; removed: number; unified: string }
-export interface WorktreePreview { revision: string; files: FileDiff[]; unassigned: string[]; truncated: boolean }
+export interface WorktreePreview { revision: string; files: FileDiff[]; unassigned: string[]; truncated: boolean; submodulePaths?: string[] }
 export type WorktreeAction = 'merge' | 'discard';
-export type WorktreeError = 'worktree-unavailable' | 'worktree-stale' | 'worktree-conflict';
+export type WorktreeError = 'worktree-unavailable' | 'worktree-stale' | 'worktree-conflict' | 'worktree-partial' | 'worktree-cleanup-failed';
 export interface DailyTokens { day: string; claude: number; codex: number; agy: number } // day = 'YYYY-MM-DD' local
 export type SpawnApprovalMode = 'always' | 'threshold' | 'never';
 export type SpawnApprovalReason = 'always' | 'threshold' | 'capacity';
@@ -64,7 +64,7 @@ export interface AgentRunView extends AgentStatusResult {
   parentId: string; sessionId: string | null; workspaceId: string;
   roleId: string; role: string; provider: Provider; taskPreview: string;
   updatedAt: number;
-  worktree?: 'review' | 'cleanup-merge' | 'cleanup-discard' | 'merged' | 'discarded';
+  worktree?: 'review' | 'cleanup-merge' | 'cleanup-discard' | 'merged' | 'discarded' | 'partial';
 }
 
 export interface ServerSettings {
@@ -145,7 +145,7 @@ export type ClientMsg =
   | { type: 'ctlRoleDelete'; requestId: number; id: string }
   | { type: 'ctlRoleSpawn'; sessionId: string; role: string; task: string; requestId: number }
   | { type: 'ctlAgentWorktreePreview'; requestId: number; agentId: string }
-  | { type: 'ctlAgentWorktreeResolve'; requestId: number; agentId: string; revision: string; action: WorktreeAction }
+  | { type: 'ctlAgentWorktreeResolve'; requestId: number; agentId: string; revision?: string; action: WorktreeAction }
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.
   | { type: 'ctlCreate'; requestId: number; provider: Provider; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
   | { type: 'ctlHandoff'; requestId: number; sessionId: string; provider: Provider }

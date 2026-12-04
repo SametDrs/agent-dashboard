@@ -34,7 +34,23 @@ const migrations: (string | ((db: DatabaseSync) => void))[] = [
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, worktree_path TEXT, worktree_base_commit TEXT);
   CREATE INDEX agent_runs_parent_id ON agent_runs (parent_id, id);
   CREATE INDEX controlled_sessions_parent_ended ON controlled_sessions (parent_id, ended_at);`,
+  migrateAgentWorktrees,
 ];
+
+function migrateAgentWorktrees(db: DatabaseSync): void {
+  const columns = `worktree_location TEXT NOT NULL, worktree_disposition TEXT,
+    worktree_ready INTEGER NOT NULL DEFAULT 0`;
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS agent_worktree_details (agent_id TEXT PRIMARY KEY, ${columns});
+    CREATE TABLE agent_worktree_details_v7 (
+      agent_id TEXT PRIMARY KEY REFERENCES agent_runs(id) ON DELETE CASCADE, ${columns});
+    INSERT INTO agent_worktree_details_v7
+      SELECT agent_id, worktree_location, worktree_disposition, worktree_ready
+      FROM agent_worktree_details JOIN agent_runs ON agent_id = id;
+    DROP TABLE agent_worktree_details;
+    ALTER TABLE agent_worktree_details_v7 RENAME TO agent_worktree_details;
+  `);
+}
 
 function migrateRoles(db: DatabaseSync): void {
   db.exec(`CREATE TABLE roles (
