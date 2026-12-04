@@ -60,8 +60,15 @@ describe('agy ACP protocol on recorded fixtures', () => {
             expect(init, `${f}: initialize`).not.toBeNull()
             expect(init!.protocolVersion).toBe(1)
             expect(supportsLoad(init!)).toBe(true)
-            expect(supportsResume(init!)).toBe(true)
+            // The synthetic MCP load fixture exercises an agent that only advertises session/load.
+            expect(supportsResume(init!), `${f}: supports resume`).toBe(f !== 'session-mcp-load.ndjson')
           } else if (method === 'session/new' || method === 'session/load' || method === 'session/resume') {
+            if (f === 'session-mcp-load.ndjson') {
+              // The synthetic MCP load fixture answers session/load with an empty result,
+              // which ACP allows; the hub test relies on that minimal shape.
+              expect(msg.result).toEqual({})
+              continue
+            }
             const sess = parseSessionResult(msg.result)
             expect(sess, `${f}: ${method}`).not.toBeNull()
             expect(sess!.sessionId).toBeTruthy()

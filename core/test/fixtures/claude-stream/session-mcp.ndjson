@@ -1,15 +1,15 @@
 {"dir":"in","msg":{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}}
 {"dir":"out","msg":{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"models":[]}}}}
-{"dir":"out","msg":{"type":"system","subtype":"init","model":"test","session_id":"11111111-2222-4333-8444-555555555555"}}
+{"dir":"out","msg":{"type":"system","subtype":"init","model":"test","session_id":"11111111-2222-4333-8444-555555555555","permissionMode":"default","cwd":"C:/work/demo","tools":["mcp__agent_dashboard_0123456789abcdef01234567__list_roles"]}}
 {"dir":"in","msg":{"type":"user","message":{"role":"user","content":"first"}}}
 {"dir":"out","msg":{"type":"control_request","request_id":"dashboard","request":{"subtype":"can_use_tool","tool_name":"mcp__agent_dashboard_0123456789abcdef01234567__list_roles","mcp_server":{"name":"agent_dashboard_0123456789abcdef01234567"},"input":{}}}}
 {"dir":"out","msg":{"type":"control_request","request_id":"foreign","request":{"subtype":"can_use_tool","tool_name":"list_roles","mcp_server":{"name":"foreign"},"input":{}}}}
 {"dir":"out","msg":{"type":"control_request","request_id":"dashboard-bare","request":{"subtype":"can_use_tool","tool_name":"list_roles","mcp_server":{"name":"agent_dashboard_0123456789abcdef01234567"},"input":{}}}}
 {"dir":"out","msg":{"type":"control_request","request_id":"unlisted","request":{"subtype":"can_use_tool","tool_name":"mcp__agent_dashboard_0123456789abcdef01234567__arbitrary_tool","mcp_server":{"name":"agent_dashboard_0123456789abcdef01234567"},"input":{}}}}
-{"dir":"in","msg":{"type":"control_response","response":{"request_id":"dashboard"}}}
-{"dir":"in","msg":{"type":"control_response","response":{"request_id":"foreign"}}}
-{"dir":"in","msg":{"type":"control_response","response":{"request_id":"dashboard-bare"}}}
-{"dir":"in","msg":{"type":"control_response","response":{"request_id":"unlisted"}}}
+{"dir":"in","msg":{"type":"control_response","response":{"subtype":"success","request_id":"dashboard","response":{"behavior":"allow","updatedInput":{}}}}}
+{"dir":"in","msg":{"type":"control_response","response":{"subtype":"success","request_id":"foreign","response":{"behavior":"deny","message":"The user denied this request."}}}}
+{"dir":"in","msg":{"type":"control_response","response":{"subtype":"success","request_id":"dashboard-bare","response":{"behavior":"allow","updatedInput":{}}}}}
+{"dir":"in","msg":{"type":"control_response","response":{"subtype":"success","request_id":"unlisted","response":{"behavior":"deny","message":"The user denied this request."}}}}
 {"dir":"out","msg":{"type":"result","subtype":"success","is_error":false,"session_id":"11111111-2222-4333-8444-555555555555"}}
 {"dir":"in","msg":{"type":"user","message":{"role":"user","content":"second"}}}
 {"dir":"err","raw":"fixture diagnostic for http://127.0.0.1:1234/mcp/synthetic with Bearer synthetic-dashboard-test-value-0001"}
