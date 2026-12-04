@@ -27,6 +27,7 @@ async function pickProvider(page: Page, provider: 'Claude' | 'Codex' | 'agy') {
   await expect(button, `${provider} is unavailable in New session with its e2e command override`).toBeEnabled();
   await button.click();
   await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await expect(dialog.getByRole('status').filter({ hasNotText: /^(Loading model list…|Model listesi yükleniyor…)$/ })).toBeVisible();
   return dialog;
 }
 

@@ -156,7 +156,7 @@ test('the toggle opens all catalog options for Codex and agy', async () => {
   });
   expect(within(options[0]).getByText('default')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'agy' }));
-  await screen.findByText(/^From your last session, /);
+  await screen.findByText(/^Saved list, /);
   expect(screen.queryByRole('listbox')).toBeNull();
   fireEvent.click(modelToggle());
   expect(modelOptions()).toHaveLength(models.length);
@@ -180,10 +180,6 @@ test('arrow keys activate options and Enter fills the model without submitting',
   render(<NewSession {...props} initialCwd="/work/demo" onCreated={() => {}} />);
   await screen.findByText('From the CLI');
   const input = modelInput();
-  expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true);
-  fireEvent.click(modelToggle());
-  expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(false);
-  expect(input.value).toBe('');
   fireEvent.click(modelToggle());
   fireEvent.keyDown(input, { key: 'ArrowDown' });
   expect(input.getAttribute('aria-activedescendant')).toBe(modelOptions()[0].id);
@@ -194,6 +190,38 @@ test('arrow keys activate options and Enter fills the model without submitting',
   expect(input.value).toBe('test-model');
   expect(input.getAttribute('aria-expanded')).toBe('false');
   expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'ctlCreate' }));
+});
+
+test('Enter closes an open list without a highlight and allows implicit form submission', async () => {
+  mockRequest.mockImplementation(async message => message.type === 'ctlModelList' ? catalog : createReply);
+  const onCreated = vi.fn();
+  render(<NewSession {...props} initialCwd="/work/demo" onCreated={onCreated} />);
+  await screen.findByText('From the CLI');
+  const input = modelInput();
+  input.focus();
+  fireEvent.change(input, { target: { value: 'TEST-Model' } });
+  expect(modelOptions()).toHaveLength(1);
+  expect(input.getAttribute('aria-activedescendant')).toBeNull();
+  expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true);
+  expect(screen.queryByRole('listbox')).toBeNull();
+  // JSDOM does not perform the browser's implicit click on the submit button.
+  fireEvent.click(screen.getByRole('button', { name: 'Start session' }));
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({ type: 'ctlCreate', model: 'TEST-Model' }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith('c9'));
+});
+
+test('keyboard navigation highlights each option when model values repeat', async () => {
+  mockRequest.mockResolvedValue({ ...catalog, models: [models[0], { ...models[0], label: 'Alternate label' }, models[1]] });
+  render(<NewSession {...props} onCreated={() => {}} />);
+  await screen.findByText('From the CLI');
+  fireEvent.click(modelToggle());
+  const input = modelInput();
+  const options = modelOptions();
+  for (const option of options) {
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input.getAttribute('aria-activedescendant')).toBe(option.id);
+    expect(within(screen.getByRole('listbox')).getByRole('option', { selected: true })).toBe(option);
+  }
 });
 
 test('Escape closes the model list before the dialog', async () => {
@@ -209,6 +237,24 @@ test('Escape closes the model list before the dialog', async () => {
   expect(screen.getByRole('dialog')).toBeTruthy();
   expect(onEscape).not.toHaveBeenCalled();
   fireEvent.keyDown(modelInput(), { key: 'Escape' });
+  expect(onEscape).toHaveBeenCalledTimes(1);
+});
+
+test('moving focus to another field dismisses the list and leaves Escape to the dialog', async () => {
+  mockRequest.mockResolvedValue(catalog);
+  const onEscape = vi.fn();
+  render(<div onKeyDown={event => { if (event.key === 'Escape') onEscape(); }}>
+    <NewSession {...props} onCreated={() => {}} />
+  </div>);
+  await screen.findByText('From the CLI');
+  fireEvent.click(modelToggle());
+  const input = modelInput();
+  fireEvent.keyDown(input, { key: 'ArrowDown' });
+  const folder = screen.getByLabelText<HTMLInputElement>('Folder');
+  act(() => folder.focus());
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(input.getAttribute('aria-activedescendant')).toBeNull();
+  fireEvent.keyDown(folder, { key: 'Escape' });
   expect(onEscape).toHaveBeenCalledTimes(1);
 });
 
@@ -230,7 +276,7 @@ test('Tab and outside clicks dismiss the list, and clicking an option selects it
 
 test.each([
   { value: 'TEST-Model', matches: true },
-  { value: 'My-CustomModel', matches: false },
+  { value: 'My-CustomModel ', matches: false },
 ])('sends the model exactly as typed ($value)', async ({ value, matches }) => {
   mockRequest.mockImplementation(async message => message.type === 'ctlModelList' ? catalog : createReply);
   const onCreated = vi.fn();
@@ -257,11 +303,19 @@ test('a late model reply for another provider is ignored', async () => {
   render(<NewSession {...props} onCreated={() => {}} />);
   fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
   fireEvent.click(screen.getByRole('button', { name: 'agy' }));
-  await screen.findByText(/^From your last session, /);
+  await screen.findByText(/^Saved list, /);
   await act(async () => { resolve(catalog); });
   fireEvent.click(modelToggle());
   expect(modelOptions()).toEqual([screen.getByRole('option', { name: 'Test Antigravity test-agy' })]);
   expect(screen.queryByText('From the CLI')).toBeNull();
+});
+
+test('an out-of-range cache timestamp leaves the model list usable', async () => {
+  mockRequest.mockResolvedValue({ ...catalog, modelSource: 'cache', modelsAt: 8_640_000_000_000_001 });
+  await act(async () => { render(<NewSession {...props} onCreated={() => {}} />); });
+  expect(screen.getByRole('status').textContent).toBe('Saved list');
+  fireEvent.click(modelToggle());
+  expect(modelOptions()).toHaveLength(models.length);
 });
 
 test('list failure keeps free text and shows the none hint', async () => {
@@ -314,4 +368,15 @@ test('model efforts narrow the effort select', async () => {
   fireEvent.change(modelInput(), { target: { value: 'test-fast' } });
   expect(Array.from(effort.options, option => option.value)).toEqual(['', 'low', 'medium', 'high', 'xhigh']);
   expect(effort.value).toBe('');
+});
+
+test('model efforts exclude values the provider does not accept at creation', async () => {
+  const model = { ...models[0], efforts: ['low', 'high', 'ultra'] };
+  mockRequest.mockResolvedValue({ ...catalog, models: [model] });
+  render(<NewSession {...props} onCreated={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+  await screen.findByText('From the CLI');
+  fireEvent.change(modelInput(), { target: { value: model.value } });
+  const effort = screen.getByLabelText<HTMLSelectElement>('Effort');
+  expect(Array.from(effort.options, option => option.value)).toEqual(['', 'low', 'high']);
 });

@@ -48,7 +48,7 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
   const [cwd, setCwd] = useState(initialCwd);
   const [model, setModel] = useState('');
   const [modelList, setModelList] = useState<'all' | 'filtered' | null>(null);
-  const [activeModel, setActiveModel] = useState<string | null>(null);
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const [effort, setEffort] = useState('');
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('ask');
   const [confirmBypass, setConfirmBypass] = useState(false);
@@ -70,11 +70,11 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
   const modelOptions = modelList === 'filtered' ? models.filter(option =>
     option.value.toLowerCase().includes(modelQuery) || option.label.toLowerCase().includes(modelQuery)) : models;
   const modelListOpen = modelList !== null && modelOptions.length > 0;
-  const activeModelIndex = modelOptions.findIndex(option => option.value === activeModel);
-  const activeModelId = modelListOpen && activeModelIndex >= 0 ? `new-model-option-${activeModelIndex}` : undefined;
+  const activeModelIndex = modelListOpen && highlightedIndex < modelOptions.length ? highlightedIndex : -1;
+  const activeModelId = activeModelIndex >= 0 ? `new-model-option-${activeModelIndex}` : undefined;
   const loadingCatalog = canLoadCatalog && (currentCatalog?.loading ?? true);
   const modelEfforts = models.find(option => option.value === model)?.efforts;
-  const efforts = modelEfforts ?? current.efforts;
+  const efforts = modelEfforts?.filter(value => current.efforts.includes(value)) ?? current.efforts;
   const allowedModes = current.capabilities.permissionModes;
   const activeEffort = effort && efforts.includes(effort) ? effort : '';
   const activeMode = allowedModes.includes(permissionMode) ? permissionMode : (allowedModes[0] ?? 'ask');
@@ -82,9 +82,15 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
   const folder = cwd.trim();
   const cwdInvalid = folder.length > maxCwd || hasNul(folder);
   const modelInvalid = model.length > maxModel || /^[\s-]/.test(model) || hasNul(model);
-  const modelSourceHint = loadingCatalog ? t('new.modelLoading') : t(`new.modelSource.${models.length ? source : 'none'}`, {
-    time: at === null ? '—' : new Intl.DateTimeFormat(t('locale'), { dateStyle: 'medium', timeStyle: 'short' }).format(at),
-  });
+  const modelSource = models.length ? source : 'none';
+  let modelSourceHint = t(loadingCatalog ? 'new.modelLoading' : `new.modelSource.${modelSource}`);
+  if (!loadingCatalog && modelSource === 'cache' && at !== null) {
+    const savedAt = new Date(at);
+    if (Number.isFinite(savedAt.getTime())) {
+      const time = new Intl.DateTimeFormat(t('locale'), { dateStyle: 'medium', timeStyle: 'short' }).format(savedAt);
+      modelSourceHint = t('new.modelSource.cacheAt', { time });
+    }
+  }
 
   const loadCatalog = useCallback(async (refresh?: true) => {
     const id = ++catalogRequest.current;
@@ -127,7 +133,7 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
 
   useEffect(() => {
     if (activeModelId) document.getElementById(activeModelId)?.scrollIntoView?.({ block: 'nearest' });
-  }, [activeModelId, activeModel]);
+  }, [activeModelId]);
 
   useEffect(() => {
     if (available || !firstAvailable || firstAvailable === provider) return;
@@ -140,7 +146,7 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
 
   function closeModelList() {
     setModelList(null);
-    setActiveModel(null);
+    setHighlightedIndex(-1);
   }
 
   function selectModel(value: string) {
@@ -152,8 +158,13 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
   function handleModelKey(event: KeyboardEvent<HTMLInputElement>) {
     if (event.nativeEvent.isComposing) return;
     if (event.key === 'Enter' && modelListOpen) {
-      event.preventDefault();
-      if (activeModelIndex >= 0) selectModel(modelOptions[activeModelIndex].value);
+      if (activeModelIndex >= 0) {
+        event.preventDefault();
+        selectModel(modelOptions[activeModelIndex].value);
+      } else {
+        closeModelList();
+      }
+      return;
     }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     const options = modelListOpen ? modelOptions : models;
@@ -164,7 +175,7 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
     const next = modelListOpen && activeModelIndex >= 0
       ? Math.max(0, Math.min(activeModelIndex + direction, options.length - 1))
       : direction === 1 ? 0 : options.length - 1;
-    setActiveModel(options[next].value);
+    setHighlightedIndex(next);
   }
 
   function pickProvider(next: Provider) {
@@ -215,15 +226,7 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
 
   return (
     <div className="shade open" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <form className="settings" role="dialog" aria-modal="true" aria-labelledby="new-title" onSubmit={event => void submit(event)}
-        onKeyDown={event => {
-          if (event.key === 'Tab' && modelList) closeModelList();
-          if (event.key === 'Escape' && modelListOpen && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            event.stopPropagation();
-            closeModelList();
-          }
-        }}>
+      <form className="settings" role="dialog" aria-modal="true" aria-labelledby="new-title" onSubmit={event => void submit(event)}>
         <div className="sh"><h3 id="new-title">{t('new.title')}</h3><button type="button" className="x" aria-label={t('new.close')} onClick={onClose}>×</button></div>
         <div className="sb newform">
           <div className="prov-label" id="new-provider-label">{t('new.provider')}</div>
@@ -256,7 +259,18 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
             {pickFolder && <button type="button" className="btn" disabled={picking} onClick={() => void browse()}>{t('new.browse')}</button>}
           </div>
           <label htmlFor="new-model"><span id="new-model-label">{t('new.model')}</span><small id="new-model-hint">{t('new.modelHintGeneric')}</small></label>
-          <div ref={modelPicker}>
+          <div ref={modelPicker}
+            onBlur={event => {
+              if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) closeModelList();
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Tab' && modelList) closeModelList();
+              if (event.key === 'Escape' && modelListOpen && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.stopPropagation();
+                closeModelList();
+              }
+            }}>
             <div className="new-model-row">
               <input ref={modelInput} id="new-model" className="num wide" type="text" role="combobox"
                 autoComplete="off" aria-expanded={modelListOpen} aria-controls="new-models" aria-autocomplete="list"
@@ -265,7 +279,7 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
                 onChange={event => {
                   setModel(event.currentTarget.value);
                   setModelList('filtered');
-                  setActiveModel(null);
+                  setHighlightedIndex(-1);
                 }} onKeyDown={handleModelKey} />
               <button type="button" className="btn" tabIndex={-1} disabled={!models.length}
                 aria-label={t('new.modelToggle')} aria-controls="new-models" aria-expanded={modelListOpen}
@@ -277,7 +291,7 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
             </div>
             <div id="new-models" className="new-model-list" role="listbox" aria-labelledby="new-model-label" hidden={!modelListOpen}>
               {modelListOpen && modelOptions.map((option, index) => (
-                <div key={option.value} id={`new-model-option-${index}`} className="new-model-option" role="option"
+                <div key={index} id={`new-model-option-${index}`} className="new-model-option" role="option"
                   aria-selected={index === activeModelIndex} onMouseDown={event => event.preventDefault()}
                   onClick={() => selectModel(option.value)}>
                   <div><div>{option.label}</div>{option.value !== option.label && <small>{option.value}</small>}</div>

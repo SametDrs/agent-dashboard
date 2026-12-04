@@ -2,6 +2,11 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6.5 Task 4 review fixes
+
+- Reviewer Codex Astra medium, 8 findings, all fixed by Codex Sol high: efforts offered are the catalog efforts intersected with what `ctlCreate` accepts (UI only); Enter with nothing highlighted submits; focus leaving the combobox closes it; active option tracked by index; out-of-range cache time is not shown instead of throwing; cache hint says "Saved list" / "Kayıtlı liste"; newsession shots wait for the source hint; unchanged-text test covers trailing space and case.
+- Tests: `NewSession`, `App` 147 passed; `tsc -b` clean; newsession shots re-read by the manager.
+
 ## 2026-12-05 — Phase 6.5 Task 5: compact limits in the sidebar
 
 - `LimitCards` `variant: 'compact'` (one stacked block per enabled provider; reset/source in `title`; agy refresh kept); `Sidebar` hosts it between the scrolling session list and the footer; top bar loses the limit cards and is one row. Spec §2.7 and §6.9 updated (Samet's decision).
