@@ -2,6 +2,16 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6.5 Task 2: model list probe
+
+- `core/scripts/probe-model-list.ts` (writer Codex Sol medium), run by the manager against the real CLIs; results in `docs/superpowers/research/2026-12-05-model-list-probe.md`.
+- Codex `model/list` 146 ms, 8 models, no file. Claude `initialize` 1.2 s, 14 models, no file. agy has no list command; `session/new` lists 20 models in 3.1 s but creates a conversation `.db` (left in place for Samet to decide). Decision: live probe for Codex and Claude, cache only for agy.
+
+## 2026-12-05 — Phase 6.5 Task 1: screenshot harness
+
+- `e2e/shots/` (`launch.ts`, `scenes.ts`, `shots.spec.ts`), `playwright.shots.config.ts`, `npm run shots` / `shots:only`; `shots/` gitignored; `e2e/zz-smoke-shots.spec.ts` removed. Writer Codex Sol medium (its sandbox could not launch Electron); manager ran `npm run shots`: 2 passed, 28 PNGs + `index.json`, regular e2e discovery does not list the shots spec.
+- Baseline (manager read `start-*`, `newsession-*`, `chat-approval-*`): header `headerHeight` 315 px at 1000x700 (45% of the window; the limit cards scroll inside it), 260 px at 1400x900; no page overflow. Codex and agy model field is free text with no list. All three providers are available with the fake CLIs. "All sessions" badge shows 0 while the subtitle says 3 active. At 1000x700 the chat panel is cramped: the approval card scrolls inside a short area. These are inputs for Tasks 4-5 and the design phase.
+
 ## 2026-12-05 — Phase 6 manual smoke and fixes
 
 - Samet's Windows smoke (disposable profile): templates, drag/split/tab/close, saved layouts, relaunch restore and language switch passed.

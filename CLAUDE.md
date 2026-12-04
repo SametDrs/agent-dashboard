@@ -8,7 +8,7 @@ Desktop app (Electron + TypeScript) to run Claude Code, Codex and Antigravity (`
 2. `BACKLOG.md` — where work stopped and what is next.
 3. The spec and the current phase plan:
    - Spec: `docs/superpowers/specs/2026-11-30-agent-dashboard-v2-design.md`
-   - Plan: `docs/superpowers/plans/2026-12-04-v2-phase6-layout.md` (phases 1-5 in the same folder, done)
+   - Plan: `docs/superpowers/plans/2026-12-05-v2-phase6_5-ui-fixes.md` (phases 1-6 in the same folder, done)
 
 ## Project map
 
@@ -34,6 +34,7 @@ Layout after phase 1 Task 5.
 - `core/scripts/` — also probes (`probe-claude-stream`, `probe-codex-app-server`, `probe-agy-resume`), `redact-fixture.ts <raw> <out> [claude|codex|agy]` (+ `redactStream.ts`), `synth-codex-fixtures.ts` (synthetic Codex turn fixtures); `probe-agy-acp`; fixtures in `core/test/fixtures/{claude-stream,codex-app-server,agy-acp}/`
 - `e2e/` — Playwright + Electron smoke tests (`app.spec.ts`, `fixtureHome.ts`); config in `playwright.config.ts`; run by `npm run e2e`, excluded from vitest
   - `AD_E2E=1` enables main-process test hooks (`AD_E2E_HOME`, `AD_E2E_CLAUDE_COMMAND` → core `--claude-command`, `globalThis.__corePid`, `__coreSnapshot`)
+- `e2e/shots/` — screenshot scenes, isolated Electron launch, and PNG/index checks; config in `playwright.shots.config.ts`, output in `shots/`
 - `ui/src/` — React 18 renderer: `App.tsx`, `coreStore.ts` (state store over `window.core`), `i18n/` (en/tr dictionaries, `useT`), `components/`, `sound.ts`, `mascots`, `styles.css`
   - controlled sessions: `components/NewSession`, `ChatView` (+ `ChatItems`), `Composer`, `BypassConfirm`, `ApprovalCard`; `coreStore` has `controlled`, `chat`, `request()`
   - roles and child agents: `components/RoleSettings`, `RoleLauncher`, `ChildAgentTree`; `coreStore` tracks `roles` and `agentRuns`
@@ -51,6 +52,7 @@ Layout after phase 1 Task 5.
 - Test: `npx vitest run` (one file: `npx vitest run <path>`)
 - Typecheck: `npx tsc -p tsconfig.json --noEmit`
 - E2E: `npm run e2e` (builds, then runs Playwright against `out/`)
+- Screenshots: `npm run shots` (builds first) or `npm run shots:only` (uses `out/`); `SHOTS_SCENES` selects scenes and `SHOTS_DIR` sets the output directory
 - Build: `npm run build` (electron-vite → `out/`); run built app: `npm start`; dev: `npm run dev`
 - Smoke profile: set `AGENT_DASHBOARD_USER_DATA=<dir>` to avoid touching the real userData
 

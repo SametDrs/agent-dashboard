@@ -11,7 +11,9 @@
     "gen:codex": "codex app-server generate-ts --out core/src/providers/codex/generated",
     "dev": "electron-vite dev",
     "start": "electron-vite preview",
-    "e2e": "electron-vite build && playwright test"
+    "e2e": "electron-vite build && playwright test",
+    "shots": "electron-vite build && playwright test -c playwright.shots.config.ts",
+    "shots:only": "playwright test -c playwright.shots.config.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

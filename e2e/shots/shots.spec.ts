@@ -1,0 +1,118 @@
+import { expect, test, type Page } from '@playwright/test';
+import { mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { launchApp } from './launch';
+import { SCENES, resetScene, type Scene } from './scenes';
+
+export const SHOT_SIZES = [[1400, 900], [1000, 700]] as const;
+export const SHOT_LANGS = ['en', 'tr'] as const;
+
+type Lang = typeof SHOT_LANGS[number];
+type Size = typeof SHOT_SIZES[number];
+const root = path.resolve(import.meta.dirname, '../..');
+const out = path.resolve(root, process.env.SHOTS_DIR || 'shots');
+
+function fileName(scene: string, [width, height]: Size, lang: Lang) {
+  return `${scene}-${width}x${height}-${lang}.png`;
+}
+
+function selectedScenes() {
+  if (!process.env.SHOTS_SCENES) return SCENES;
+  const names = process.env.SHOTS_SCENES.split(',').map(name => name.trim());
+  const unknown = names.filter(name => !SCENES.some(scene => scene.name === name));
+  if (unknown.length) throw new Error(`Unknown screenshot scenes: ${unknown.join(', ')}`);
+  return SCENES.filter(scene => names.includes(scene.name));
+}
+
+async function emptyOutput() {
+  await mkdir(out, { recursive: true });
+  const output = await realpath(out);
+  const repo = await realpath(root);
+  const relative = path.relative(output, repo);
+  if (!relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))) {
+    throw new Error('SHOTS_DIR must not be the repository or one of its parent directories');
+  }
+  const entries = await readdir(output, { withFileTypes: true });
+  if (entries.some(entry => !entry.isFile() || !/^(?:index\.json|[\w-]+-\d+x\d+-(?:en|tr)\.png)$/.test(entry.name))) {
+    throw new Error('SHOTS_DIR must be dedicated to screenshot output');
+  }
+  await Promise.all(entries.map(entry => rm(path.join(output, entry.name))));
+}
+
+async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: Lang, dir: string) {
+  try {
+    await resetScene(page);
+    await page.setViewportSize({ width: sizes[0][0], height: sizes[0][1] });
+    await scene.run(page);
+    const rows = [];
+    for (const size of sizes) {
+      const [width, height] = size;
+      await page.setViewportSize({ width, height });
+      const metrics = await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        const header = document.querySelector('.dashboard-header');
+        if (!header) throw new Error('Missing .dashboard-header');
+        const { scrollWidth, clientWidth, scrollHeight, clientHeight } = document.documentElement;
+        return {
+          headerHeight: header.getBoundingClientRect().height,
+          overflowX: scrollWidth > clientWidth,
+          overflowY: scrollHeight > clientHeight,
+        };
+      });
+      const file = fileName(scene.name, size, lang);
+      await page.screenshot({ path: path.join(dir, file), animations: 'disabled', scale: 'css' });
+      rows.push({ scene: scene.name, file, width, height, lang, ...metrics });
+    }
+    return rows;
+  } catch (cause) {
+    throw new Error(`Screenshot scene "${scene.name}" failed: ${String(cause)}`, { cause });
+  }
+}
+
+test('writes every scene at every size and language', async () => {
+  const scenes = selectedScenes();
+  await emptyOutput();
+  const rows = [];
+  for (const lang of SHOT_LANGS) {
+    const { page, close } = await launchApp({ lang });
+    try {
+      for (const scene of scenes) rows.push(...await runScene(page, scene, SHOT_SIZES, lang, out));
+    } finally {
+      await close();
+    }
+  }
+  const index = path.join(out, 'index.json');
+  await writeFile(index, `${JSON.stringify(rows, null, 2)}\n`);
+
+  const expected = SHOT_LANGS.flatMap(lang => scenes.flatMap(({ name }) =>
+    SHOT_SIZES.map(size => ({ scene: name, file: fileName(name, size, lang), width: size[0], height: size[1], lang }))));
+  const recorded = JSON.parse(await readFile(index, 'utf8'));
+  expect(recorded).toEqual(expected.map(row => expect.objectContaining({
+    ...row, headerHeight: expect.any(Number), overflowX: expect.any(Boolean), overflowY: expect.any(Boolean),
+  })));
+  expect((await readdir(out)).filter(file => file.endsWith('.png')).sort()).toEqual(expected.map(row => row.file).sort());
+  for (const { file, width, height } of expected) {
+    const png = await readFile(path.join(out, file));
+    expect(png.length, file).toBeGreaterThan(10 * 1024);
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)], file).toEqual([width, height]);
+  }
+});
+
+test('fails loudly on a broken scene', async ({}, testInfo) => {
+  const dir = testInfo.outputPath('broken-scene');
+  const broken: Scene = {
+    name: 'broken-scene',
+    async run(page) {
+      await page.locator('#missing-shot-fixture').waitFor({ state: 'visible', timeout: 500 });
+    },
+  };
+  await mkdir(dir, { recursive: true });
+  const { page, close } = await launchApp();
+  try {
+    await expect(runScene(page, broken, [SHOT_SIZES[0]], 'en', dir)).rejects.toThrow(/Screenshot scene "broken-scene" failed:[\s\S]*missing-shot-fixture/);
+    expect(await readdir(dir)).toEqual([]);
+  } finally {
+    await close();
+  }
+});
