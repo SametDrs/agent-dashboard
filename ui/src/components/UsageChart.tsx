@@ -59,7 +59,7 @@ export function UsageChart({ daily, now }: { daily: DailyTokens[]; now: number }
           </button>
         </div>
       </div>
-      <div id="chart">
+      <div className="usage-chart">
         {tableView ? (
           <table className="tv">
             <thead><tr><th scope="col">{t('usage.day')}</th>{order.map(provider => <th key={provider} scope="col">{providerName[provider]}</th>)}<th scope="col">{t('usage.total')}</th></tr></thead>

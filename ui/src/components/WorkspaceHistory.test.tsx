@@ -5,6 +5,7 @@ import { App } from '../App';
 import { initialDashState, onHandoffDone, request, useCore } from '../coreStore';
 import type { CtlReply } from '../coreStore';
 import { LanguageContext } from '../i18n';
+import { stubDockSize } from '../layout/testDock';
 import { controlledSession } from './testSession';
 import { WorkspaceHistory } from './WorkspaceHistory';
 
@@ -48,13 +49,14 @@ test.each([
   expect(screen.getByText(reason)).toBeTruthy();
 });
 
-beforeEach(() => { vi.useFakeTimers(); });
+beforeEach(() => { vi.useFakeTimers(); stubDockSize(); });
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.mocked(request).mockReset();
   vi.mocked(useCore).mockReset();
   vi.mocked(onHandoffDone).mockReset();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 

@@ -7,12 +7,13 @@ import { initialDashState, request, send, useCore } from '../coreStore';
 import { controlledSession } from './testSession';
 import { ChildAgentTree } from './ChildAgentTree';
 import { LanguageContext } from '../i18n';
+import { stubDockSize } from '../layout/testDock';
 
 vi.mock('../coreStore', async importOriginal => ({
   ...await importOriginal<typeof import('../coreStore')>(), useCore: vi.fn(), request: vi.fn(), send: vi.fn(),
 }));
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const states: Record<AgentState, string> = {
   'pending-approval': 'pending approval', starting: 'starting', running: 'running', waiting: 'waiting for approval',
@@ -57,6 +58,7 @@ test('child controls identify the task and state for repeat roles and label unna
 });
 
 test('child selection stays under the parent tab and native children remain read-only', async () => {
+  stubDockSize();
   vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {} });
   const parent = controlledSession({ id: 'parent', title: 'Parent', workspaceId: 'w1', nativeId: 'parent-native' });
   const child = controlledSession({ id: 'child', title: 'Child chat', parentId: parent.id, agentId: 'a1', workspaceId: 'w1', nativeId: 'child-native' });

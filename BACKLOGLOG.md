@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 6 Task 4: dock host and panel extraction
+
+- Writer: Codex Sol high. Approval path review runs in parallel with Task 5.
+- dockview 8.11.1 `createDockview` is a DOM API; `DockHost` renders panels with React portals so they stay in App's tree (`ComposerStateContext` above the dock keeps drafts).
+- `reveal(id)` re-adds a closed panel, leaves a maximized group, activates and focuses it; PendingBadge reveals Chat, selects the session and shows the oldest approval.
+- Deviation: Mixed activates the Child agents tab next to Diff so worktree reviews stay in view. Extra files: `layout/testDock.ts` (size stub), `ChildAgentTree.test.tsx`, `WorkspaceHistory.test.tsx`, `UsageChart.tsx` (`id="chart"` → class).
+- Tests: DockHost + layout + App + ChatView + ChildAgentTree + WorkspaceHistory 180 passed, `tsc -b` clean.
+
 ## 2026-12-04 — Phase 6 Task 3: panel registry, templates, sanitizing
 
 - Manager installed `dockview`/`dockview-core` 8.11.1 (`npm ls`: one React 18.3.1). Writer: Codex Sol medium. No separate review (not critical).

@@ -145,6 +145,9 @@ export const en = {
 
   'workspace.tabs': 'Workspaces',
   'workspace.sessions': 'Controlled sessions',
+  'workspace.runningChildren': '{n} running children',
+  'workspace.runningChildren.one': '{n} running child',
+  'workspace.childPending': 'Child approval pending',
   'workspace.add': 'Add workspace',
   'workspace.recent': 'Recent folders',
   'workspace.recentEmpty': 'No recent folders.',
@@ -413,6 +416,12 @@ export const en = {
   'panel.limits': 'Limits',
   'panel.terminal': 'Terminal',
   'panel.notYet': 'Not available yet.',
+  'panel.close': 'Close {title}',
+  'panel.closeUntitled': 'Close panel',
+  'panel.diffNoSession': 'Select a session to see its changes.',
+  'panel.diffNoNativeId': 'This session has no native ID yet.',
+  'layout.empty': 'All panels are closed.',
+  'layout.reset': 'Reset layout',
 } as const;
 
 export type MessageKey = keyof typeof en;

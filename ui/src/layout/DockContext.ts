@@ -1,0 +1,69 @@
+import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
+import type { ComponentProps } from 'react';
+import type { DockviewApi } from 'dockview';
+import type { Agent, AgentRunView, ControlledSession, DailyTokens, Session, Workspace } from '@shared/types';
+import type { ExternalActions } from '../components/composerState';
+import type { LimitCards } from '../components/LimitCards';
+import type { ControlledLinks, SessionEntry } from '../components/SessionGrid';
+import type { TerminalTab } from '../components/Terminal';
+import type { PanelId } from './panels';
+
+export type Dialog = { type: 'settings' | 'usage' } | { type: 'new'; initialCwd: string } | { type: 'history'; workspaceId: string } |
+  { type: 'agent' | 'session' | 'childDiff'; id: string; tab: TerminalTab; closeOnEnd?: boolean; parentId?: string } |
+  { type: 'role'; sessionId: string; name?: string; task?: string; draft?: string } | { type: 'worktree'; id: string };
+
+export interface DockView {
+  chatId: string | null;
+  activeSessionId: string | null;
+  chatSession: ControlledSession | undefined;
+  chatRoot: ControlledSession | undefined;
+  approvalToShow: { id: string; sessionId: string } | null;
+  selected: SessionEntry | undefined;
+  active: SessionEntry[];
+  links: ControlledLinks;
+  readerActions: ExternalActions | undefined;
+  today: number | null;
+  workspaces: Workspace[];
+  visibleSessions: ControlledSession[];
+  nativeChildren: Agent[];
+  worktreeReaders: Session[];
+  agentRuns: AgentRunView[];
+  orphanedReviews: AgentRunView[];
+  limitCards: ComponentProps<typeof LimitCards>;
+  daily: DailyTokens[];
+  snapshotEpoch: number;
+  terminalTargetId: string | undefined;
+  changeDialog: (dialog: Dialog | null) => void;
+  pickSession: (id: string) => void;
+  pickReader: (id: string | null) => void;
+  openRole: (name?: string, task?: string) => void;
+}
+
+export const DockContext = createContext<DockView | null>(null);
+export const DockApiContext = createContext<DockviewApi | null>(null);
+
+export function useDockView(): DockView {
+  const view = useContext(DockContext);
+  if (!view) throw new Error('Dock panels require DockContext');
+  return view;
+}
+
+export function usePanelVisible(id: PanelId): boolean {
+  const api = useContext(DockApiContext);
+  const panel = api?.getPanel(id);
+  const group = panel?.group;
+  const subscribe = useCallback((notify: () => void) => {
+    const subscriptions = [api?.onDidLayoutChange(notify), api?.onDidActivePanelChange(notify),
+      api?.onDidAddPanel(notify), api?.onDidRemovePanel(notify), panel?.api.onDidGroupChange(notify),
+      panel?.api.onDidVisibilityChange(notify), group?.api.onDidVisibilityChange(notify)];
+    document.addEventListener('visibilitychange', notify);
+    return () => {
+      for (const subscription of subscriptions) subscription?.dispose();
+      document.removeEventListener('visibilitychange', notify);
+    };
+  }, [api, panel, group]);
+  return useSyncExternalStore(subscribe, () => {
+    const current = api?.getPanel(id);
+    return !!current?.group.api.isVisible && current.group.activePanel === current && document.visibilityState === 'visible';
+  });
+}

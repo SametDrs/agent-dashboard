@@ -52,7 +52,7 @@
   .ws{font:11px var(--mono);color:var(--dim);padding:4px 8px}
 
   /* ---------- main ---------- */
-  main{padding:20px 24px;display:grid;gap:18px;align-content:start;min-width:0}
+  main{padding:20px 24px;display:grid;gap:18px;grid-template-rows:auto minmax(240px,1fr);min-width:0;height:100dvh;overflow:auto}
   .limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:12px}
   .limits:empty{display:none}
   .lim{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:grid;grid-template-columns:40px 1fr;gap:12px;align-items:start}
@@ -143,7 +143,7 @@
   .legend{display:flex;gap:14px;font-size:12px;color:var(--muted)}
   .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
   .linkbtn{background:none;border:0;color:var(--muted);font:12px var(--mono);cursor:pointer;text-decoration:underline;text-underline-offset:3px}
-  #chart svg{width:100%;height:220px;display:block}
+  .usage-chart svg{width:100%;height:220px;display:block}
   .tip{position:absolute;pointer-events:none;background:#0b0d12;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12px var(--mono);color:var(--text);opacity:0;transition:opacity .1s;min-width:150px;z-index:2}
   .tip div{display:flex;justify-content:space-between;gap:14px}
   .tip i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px}
@@ -233,7 +233,7 @@
   .toast{position:fixed;left:50%;top:16px;transform:translate(-50%,-20px);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 14px;font:12px var(--mono);opacity:0;transition:.25s;z-index:30}
   .toast.on{opacity:1;transform:translate(-50%,0)}
   .toast{max-width:calc(100vw - 32px);overflow-wrap:anywhere;pointer-events:none}
-  #chart{overflow-x:auto}
+  .usage-chart{overflow-x:auto}
 
   @media (max-width:1100px){.limits{grid-template-columns:1fr}}
   @media (max-width:760px){
@@ -245,7 +245,7 @@
   }
 
   /* ---------- workspace and session tabs ---------- */
-  .dashboard-top{display:grid;gap:12px;align-items:start}
+  .dashboard-top{display:grid;gap:12px;align-items:start;max-height:45dvh;overflow:auto}
   @media (min-width:1560px){.dashboard-top{grid-template-columns:minmax(0,1fr) minmax(620px,1.3fr)}}
   .workspace-bar{display:grid;gap:8px;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 10px}
   .workspace-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
@@ -259,6 +259,8 @@
   .workspace-tab-title small{display:block;color:var(--muted);font:11px var(--mono);overflow:hidden;text-overflow:ellipsis}
   .workspace-tab .mascot{flex:none}
   .workspace-count{flex:none;border:1px solid #f5a52466;border-radius:99px;padding:0 6px;color:var(--warn);font:11px/1.5 var(--mono)}
+  .workspace-child-chip{display:flex;gap:4px;align-items:center;flex:none;border:1px solid var(--line);border-radius:99px;background:var(--panel);padding:0 6px;color:var(--run);font:11px/1.5 var(--mono)}
+  .workspace-child-pending{color:var(--warn)}
   .workspace-actions,.workspace-editor{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
   .workspace-editor{padding:8px;border:1px solid var(--line);border-radius:8px;color:var(--muted)}
   .workspace-rename input{min-width:100px;max-width:100%}
@@ -284,18 +286,45 @@
   .external-confirm .external-buttons{justify-content:flex-end;margin-top:16px}
   .history-meta{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:4px;color:var(--muted);font:11px var(--mono)}
   .history-preview{margin:6px 0 0;color:var(--muted);font-size:12px;white-space:pre-wrap}
-  main:has(.workspace-chat:not([hidden])){
-    height:100dvh;
-    grid-template-rows:minmax(0,auto) minmax(min(420px,60%),1fr);
+  .dock-host{position:relative;isolation:isolate;min-width:0;min-height:0}
+  .dock-host .dv-dockview{
+    --dv-group-view-background-color:var(--bg);
+    --dv-tabs-and-actions-container-background-color:var(--panel);
+    --dv-activegroup-visiblepanel-tab-background-color:var(--panel2);
+    --dv-inactivegroup-visiblepanel-tab-background-color:var(--panel2);
+    --dv-activegroup-hiddenpanel-tab-background-color:var(--panel);
+    --dv-inactivegroup-hiddenpanel-tab-background-color:var(--panel);
+    --dv-activegroup-visiblepanel-tab-color:var(--text);
+    --dv-inactivegroup-visiblepanel-tab-color:var(--text);
+    --dv-activegroup-hiddenpanel-tab-color:var(--muted);
+    --dv-inactivegroup-hiddenpanel-tab-color:var(--muted);
+    --dv-tab-divider-color:var(--line);
+    --dv-separator-border:var(--line);
+    --dv-sash-color:var(--line);
+    --dv-active-sash-color:var(--done);
+    --dv-paneview-active-outline-color:var(--done);
+    --dv-tabs-container-scrollbar-color:var(--line);
+    --dv-icon-hover-background-color:var(--line);
+    --dv-drag-over-background-color:color-mix(in srgb,var(--done) 22%,transparent);
+    --dv-overlay-z-index:10;
   }
-  main:has(.workspace-chat:not([hidden])) .dashboard-top{min-height:0;overflow:auto}
-  .workspace-chat{min-height:0;overflow:auto}
-  .workspace-chat .chatview{height:100%;min-height:0}
+  .dock-surface,.dock-panel,.workspace-chat{width:100%;height:100%;min-width:0;min-height:0}
+  .dock-panel,.workspace-chat{overflow:auto}
+  .dock-panel:focus,.chat-approvals:focus{outline-offset:-2px}
+  .dock-empty{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:8px;background:var(--bg);color:var(--muted)}
+  .dock-placeholder{padding:12px;color:var(--muted)}
+  .reader-panel,.agents-panel,.limits-panel{display:grid;align-content:start;gap:10px;padding:8px}
+  .limits-panel .limits{grid-template-columns:1fr}
+  .agents-panel .child-agents{max-height:none;overflow:visible}
+  .dock-panel[data-panel="diff"] .diffwrap{grid-template-columns:minmax(100px,30%) minmax(0,1fr)}
+  .workspace-chat{padding:8px}
+  .workspace-chat .chatview{height:100%;min-height:320px}
   .workspace-chat .composer{flex-shrink:0}
   @media (max-width:760px){
-    .app:has(.workspace-chat:not([hidden])){height:100dvh;min-height:0;grid-template-rows:auto minmax(0,1fr)}
-    .app:has(.workspace-chat:not([hidden])) > aside.side{max-height:25dvh}
-    main:has(.workspace-chat:not([hidden])){height:100%}
+    .app{height:100dvh;min-height:0;grid-template-rows:auto minmax(0,1fr)}
+    .app > aside.side{max-height:25dvh}
+    main{height:100%}
+    .dock-panel[data-panel="diff"] .diffwrap{grid-template-columns:minmax(0,1fr)}
   }
 
   /* ---------- controlled sessions: new session and chat ---------- */

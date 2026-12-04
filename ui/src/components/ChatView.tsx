@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import type { ReactNode } from 'react';
 import { send, useCore } from '../coreStore';
 import { useT } from '../i18n';
 import { ApprovalCard } from './ApprovalCard';
@@ -23,10 +22,10 @@ interface ChatViewProps {
   onRole?: (name?: string, task?: string) => void;
   onParent?: () => void;
   onDiff?: () => void;
-  children?: ReactNode;
+  approvalToShow?: { id: string };
 }
 
-export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onParent, onDiff, children }: ChatViewProps) {
+export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onParent, onDiff, approvalToShow }: ChatViewProps) {
   const t = useT();
   const { controlled, chat, connected, snapshotEpoch, providers, settings } = useCore();
   const session = controlled.find(item => item.id === sessionId);
@@ -34,6 +33,7 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onPa
   const items = state?.items ?? [];
   const delta = state?.delta ?? '';
   const scroller = useRef<HTMLDivElement>(null);
+  const approvals = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const lastHeight = useRef(0);
   const firstSeq = useRef<number | undefined>(undefined);
@@ -57,6 +57,15 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onPa
     firstSeq.current = first;
     lastHeight.current = el.scrollHeight;
   }, [items, delta]);
+
+  const oldestFirst = session?.pending.slice().sort((a, b) => a.createdAt - b.createdAt) ?? [];
+  const oldestId = oldestFirst[0]?.id;
+  useLayoutEffect(() => {
+    const element = approvals.current;
+    if (!element || !approvalToShow || approvalToShow.id !== oldestId) return;
+    element.scrollTop = 0;
+    element.focus();
+  }, [approvalToShow, oldestId]);
 
   if (!session) return <section className="chatview"><div className="empty">{t('ctl.error.unknown-session')}</div></section>;
 
@@ -87,7 +96,6 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onPa
         {!session.parentId && session.orchestration && session.orchestration !== 'available' && session.orchestration !== 'child-session' &&
           <p className="cmuted orchestration-status">{t(`role.mcp.${session.orchestration}`)}</p>}
       </header>
-      {children}
       <div className="chatscroll" ref={scroller} role="log" aria-label={t('chat.messages')}
         onScroll={event => {
           const el = event.currentTarget;
@@ -102,8 +110,8 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onPa
         {delta && <div className="msg assistant delta">{delta}</div>}
       </div>
       {/* Pinned above the composer, outside the scroll area, so a pending approval cannot scroll away. */}
-      <div className="chat-approvals" data-slot="approvals" aria-label={t('chat.approvals')}>
-        {session.pending.map(approval => <ApprovalCard key={approval.id} approval={approval} provider={session.provider} />)}
+      <div className="chat-approvals" ref={approvals} tabIndex={-1} data-slot="approvals" aria-label={t('chat.approvals')}>
+        {oldestFirst.map(approval => <ApprovalCard key={approval.id} approval={approval} provider={session.provider} />)}
       </div>
       <Composer key={sessionId} session={session} onSettings={onSettings}
         providers={providers.filter(info => settings?.enabledProviders?.[info.provider] !== false)} providersKnown={connected}

@@ -1,15 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type { Agent, ControlledSession, Session, Workspace, WorkspaceHistoryEntry } from '@shared/types';
-import { AgentGrid } from './components/AgentGrid';
 import { formatDuration, isLive } from './components/AgentCard';
 import { LimitCards } from './components/LimitCards';
-import {
-  contextColor, controlledLinks, countStatuses, formatContext, formatStart, projectName, providerName, SessionGrid, workspaceKey,
-} from './components/SessionGrid';
+import { controlledLinks, projectName, workspaceKey } from './components/SessionGrid';
 import type { SessionEntry } from './components/SessionGrid';
-import { ChatView } from './components/ChatView';
-import { ChildAgentTree } from './components/ChildAgentTree';
 import { parseComposerCommand } from './components/Composer';
 import { ComposerStateContext, useComposerState, useExternalActions, type ExternalActions, type ExternalSource } from './components/composerState';
 import { NewSession } from './components/NewSession';
@@ -17,12 +12,13 @@ import { RoleLauncher } from './components/RoleLauncher';
 import { WorkspaceWorktreeContext } from './components/RoleSettings';
 import { Settings } from './components/Settings';
 import { PendingBadge, Sidebar } from './components/Sidebar';
-import { ExternalResumeConfirm, ExternalSessionActions, Terminal, type TerminalTab, type TerminalTarget } from './components/Terminal';
+import { ExternalResumeConfirm, Terminal, type TerminalTarget } from './components/Terminal';
 import { UsageModal } from './components/UsageModal';
 import { WorkspaceBar } from './components/WorkspaceBar';
 import { WorkspaceHistory } from './components/WorkspaceHistory';
 import { canReviewWorktree, WorktreeReview } from './components/WorktreeReview';
-import { Mascot } from './mascots';
+import { DockContext, type Dialog, type DockView } from './layout/DockContext';
+import { DockHost, type DockHandle } from './layout/DockHost';
 import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
 import { onEvent, onHandoffDone, send, useCore } from './coreStore';
 import { LanguageContext, useT } from './i18n';
@@ -109,60 +105,7 @@ function localDay(timestamp: number) {
   const day = String(date.getDate()).padStart(2, '0');
   return `${date.getFullYear()}-${month}-${day}`;
 }
-
-function SessionHeader({ selected, active, onOpen, externalActions }: {
-  selected?: SessionEntry;
-  active: SessionEntry[];
-  onOpen: (id: string) => void;
-  externalActions?: ExternalActions;
-}) {
-  const t = useT();
-  if (!selected) {
-    const agents = active.flatMap(entry => entry.agents);
-    const { run, stuck } = countStatuses(agents);
-    return (
-      <section className="sesshead" id="sesshead">
-        <div>
-          <h2>{t('header.all')}</h2>
-          <div className="meta">
-            <span><b>{active.length}</b> {t('header.sessions')}</span>
-            <span><b>{agents.length}</b> {t('header.subagents')}</span>
-            <span><b>{run}</b> {t('header.running')}</span>
-            <span><b style={{ color: 'var(--warn)' }}>{stuck}</b> {t('header.stuck')}</span>
-          </div>
-        </div>
-      </section>
-    );
-  }
-
-  const { provider, model, project, startedAt, contextPct } = selected.session;
-  return (
-    <section className="sesshead" id="sesshead">
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-        <Mascot provider={provider} size={40} />
-        <div>
-          <h2>{project || '—'}</h2>
-          <div className="meta">
-            <span>{providerName[provider]} · <b>{model ?? '—'}</b></span>
-            <span>{t('header.started')} <b>{formatStart(startedAt, t('locale'))}</b></span>
-            <span>{t('header.context')} <b style={{ color: contextColor(contextPct) }}>{formatContext(contextPct)}</b></span>
-          </div>
-        </div>
-      </div>
-      {!selected.virtual && <div className="external-actions">
-        <div className="external-buttons">
-          <button type="button" className="btn" onClick={() => onOpen(selected.session.id)}>{t('header.openMain')}</button>
-        </div>
-        {externalActions && <ExternalSessionActions actions={externalActions} />}
-      </div>}
-    </section>
-  );
-}
-
-type Dialog = { type: 'settings' | 'usage' } | { type: 'new'; initialCwd: string } | { type: 'history'; workspaceId: string } |
-  { type: 'agent' | 'session' | 'childDiff'; id: string; tab: TerminalTab; closeOnEnd?: boolean; parentId?: string } |
-  { type: 'role'; sessionId: string; name?: string; task?: string; draft?: string } | { type: 'worktree'; id: string };
-
+ 
 interface WorkspaceSelection {
   workspaceId: string | null;
   sessionIds: Record<string, string>;
@@ -174,6 +117,7 @@ type RequestedTab = { type: 'workspace'; id: string } | {
 
 const selectionKey = 'ad-workspace-selection';
 const resumePublicationWaitMs = 2000;
+const ignoreLayoutChange = () => {};
 
 function loadSelection(): WorkspaceSelection {
   try {
@@ -242,6 +186,8 @@ function AppBody() {
   const [requestedTab, setRequestedTab] = useState<RequestedTab | null>(null);
   const [now, setNow] = useState(Date.now);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [approvalToShow, setApprovalToShow] = useState<DockView['approvalToShow']>(null);
+  const dock = useRef<DockHandle>();
   const [historyEntries, setHistoryEntries] = useState<WorkspaceHistoryEntry[]>();
   const background = useRef<HTMLDivElement>(null);
   const historyBackground = useRef<HTMLDivElement>(null);
@@ -335,6 +281,7 @@ function AppBody() {
   const visibleChat = useRef({ id: chatId });
   const endedChat = useRef<{ sourceId: string; targetId: string } | null>(null);
   function pickReader(id: string | null) {
+    dock.current?.reveal('chat');
     if (!showReader || id !== selectedId) external.leave();
     endedChat.current = null;
     visibleChat.current = { id: null };
@@ -344,6 +291,7 @@ function AppBody() {
     setSelectedId(id);
   }
   function pickWorkspace(id: string) {
+    dock.current?.reveal('chat');
     if (connected && id === workspaceId) send({ type: 'refreshWorktreeAvailability', workspaceId: id });
     external.leave();
     endedChat.current = null;
@@ -352,6 +300,10 @@ function AppBody() {
     setRequestedTab({ type: 'workspace', id });
   }
   function pickSession(id: string) {
+    dock.current?.reveal('chat');
+    selectSession(id);
+  }
+  function selectSession(id: string) {
     external.leave();
     endedChat.current = null;
     if (id !== chatId) visibleChat.current = { id: null };
@@ -376,7 +328,17 @@ function AppBody() {
   }
   const closeDialog = () => changeDialog(null);
   const openSettings = () => changeDialog({ type: 'settings' });
+  function openPendingApproval() {
+    const oldest = pendingAll[0];
+    if (!oldest) return;
+    dock.current?.reveal('chat');
+    selectSession(oldest.sessionId);
+    setApprovalToShow({ id: oldest.id, sessionId: oldest.sessionId });
+    closeDialog();
+  }
+
   function selectSessionFromDialog(id: string, resumed = false) {
+    dock.current?.reveal('chat');
     endedChat.current = null;
     // The history action retains the controlled state from when Resume was clicked.
     const resume = resumed ? { previousSession: controlled.find(item => item.id === id) } : undefined;
@@ -599,6 +561,16 @@ function AppBody() {
     saveSoundSettings(next);
   }
 
+  const limitCards = { limits, now, threshold, agyIntervalMin: settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin,
+    connected, claudeActive, codexActive, enabledProviders };
+  const dockView: DockView = {
+    chatId, activeSessionId, chatSession, chatRoot, approvalToShow, selected, active, links, today, workspaces,
+    visibleSessions, nativeChildren, worktreeReaders, agentRuns, orphanedReviews, limitCards, daily, snapshotEpoch,
+    readerActions: readerActions(dialog || selected?.virtual ? undefined : selected?.session),
+    terminalTargetId: !staleDialog && dialog && 'tab' in dialog ? target?.id : undefined,
+    changeDialog, pickSession, pickReader, openRole,
+  };
+
   return <>
     <div className="app" ref={background}>
       <Sidebar active={active} selected={chatId ? null : selected?.session.id ?? null} connected={connected}
@@ -606,45 +578,17 @@ function AppBody() {
       <main tabIndex={-1}>
         <div className="dashboard-top">
           <WorkspaceBar workspaces={workspaces} sessions={visibleSessions} connected={connected}
+            agentRuns={agentRuns} nativeChildren={nativeChildren} enabledProviders={enabledProviders}
             workspaceId={workspaceId} sessionId={activeSessionId} onWorkspace={pickWorkspace}
             onSession={pickSession} onNew={() => changeDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
             onHistory={() => { if (workspace) changeDialog({ type: 'history', workspaceId: workspace.id }); }} />
-          <LimitCards limits={limits} now={now} threshold={threshold}
-            agyIntervalMin={settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin}
-            connected={connected} claudeActive={claudeActive} codexActive={codexActive} enabledProviders={enabledProviders} />
+          <LimitCards {...limitCards} />
         </div>
-        <div className="workspace-chat" id="workspace-session-panel" hidden={!chatId}
-          role={activeSessionId ? 'tabpanel' : undefined}
-          aria-labelledby={activeSessionId ? `workspace-session-${activeSessionId}` : undefined}>
-          {chatId && <ComposerStateContext.Provider value={composerState}>
-            <ChatView key={chatId} sessionId={chatId} onSettings={openSettings} onRole={chatSession === chatRoot ? openRole : undefined}
-              onParent={chatSession?.parentId && chatRoot ? () => pickSession(chatRoot.id) : undefined}
-              onDiff={chatSession?.parentId && chatSession.nativeId ? () => changeDialog({ type: 'childDiff', id: chatId, tab: 'diff' }) : undefined}
-              onNew={() => {
-                const sourceWorkspace = workspaces.find(item => item.id === chatSession?.workspaceId);
-                changeDialog({ type: 'new', initialCwd: sourceWorkspace?.path ?? chatSession?.cwd ?? '' });
-              }}>
-              {chatRoot && <ChildAgentTree parent={chatRoot} runs={agentRuns} children={visibleSessions} native={nativeChildren}
-                selectedId={chatId} onChild={pickSession} onReview={id => changeDialog({ type: 'worktree', id })}
-                readers={worktreeReaders} onReader={id => changeDialog({ type: 'session', id, tab: 'conv', parentId: chatRoot.id })}
-                onNative={id => changeDialog({ type: 'agent', id, tab: 'conv', parentId: chatRoot.id })} />}
-            </ChatView>
-          </ComposerStateContext.Provider>}
-        </div>
-        {!!orphanedReviews.length && <section className="child-agents" aria-label={t('worktree.pending')}>
-          <h3>{t('worktree.pending')}</h3>
-          <ul>{orphanedReviews.map(run => <li key={run.id}>
-            <strong>{run.role}</strong> {run.taskPreview}{' '}
-            <button type="button" className="btn" onClick={() => changeDialog({ type: 'worktree', id: run.id })}>{t('worktree.review')}</button>
-          </li>)}</ul>
-        </section>}
-        {!chatId && <>
-          <SessionHeader selected={selected} active={active} externalActions={readerActions(dialog || selected?.virtual ? undefined : selected?.session)}
-            onOpen={id => changeDialog({ type: 'session', id, tab: 'conv' })} />
-          {selected ? <AgentGrid key={selected.session.id} entry={selected} now={now} today={today}
-            onOpen={(id, tab) => changeDialog({ type: 'agent', id, tab })} /> :
-            <SessionGrid entries={active} onPick={pickReader} controlled={links} onPickChat={pickSession} />}
-        </>}
+        <ComposerStateContext.Provider value={composerState}>
+          <DockContext.Provider value={dockView}>
+            <DockHost initial={null} onChange={ignoreLayoutChange} onReady={handle => { dock.current = handle; }} />
+          </DockContext.Provider>
+        </ComposerStateContext.Provider>
       </main>
       {!staleDialog && target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab}
         onClose={closeDialog} externalActions={readerActions(terminalSession)} />}
@@ -655,7 +599,7 @@ function AppBody() {
       {dialog?.type === 'new' && <NewSession connected={connected} providers={providerInfo} enabledProviders={enabledProviders} initialCwd={dialog.initialCwd}
         onClose={closeDialog} onSettings={openSettings} onCreated={selectSessionFromDialog} />}
       {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
-      <PendingBadge count={pendingCount} onOpen={() => { pickSession(pendingAll[0].sessionId); closeDialog(); }} />
+      <PendingBadge count={pendingCount} onOpen={openPendingApproval} />
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
     {dialog?.type === 'role' && launcherParent && <RoleLauncher sessionId={dialog.sessionId} roles={roles} name={dialog.name} initialTask={dialog.task}

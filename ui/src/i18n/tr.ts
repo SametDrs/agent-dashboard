@@ -147,6 +147,9 @@ export const tr: Record<MessageKey, string> = {
 
   'workspace.tabs': 'Çalışma alanları',
   'workspace.sessions': 'Yönetilen oturumlar',
+  'workspace.runningChildren': '{n} çalışan alt ajan',
+  'workspace.runningChildren.one': '{n} çalışan alt ajan',
+  'workspace.childPending': 'Alt ajan onay bekliyor',
   'workspace.add': 'Çalışma alanı ekle',
   'workspace.recent': 'Son kullanılan klasörler',
   'workspace.recentEmpty': 'Son kullanılan klasör yok.',
@@ -415,4 +418,10 @@ export const tr: Record<MessageKey, string> = {
   'panel.limits': 'Limitler',
   'panel.terminal': 'Terminal',
   'panel.notYet': 'Henüz kullanılamıyor.',
+  'panel.close': '{title} panelini kapat',
+  'panel.closeUntitled': 'Paneli kapat',
+  'panel.diffNoSession': 'Değişiklikleri görmek için bir oturum seçin.',
+  'panel.diffNoNativeId': 'Bu oturumun henüz sağlayıcı kimliği yok.',
+  'layout.empty': 'Tüm paneller kapalı.',
+  'layout.reset': 'Yerleşimi sıfırla',
 };

@@ -6,6 +6,7 @@ import { App } from './App';
 import { controlledSession } from './components/testSession';
 import { createCoreStore, initialDashState, onHandoffDone, request, requestWorktree, useCore } from './coreStore';
 import type { CtlReply } from './coreStore';
+import { stubDockSize } from './layout/testDock';
 
 vi.mock('./coreStore', async importOriginal => ({
   ...await importOriginal<typeof import('./coreStore')>(),
@@ -53,7 +54,8 @@ test('worktree child folders never create a sidebar group', () => {
   const sidebar = within(container.querySelector('aside')!);
   expect(sidebar.queryByRole('button', { name: /data\/worktrees/ })).toBeNull();
   expect(sidebar.getByText('Other project')).toBeTruthy();
-  const tree = within(screen.getByRole('region', { name: 'Child agents' }));
+  const agentsPanel = within(container.querySelector('[data-panel="agents"]')!);
+  const tree = within(agentsPanel.getByRole('region', { name: 'Child agents' }));
   fireEvent.click(tree.getByRole('button', { name: 'Worktree transcript' }));
   expect(screen.getByRole('dialog')).toBeTruthy();
 });
@@ -376,6 +378,7 @@ test('closed providers disappear from workspace tabs, readers, limits and the ne
 });
 
 beforeEach(() => {
+  stubDockSize();
   const storage = new Map<string, string>();
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => storage.get(key) ?? null,
@@ -388,6 +391,7 @@ afterEach(() => {
   vi.mocked(request).mockReset();
   vi.mocked(requestWorktree).mockReset();
   vi.mocked(onHandoffDone).mockReset();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
