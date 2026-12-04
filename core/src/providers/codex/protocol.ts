@@ -33,7 +33,8 @@ const model = z.object({
   model: string,
   displayName: string,
   supportedReasoningEfforts: z.array(z.object({ reasoningEffort: string })),
-}) satisfies z.ZodType<Pick<Model, 'model' | 'displayName'> & {
+  isDefault: z.boolean().optional(),
+}) satisfies z.ZodType<Pick<Model, 'model' | 'displayName'> & Partial<Pick<Model, 'isDefault'>> & {
   supportedReasoningEfforts: Pick<Model['supportedReasoningEfforts'][number], 'reasoningEffort'>[]
 }>
 export const modelListResult = z.object({

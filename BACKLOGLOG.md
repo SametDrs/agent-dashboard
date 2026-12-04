@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6.5 Task 3 review fixes
+
+- Reviewers: Codex Astra medium (7 findings) and agy Hydrogen high plan mode (6 findings); 10 distinct, all fixed by Codex Sol high.
+- Probe slot is held until the child really exits (kill result respected, `closeAll` waits); stdout EOF without a reply settles at once; a complete reply survives a late close or stream error; Codex value is `model` (fallback `id`); Codex `init` models carry efforts and `isDefault`, and `remember` merges with cached metadata; live and in-flight results are keyed by resolved binary path; spawn `ENOENT` gives `cli-not-found` when no cache; cache write failure keeps the live result, read failure means empty cache; pagination capped at 200 models / 20 pages; efforts follow the `ctlCreate` rule (max 16), bad labels fall back to the value.
+- Tests: `modelCatalog`, `hub`, `claudeAdapter`, `codexAdapter`, `sessionManager`, `boundary` 545 passed; `tsc -b` clean.
+
 ## 2026-12-05 — Phase 6.5 Task 3: model catalog in core
 
 - `core/src/models/catalog.ts`, `probe.ts`, hub `ctlModelList`, `SessionManager` remembers `init` models; Claude and Codex adapters share their launch helpers with the probe. Writer Codex Sol high. Tests: `modelCatalog`, `hub`, `claudeAdapter`, `codexAdapter`, `boundary` 227 passed; `tsc -b` clean. Reviews run in parallel with Task 4.

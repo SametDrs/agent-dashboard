@@ -1,13 +1,18 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { Provider } from '../../shared/types';
 import { openAppDb } from '../src/db';
 import { createModelCatalog } from '../src/models/catalog';
 import { probeModels } from '../src/models/probe';
 import { createClaudeAdapter } from '../src/providers/claude/adapter';
+import { createCodexAdapter } from '../src/providers/codex/adapter';
+import * as processTree from '../src/providers/processTree';
 import { SessionManager } from '../src/sessions/manager';
 import { createSessionRepo } from '../src/sessions/repo';
 import { createWorkspaceRepo } from '../src/workspaces/repo';
@@ -24,17 +29,124 @@ const codex = fake('fakeJsonRpc.mjs', join(__dirname, 'fixtures', 'codex-app-ser
 const claude = fake('fakeClaude.mjs', join(__dirname, 'fixtures', 'claude-stream', 'initialize-only.ndjson'));
 const claudeModels = [{ value: 'test-claude', label: 'Test Claude', efforts: ['low', 'high'], isDefault: true }];
 const cached = [{ value: 'cached-model', label: 'Cached model' }];
+const claudeReply = JSON.stringify({ type: 'control_response', response: {
+  subtype: 'success', request_id: 'model-list-init',
+  response: { models: [{ value: 'test-claude', displayName: 'Test Claude', supportedEffortLevels: ['low', 'high'], isDefault: true }] },
+} });
 let dir: string;
 let db: ReturnType<typeof openAppDb>;
 
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'dashboard-model-catalog-'));
   db = openAppDb(dir);
-  vi.mocked(spawn).mockClear();
+  vi.mocked(spawn).mockReset();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   db.close();
   await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+function stubChild(pid?: number) {
+  const child = Object.assign(new EventEmitter(), {
+    pid, exitCode: null as number | null, signalCode: null,
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), unref: vi.fn(),
+  });
+  vi.spyOn(processTree, 'trackProcessTree').mockImplementation(() => {});
+  vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcessWithoutNullStreams);
+  return child;
+}
+
+test('refresh and shutdown keep waiting after a failed tree kill until the child exits', async () => {
+  const child = stubChild(42);
+  const kill = vi.spyOn(processTree, 'killProcessTree').mockImplementation((_child, done) => done(new Error('kill failed'), false));
+  const catalog = createModelCatalog({ db, now: () => 42, probe: (provider, signal) => probeModels(provider, claude, signal) });
+  const first = catalog.list('claude', true);
+  let closed = false;
+  try {
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+    child.stdout.write(claudeReply + '\n');
+    await vi.waitFor(() => expect(kill).toHaveBeenCalledOnce());
+    await delay(1100);
+    const refreshed = catalog.list('claude', true);
+    await Promise.resolve();
+    const closing = catalog.closeAll().then(() => { closed = true; });
+    const finished = await Promise.race([closing, delay(25, 'still waiting')]);
+    expect(spawn).toHaveBeenCalledOnce();
+    expect(finished).toBe('still waiting');
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    await closing;
+    expect(closed).toBe(true);
+    expect(await refreshed).toMatchObject({ source: 'none' });
+  } finally {
+    child.exitCode = 0;
+    child.emit('exit', 0, null);
+    await catalog.closeAll();
+    await first;
+  }
+});
+
+test.each(['claude', 'codex'] as const)('%s probe settles on stdout EOF with no reply', async provider => {
+  const child = stubChild();
+  const abort = new AbortController();
+  const probing = probeModels(provider, provider, abort.signal);
+  try {
+    child.stdout.end();
+    expect(await Promise.race([probing, delay(100, 'still waiting')])).toBeNull();
+  } finally {
+    abort.abort();
+    await probing;
+  }
+});
+
+test('Claude probe keeps a reply flushed on process close', async () => {
+  const child = stubChild();
+  const probing = probeModels('claude', claude, new AbortController().signal);
+  child.stdout.write(claudeReply);
+  child.emit('close', 0, null);
+  expect(await probing).toEqual(claudeModels);
+});
+
+test('Codex probe keeps an unterminated final reply flushed on stdout EOF', async () => {
+  const child = stubChild();
+  child.stdin.on('data', chunk => {
+    const { id, method } = JSON.parse(chunk.toString());
+    if (method === 'initialize') child.stdout.write(JSON.stringify({ id, result: {} }) + '\n');
+    if (method === 'model/list') {
+      child.stdout.end(JSON.stringify({ id, result: { data: [{ id: 'last-model' }] } }));
+      child.stdout.once('end', () => child.emit('close', 0, null));
+    }
+  });
+  expect(await probeModels('codex', codex, new AbortController().signal)).toEqual([{ value: 'last-model', label: 'last-model' }]);
+});
+
+test('Claude probe keeps a complete reply when the transport immediately errors', async () => {
+  const child = stubChild();
+  const probing = probeModels('claude', claude, new AbortController().signal);
+  child.stdout.write(claudeReply + '\n');
+  child.stdout.emit('error', new Error('stream closed'));
+  expect(await probing).toEqual(claudeModels);
+});
+
+test.each([[210, 1, 200], [1, 20, 20]])('Codex bounds pagination with %i models per page', async (pageSize, pages, models) => {
+  const child = stubChild();
+  let requested = 0;
+  child.stdin.on('data', chunk => {
+    const { id, method } = JSON.parse(chunk.toString());
+    if (id === undefined) return;
+    if (method === 'model/list' && ++requested > pages) {
+      child.stdout.write(JSON.stringify({ id, result: { data: [] } }) + '\n');
+      return;
+    }
+    const result = method === 'initialize' ? {} : {
+      data: Array.from({ length: pageSize }, (_, i) => ({ id: `model-${requested}-${i}` })),
+      nextCursor: `page-${requested + 1}`,
+    };
+    child.stdout.write(JSON.stringify({ id, result }) + '\n');
+  });
+  expect(await probeModels('codex', codex, new AbortController().signal)).toHaveLength(models);
+  expect(requested).toBe(pages);
 });
 
 test('codex probe returns the CLI list with efforts and default', async () => {
@@ -133,6 +245,73 @@ test('providers without a side-effect-free probe never spawn for a list', async 
   expect(await catalog.list('agy', true)).toEqual({ models: cached, source: 'cache', at: 42 });
   expect(probe).not.toHaveBeenCalled();
   expect(spawn).not.toHaveBeenCalled();
+});
+
+test('Codex session init populates the cache with per-model efforts and default flags', async () => {
+  const command = fake('fakeJsonRpc.mjs', join(__dirname, 'fixtures', 'codex-app-server', 'new-thread.ndjson'));
+  const catalog = createModelCatalog({ db, now: () => 42, probe: async () => null });
+  const manager = new SessionManager({
+    repo: createSessionRepo(db), workspaces: createWorkspaceRepo(db), catalog,
+    adapters: { claude: null, codex: createCodexAdapter(command), agy: null },
+    workspaceChanged: () => {}, publish: () => {}, chat: () => {}, delta: () => {},
+  });
+  try {
+    expect(await manager.create({ provider: 'codex', cwd: dir, model: 'gpt-6-luna', effort: null, permissionMode: 'ask' }))
+      .toMatchObject({ ok: true });
+    await vi.waitFor(async () => {
+      expect(await catalog.list('codex', false)).toMatchObject({ source: 'cache', models: expect.arrayContaining([
+        { value: 'gpt-6.2-sol', label: 'GPT-6.2-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], isDefault: true },
+        { value: 'gpt-6-luna', label: 'GPT-6-Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], isDefault: false },
+      ]) });
+    });
+  } finally {
+    await manager.closeAll();
+  }
+});
+
+test('remember preserves missing per-model metadata and accepts explicit empty efforts or false', async () => {
+  const catalog = createModelCatalog({ db, now: () => 42, probe: async () => claudeModels });
+  await catalog.list('codex', false);
+  const [model] = claudeModels;
+  catalog.remember('codex', [{ value: model.value, label: 'Updated' }]);
+  const reopened = createModelCatalog({ db, now: () => 42, probe: async () => null });
+  expect(await reopened.list('codex', false)).toMatchObject({ source: 'cache', models: [{ ...model, label: 'Updated' }] });
+  catalog.remember('codex', [{ ...model, efforts: [], isDefault: false }]);
+  expect(await reopened.list('codex', false)).toMatchObject({ source: 'cache', models: [{ ...model, efforts: [], isDefault: false }] });
+});
+
+test('a cache write failure preserves the live result and a read failure allows static fallback', async () => {
+  const probe = vi.fn(async () => claudeModels);
+  const catalog = createModelCatalog({ db, now: () => 42, probe });
+  const write = vi.spyOn(db, 'setSetting').mockImplementation(() => { throw new Error('write failed'); });
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const live = { models: claudeModels, source: 'live', at: 42 };
+  expect(await catalog.list('claude', true)).toEqual(live);
+  expect(await catalog.list('claude', false)).toEqual(live);
+  expect(probe).toHaveBeenCalledOnce();
+  expect(log).toHaveBeenCalled();
+  write.mockRestore();
+  vi.spyOn(db, 'getSetting').mockImplementation(() => { throw new Error('read failed'); });
+  const fallback = createModelCatalog({ db, now: () => 42, probe: async () => null });
+  expect(await fallback.list('claude', false)).toMatchObject({ source: 'static' });
+});
+
+test('model labels fall back to the value and only valid efforts count toward the cap', async () => {
+  const efforts = Array.from({ length: 18 }, (_, i) => `effort-${i}`);
+  const entries = [
+    { value: 'one', label: 'foo\0bar', efforts: [null, '', ' a', 'a ', 'a\0b', 'a'.repeat(33), ...efforts] },
+    { value: 'two', label: 'a'.repeat(257), efforts: ['high'] },
+    { value: 'three', label: '', efforts: ['low'] },
+    { value: 'four', label: 'a'.repeat(256) },
+  ];
+  db.setSetting('models.cache', JSON.stringify({ agy: { models: entries, at: 5 } }));
+  const catalog = createModelCatalog({ db, now: () => 42, probe: async () => null });
+  expect(await catalog.list('agy', false)).toEqual({ source: 'cache', at: 5, models: [
+    { value: 'one', label: 'one', efforts: efforts.slice(0, 16) },
+    { value: 'two', label: 'two', efforts: ['high'] },
+    { value: 'three', label: 'three', efforts: ['low'] },
+    entries[3],
+  ] });
 });
 
 test('corrupt cache reads as empty; invalid model values are dropped', async () => {

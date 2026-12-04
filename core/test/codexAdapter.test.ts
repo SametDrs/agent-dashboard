@@ -313,7 +313,9 @@ it('emits the native thread id, models and the union of model efforts', async ()
     m.supportedReasoningEfforts.map(e => e.reasoningEffort)))]
   expect(await r.next('init')).toEqual({
     type: 'init', nativeId: thread.thread.id, model: thread.model,
-    models: models.map((m: { model: string; displayName: string }) => ({ value: m.model, label: m.displayName })),
+    models: models.map((m: { model: string; displayName: string; supportedReasoningEfforts: { reasoningEffort: string }[]; isDefault: boolean }) => ({
+      value: m.model, label: m.displayName, efforts: m.supportedReasoningEfforts.map(e => e.reasoningEffort), isDefault: m.isDefault,
+    })),
     efforts,
   })
   expect(r.adapter.efforts).toEqual(efforts)

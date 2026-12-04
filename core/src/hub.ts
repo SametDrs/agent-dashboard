@@ -496,9 +496,10 @@ export class CoreHub {
     const reply = { type: 'ctlReply', requestId } as const;
     if (!this.settings?.enabledProviders[provider]) return { ...reply, ok: false, error: 'unsupported' };
     try {
-      const { models, source, at } = await this.catalog!.list(provider, msg.refresh ?? false);
+      const { models, source, at, binaryMissing } = await this.catalog!.list(provider, msg.refresh ?? false);
       if (!this.settings.enabledProviders[provider]) return { ...reply, ok: false, error: 'unsupported' };
-      if ((source === 'none' || source === 'static') && !this.providerCommand(provider)) {
+      if (binaryMissing) this.binaries.delete(provider);
+      if ((source === 'none' || source === 'static') && (binaryMissing || !this.providerCommand(provider))) {
         return { ...reply, ok: false, error: 'cli-not-found', detail: provider };
       }
       return { ...reply, ok: true, models, modelSource: source, modelsAt: at };
@@ -830,10 +831,8 @@ export class CoreHub {
     this.settings = loadSettings(this.db);
     const catalog = this.catalog = createModelCatalog({
       db: this.db, now: Date.now,
-      probe: (provider, signal) => {
-        const command = this.settings?.enabledProviders[provider] ? this.providerCommand(provider) : null;
-        return command ? probeModels(provider, command, signal) : Promise.resolve(null);
-      },
+      resolveCommand: provider => this.settings?.enabledProviders[provider] ? this.providerCommand(provider) : null,
+      probe: (provider, signal, command) => command ? probeModels(provider, command, signal) : Promise.resolve(null),
     });
     this.bridgeWanted = this.settings.statuslineBridge;
     const agents = createAgentRepo(this.db);

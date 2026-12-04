@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import type { ClientMsg, ControlledSession, RoleInput, ServerMsg, Workspace } from '../../shared/types';
+import type { ClientMsg, ControlledSession, ModelOption, RoleInput, ServerMsg, Workspace } from '../../shared/types';
 import { runAgyUsage } from '../src/agyUsage';
 import * as bridge from '../src/bridge/statusline';
 import { openAppDb, type AppDb } from '../src/db';
 import { CoreHub } from '../src/hub';
 import * as mcpServer from '../src/mcp/server';
+import * as modelProbe from '../src/models/probe';
 import { paths } from '../src/paths';
 import * as binaries from '../src/providers/resolveBinary';
 import { resolveAgyBinary } from '../src/providers/resolveBinary';
@@ -669,6 +670,57 @@ test('hub replies to ctlModelList; disabled provider is unsupported; missing bin
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: false, error: 'unsupported' });
   client.push({ type: 'ctlModelList', requestId: 5, provider: 'claude', refresh: 'yes' });
   expect(await client.next('ctlReply')).toMatchObject({ requestId: 5, ok: false, error: 'invalid-input' });
+});
+
+test('hub treats a stale resolved binary that fails to spawn as missing unless it has cached models', async () => {
+  const missing = join(home, 'missing-claude.exe');
+  vi.spyOn(binaries, 'resolveClaudeBinary').mockReturnValue(missing);
+  const running = await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'ctlModelList', requestId: 1, provider: 'claude' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: false, error: 'cli-not-found', detail: 'claude' });
+
+  const models = [{ value: 'saved', label: 'Saved' }];
+  running['db']!.setSetting('models.cache', JSON.stringify({ claude: { models, at: 42 } }));
+  client.send({ type: 'ctlModelList', requestId: 2, provider: 'claude', refresh: true });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: true, models, modelSource: 'cache', modelsAt: 42 });
+});
+
+test('hub discards live results for the old binary when the configured path changes', async () => {
+  const firstBinary = join(home, 'first-claude.exe');
+  const nextBinary = join(home, 'next-claude.exe');
+  const firstModels = [{ value: 'first-model', label: 'First model' }];
+  const nextModels = [{ value: 'next-model', label: 'Next model' }];
+  let finish!: (models: ModelOption[]) => void;
+  const pending = new Promise<ModelOption[]>(resolve => { finish = resolve; });
+  vi.spyOn(binaries, 'resolveClaudeBinary').mockImplementation(path => path || firstBinary);
+  const probe = vi.spyOn(modelProbe, 'probeModels').mockResolvedValueOnce(firstModels)
+    .mockReturnValueOnce(pending).mockResolvedValue(nextModels);
+  try {
+    await startHub();
+    const client = await connect();
+    const { settings } = await client.next('snapshot');
+    client.send({ type: 'ctlModelList', requestId: 1, provider: 'claude' });
+    expect(await client.next('ctlReply')).toMatchObject({ requestId: 1, ok: true, models: firstModels, modelSource: 'live' });
+
+    client.send({ type: 'ctlModelList', requestId: 2, provider: 'claude', refresh: true });
+    await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+    client.send({ type: 'settings', settings: { ...settings, claudePath: nextBinary } });
+    await client.next('settings');
+    client.send({ type: 'ctlModelList', requestId: 3, provider: 'claude' });
+    await Promise.resolve();
+    expect(probe).toHaveBeenCalledTimes(2);
+    finish(firstModels);
+    const replies = [await client.next('ctlReply'), await client.next('ctlReply')];
+    expect(replies).toEqual(expect.arrayContaining([2, 3].map(requestId => expect.objectContaining({
+      requestId, ok: true, models: nextModels, modelSource: 'live',
+    }))));
+    expect(probe).toHaveBeenCalledTimes(3);
+    expect(probe).toHaveBeenLastCalledWith('claude', { command: nextBinary, prefixArgs: [] }, expect.any(AbortSignal));
+  } finally {
+    finish(firstModels);
+  }
 });
 
 async function startClaudeHub(fixtureName: string) {

@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import { z, ZodError } from 'zod'
 import { APP_NAME } from '../../../../shared/appInfo'
+import type { ModelOption } from '../../../../shared/types'
 import { version } from '../../../../package.json'
 import { isDashboardTool, prepareSessionPrompt, sessionMcpRedactor, validateSessionMcp } from '../../mcp/orchestration'
 import { copyCapabilities, KNOWN_EFFORTS, PROVIDER_CAPABILITIES, supportsRoleTools } from '../capabilities'
@@ -405,7 +406,7 @@ function startSession(
     if (!init.userAgent.includes(PINNED_VERSION)) emit({ type: 'notice', code: 'versionMismatch', detail: init.userAgent })
     if (!writable()) return
     peer.notify('initialized', undefined)
-    const models = new Map<string, string>()
+    const models = new Map<string, ModelOption>()
     const effortSet = new Set<string>()
     const cursors = new Set<string>()
     let cursor: string | null | undefined
@@ -413,8 +414,10 @@ function startSession(
       const page = modelListResult.parse(await peer.request('model/list', (cursor ? { cursor } : {}) satisfies ModelListParams))
       if (!writable()) return
       for (const listed of page.data) {
-        models.set(listed.model, listed.displayName)
         const supported = listed.supportedReasoningEfforts.map(entry => entry.reasoningEffort)
+        const option: ModelOption = { value: listed.model, label: listed.displayName, efforts: supported }
+        if (listed.isDefault !== undefined) option.isDefault = listed.isDefault
+        models.set(listed.model, option)
         effortsByModel.set(listed.model, supported)
         for (const value of supported) effortSet.add(value)
       }
@@ -454,7 +457,7 @@ function startSession(
     emit({
       type: 'init', nativeId: threadId, model: result.model, efforts,
       ...(clearedEffort && { effort: null }),
-      models: [...models].map(([value, label]) => ({ value, label })),
+      models: [...models.values()],
     })
     if (opts.disableNativeSubagents) warn('Native subagent denial is unavailable in Codex.')
     if (waitingTurn && turn === waitingTurn && writable()) void startTurn(threadId, waitingTurn)
