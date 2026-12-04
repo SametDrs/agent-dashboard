@@ -327,9 +327,11 @@ export function createAgentWorktrees(dataDir: string) {
     },
 
     async available(workspace: string): Promise<boolean> {
-      if (!existingWorkspacePath(workspace)) return false;
+      const folder = normalizeWorkspacePath(workspace);
+      if (!folder) return false;
       try {
-        const result = await git(workspace, ['rev-parse', '--show-toplevel', '--verify', 'HEAD^{commit}']);
+        if (!(await stat(folder.path)).isDirectory()) return false;
+        const result = await git(folder.path, ['rev-parse', '--show-toplevel', '--verify', 'HEAD^{commit}']);
         const [top, commit, extra] = success(result).toString('utf8').trimEnd().split(/\r?\n/u);
         return extra === undefined && path.isAbsolute(top ?? '') && oidPattern.test(commit ?? '');
       } catch { return false; }

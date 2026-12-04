@@ -20,6 +20,7 @@ export interface Session {
   startedAt: number; active: boolean; endedAt: number | null;
   contextPct: number | null; tokens: Tokens | null; agentIds: string[];
   liveness?: ExternalLiveness;
+  agentRunId?: string;
 }
 export interface LimitWindow { usedPct: number; resetsAt: number | null }
 export interface Limits {
@@ -134,6 +135,7 @@ export type ClientMsg =
   | { type: 'subscribe'; targetId: string } | { type: 'unsubscribe'; targetId: string }
   | { type: 'older'; targetId: string; beforeSeq: number; requestId?: number }
   | { type: 'settings'; settings: ServerSettings } | { type: 'refreshAgy' } | { type: 'refreshProviders' }
+  | { type: 'refreshWorktreeAvailability'; workspaceId: string }
   | { type: 'ctlWorkspaceList' | 'ctlWorkspaceRecent'; requestId: number }
   | { type: 'ctlWorkspaceAdd'; requestId: number; path: string }
   | { type: 'ctlWorkspaceRename'; requestId: number; workspaceId: string; name: string }
@@ -201,6 +203,7 @@ export interface PendingApproval {
 }
 export interface Workspace {
   id: string; path: string; name: string; createdAt: number; lastUsedAt: number; archived: boolean;
+  worktreeAvailable?: boolean;
 }
 export interface WorkspaceHistoryEntry {
   sessionId: string; provider: Provider; title: string; firstUserText: string | null;

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import type { ClientMsg, ControlledSession, RoleInput, ServerMsg } from '../../shared/types';
+import type { ClientMsg, ControlledSession, RoleInput, ServerMsg, Workspace } from '../../shared/types';
 import { runAgyUsage } from '../src/agyUsage';
 import * as bridge from '../src/bridge/statusline';
 import { openAppDb, type AppDb } from '../src/db';
@@ -51,8 +51,8 @@ async function startHub(dir = dataDir) {
   await created.start();
   return created;
 }
-function row(text: string, date = new Date()) {
-  return JSON.stringify({ type: 'user', timestamp: date.toISOString(), cwd: home, message: { content: text } }) + '\n';
+function row(text: string, date = new Date(), cwd = home) {
+  return JSON.stringify({ type: 'user', timestamp: date.toISOString(), cwd, message: { content: text } }) + '\n';
 }
 function usage(id: string, date: Date) {
   return JSON.stringify({ type: 'assistant', timestamp: date.toISOString(),
@@ -69,6 +69,37 @@ async function connect() {
   }
   return { ...mem, next, inbox: mem.received, send: (msg: ClientMsg) => mem.push(msg) };
 }
+
+test('reader sessions inside a run worktree are linked when the run changes', async () => {
+  const worktree = join(dataDir, 'worktrees', 'test-run');
+  const cwd = join(worktree, 'src');
+  const readerId = 'claude:worktree-reader';
+  await mkdir(cwd, { recursive: true });
+  await put(join(paths(home).claudeProjects, 'demo', 'worktree-reader.jsonl'), row('worktree prompt', new Date(), cwd));
+  const started = await startHub();
+  const agents = createAgentRepo(started['db']!);
+  const runId = 'test-run';
+  agents.insert({ id: runId, parentId: 'parent', workspaceId: 'workspace', task: 'Edit', state: 'starting', now: 1,
+    role: { id: 'role', name: 'editor', provider: 'claude', effort: null, model: null, instructions: '',
+      allowedTools: null, permissionMode: 'ask', workingFolder: 'worktree', appearanceId: null } });
+
+  const client = await connect();
+  const initial = (await client.next('snapshot')).sessions.find(session => session.id === readerId);
+  expect(initial).toBeDefined();
+  expect(initial?.agentRunId).toBeUndefined();
+
+  agents.update(runId, { worktreePath: worktree });
+  started['manager']!['publishAgentRun']('parent', runId);
+  expect(await client.next('session')).toMatchObject({ session: { id: readerId, agentRunId: runId } });
+  expect((await (await connect()).next('snapshot')).sessions)
+    .toContainEqual(expect.objectContaining({ id: readerId, agentRunId: runId }));
+
+  agents.update(runId, { worktreePath: null });
+  started['manager']!['publishAgentRun']('parent', runId);
+  const unlinked = await client.next('session');
+  expect(unlinked.session.id).toBe(readerId);
+  expect(unlinked.session.agentRunId).toBeUndefined();
+});
 
 test('worktree review controls validate requests and expose only stable errors', async () => {
   await startHub();
@@ -827,6 +858,50 @@ test('workspace commands validate and broadcast', async () => {
   expect(archivingOpen.error).toBe('busy');
   expect(await waitCtl(client, s => s.id === sessionId)).toMatchObject({ workspaceId });
 });
+
+test('publishes cached worktree availability and refreshes it on workspace selection', async () => {
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=', ...args], {
+    cwd, timeout: 5000, windowsHide: true,
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key))),
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'no-config'), GIT_TERMINAL_PROMPT: '0' },
+  });
+  const plain = join(home, 'plain');
+  const bare = join(home, 'bare');
+  const unborn = join(home, 'unborn');
+  const checkout = join(home, 'checkout');
+  for (const folder of [plain, bare, unborn, checkout]) await mkdir(folder);
+  git(bare, 'init', '--bare', '--initial-branch=main');
+  git(unborn, 'init', '--initial-branch=main');
+  git(checkout, 'init', '--initial-branch=main');
+  const commit = (cwd: string) => git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'Base');
+  commit(checkout);
+
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  const expected: Pick<Workspace, 'id' | 'path' | 'worktreeAvailable'>[] = [];
+  let requestId = 0;
+  for (const [path, worktreeAvailable] of [[plain, false], [bare, false], [unborn, false], [checkout, true]] as const) {
+    client.send({ type: 'ctlWorkspaceAdd', requestId: ++requestId, path });
+    const added = await client.next('ctlReply');
+    expect(added.ok).toBe(true);
+    expected.push({ id: added.workspaceId!, path, worktreeAvailable });
+  }
+  const [initial] = (await client.next('workspaces')).workspaces;
+  expect(initial.worktreeAvailable).toBeUndefined();
+  const lastWorkspaces = () => client.inbox.findLast(message => message.type === 'workspaces')?.workspaces;
+  await vi.waitFor(() => {
+    expect(lastWorkspaces()).toEqual(expect.arrayContaining(expected.map(workspace => expect.objectContaining(workspace))));
+  });
+
+  commit(unborn);
+  const refreshed = { ...expected[2], worktreeAvailable: true };
+  client.send({ type: 'refreshWorktreeAvailability', workspaceId: refreshed.id });
+  await vi.waitFor(() => expect(lastWorkspaces()).toContainEqual(expect.objectContaining(refreshed)));
+  client.send({ type: 'ctlWorkspaceList', requestId: ++requestId });
+  expect((await client.next('ctlReply')).workspaces).toContainEqual(expect.objectContaining(refreshed));
+  expect((await (await connect()).next('snapshot')).workspaces).toContainEqual(expect.objectContaining(refreshed));
+}, 10_000);
 
 test('a workspace mutation succeeds when publication fails after commit', async () => {
   const started = await startHub();

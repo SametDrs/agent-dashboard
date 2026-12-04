@@ -1,4 +1,4 @@
-import type { Agent, AgentRunView, ControlledSession } from '@shared/types';
+import type { Agent, AgentRunView, ControlledSession, Session } from '@shared/types';
 import { useT } from '../i18n';
 import { providerName } from './SessionGrid';
 import { canReviewWorktree } from './WorktreeReview';
@@ -11,10 +11,12 @@ interface ChildAgentTreeProps {
   selectedId: string;
   onChild: (id: string) => void;
   onNative: (id: string) => void;
+  readers?: readonly Session[];
+  onReader?: (id: string) => void;
   onReview?: (agentId: string) => void;
 }
 
-export function ChildAgentTree({ parent, runs, children, native, selectedId, onChild, onNative, onReview }: ChildAgentTreeProps) {
+export function ChildAgentTree({ parent, runs, children, native, selectedId, onChild, onNative, readers, onReader, onReview }: ChildAgentTreeProps) {
   const t = useT();
   const ownedRuns = runs.filter(run => run.parentId === parent.id);
   const ownedChildren = children.filter(child => child.parentId === parent.id);
@@ -40,6 +42,10 @@ export function ChildAgentTree({ parent, runs, children, native, selectedId, onC
             <span>{state}</span>
           </div>
           {run.taskPreview && <p>{run.taskPreview}</p>}
+          {onReader && readers?.filter(reader => reader.agentRunId === run.id).map(reader =>
+            <button key={reader.id} type="button" className="btn" onClick={() => onReader(reader.id)}>
+              {reader.project || t('role.childSession')}
+            </button>)}
           {run.error && <p className="cerr">{t(`role.failure.${run.error}`)}</p>}
           {onReview && canReviewWorktree(run) && <button type="button" className="btn" onClick={() => onReview(run.id)}>
             {t('worktree.review')}

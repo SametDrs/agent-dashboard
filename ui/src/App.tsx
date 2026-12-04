@@ -14,6 +14,7 @@ import { parseComposerCommand } from './components/Composer';
 import { ComposerStateContext, useComposerState, useExternalActions, type ExternalActions, type ExternalSource } from './components/composerState';
 import { NewSession } from './components/NewSession';
 import { RoleLauncher } from './components/RoleLauncher';
+import { WorkspaceWorktreeContext } from './components/RoleSettings';
 import { Settings } from './components/Settings';
 import { PendingBadge, Sidebar } from './components/Sidebar';
 import { ExternalResumeConfirm, ExternalSessionActions, Terminal, type TerminalTab, type TerminalTarget } from './components/Terminal';
@@ -23,7 +24,7 @@ import { WorkspaceHistory } from './components/WorkspaceHistory';
 import { canReviewWorktree, WorktreeReview } from './components/WorktreeReview';
 import { Mascot } from './mascots';
 import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
-import { onEvent, onHandoffDone, useCore } from './coreStore';
+import { onEvent, onHandoffDone, send, useCore } from './coreStore';
 import { LanguageContext, useT } from './i18n';
 import type { T } from './i18n';
 import { eventMessage } from './i18n/eventText';
@@ -58,7 +59,12 @@ function sessionEntries(sessions: Session[], agents: Agent[], projectsRoot: stri
   };
   const entries = new Map<string, SessionEntry>();
   const workspaces = new Map<string, string>();
+  const worktreeSessions = new Set<string>();
   for (const session of sessions) {
+    if (session.agentRunId) {
+      worktreeSessions.add(session.id);
+      continue;
+    }
     if (!isInsideProjects(session.cwd || session.workspace)) continue;
     entries.set(session.id, { session, agents: [] });
     if (session.cwd && session.workspace) {
@@ -68,6 +74,7 @@ function sessionEntries(sessions: Session[], agents: Agent[], projectsRoot: stri
 
   const unmatched = new Map<string, SessionEntry>();
   for (const agent of agents) {
+    if (worktreeSessions.has(agent.id)) continue;
     if (agent.sessionId !== null) {
       entries.get(agent.sessionId)?.agents.push(agent);
       continue;
@@ -267,6 +274,8 @@ function AppBody() {
     return readers.filter(entry => !links.has(entry.session.id) && !nativeIds.has(entry.session.id));
   }, [readers, links, nativeChildren]);
   const sessionsById = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions]);
+  const worktreeReaders = useMemo(() => sessions.filter(session => session.agentRunId && enabledProviders[session.provider] !== false),
+    [sessions, enabledProviders]);
   const day = localDay(now);
   const selected = active.find(entry => entry.session.id === selectedId);
   const usage = daily.find(row => row.day === day);
@@ -335,6 +344,7 @@ function AppBody() {
     setSelectedId(id);
   }
   function pickWorkspace(id: string) {
+    if (connected && id === workspaceId) send({ type: 'refreshWorktreeAvailability', workspaceId: id });
     external.leave();
     endedChat.current = null;
     if (id !== workspaceId) visibleChat.current = { id: null };
@@ -374,6 +384,10 @@ function AppBody() {
     setRequestedTab({ type: 'session', id, requestEpoch: snapshotEpoch, resume });
     closeDialog();
   }
+
+  useEffect(() => {
+    if (connected && workspaceId) send({ type: 'refreshWorktreeAvailability', workspaceId });
+  }, [connected, workspaceId]);
 
   useLayoutEffect(() => { endedChat.current = null; }, [snapshotEpoch, connected]);
   useLayoutEffect(() => {
@@ -612,6 +626,7 @@ function AppBody() {
               }}>
               {chatRoot && <ChildAgentTree parent={chatRoot} runs={agentRuns} children={visibleSessions} native={nativeChildren}
                 selectedId={chatId} onChild={pickSession} onReview={id => changeDialog({ type: 'worktree', id })}
+                readers={worktreeReaders} onReader={id => changeDialog({ type: 'session', id, tab: 'conv', parentId: chatRoot.id })}
                 onNative={id => changeDialog({ type: 'agent', id, tab: 'conv', parentId: chatRoot.id })} />}
             </ChatView>
           </ComposerStateContext.Provider>}
@@ -633,8 +648,10 @@ function AppBody() {
       </main>
       {!staleDialog && target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab}
         onClose={closeDialog} externalActions={readerActions(terminalSession)} />}
-      {dialog?.type === 'settings' && <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
-        roles={roles} onClose={closeDialog} onUsage={() => changeDialog({ type: 'usage' })} />}
+      {dialog?.type === 'settings' && <WorkspaceWorktreeContext.Provider value={workspace?.worktreeAvailable}>
+        <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
+          roles={roles} onClose={closeDialog} onUsage={() => changeDialog({ type: 'usage' })} />
+      </WorkspaceWorktreeContext.Provider>}
       {dialog?.type === 'new' && <NewSession connected={connected} providers={providerInfo} enabledProviders={enabledProviders} initialCwd={dialog.initialCwd}
         onClose={closeDialog} onSettings={openSettings} onCreated={selectSessionFromDialog} />}
       {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}

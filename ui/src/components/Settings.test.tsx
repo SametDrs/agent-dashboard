@@ -7,6 +7,7 @@ import { request, send } from '../coreStore';
 import { LanguageContext } from '../i18n';
 import { Settings } from './Settings';
 import { RoleLauncher } from './RoleLauncher';
+import { WorkspaceWorktreeContext } from './RoleSettings';
 
 vi.mock('../coreStore', () => ({ send: vi.fn(), request: vi.fn(async () => ({ type: 'ctlReply', requestId: 1, ok: true })) }));
 
@@ -23,6 +24,25 @@ function editRoot(value: string) {
 }
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.useRealTimers(); });
+
+test('worktree hint needs a checkout context', () => {
+  const roles: RoleView[] = [activeRole, { ...activeRole, id: 'r2', name: 'coder', workingFolder: 'worktree' }];
+  const hint = 'Separate worktrees require a Git checkout with a commit.';
+  const view = render(<Settings {...props} settings={snapshot} roles={roles} />);
+  expect(screen.queryByText(hint)).toBeNull();
+
+  view.rerender(<WorkspaceWorktreeContext.Provider value={false}>
+    <Settings {...props} settings={snapshot} roles={roles} />
+  </WorkspaceWorktreeContext.Provider>);
+  const coder = screen.getByRole('button', { name: 'Edit coder' }).closest('li')!;
+  expect(within(coder).getByText(hint)).toBeTruthy();
+  expect(screen.getAllByText(hint)).toHaveLength(1);
+
+  view.rerender(<WorkspaceWorktreeContext.Provider value={true}>
+    <Settings {...props} settings={snapshot} roles={roles} />
+  </WorkspaceWorktreeContext.Provider>);
+  expect(screen.queryByText(hint)).toBeNull();
+});
 
 test.each([
   ['missing', 'This role no longer exists.'],

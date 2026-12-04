@@ -2,6 +2,15 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 6 Task 1: phase 5 smoke follow-ups
+
+- Plan written: `docs/superpowers/plans/2026-12-04-v2-phase6-layout.md` (6 tasks, dockview 8.11.1).
+- Writer: Codex Sol high (two runs; the first was blocked by the file list). No separate review (not critical); covered by the phase-end review.
+- Reader sessions inside an agent worktree get `agentRunId` (core `createWorktreeSessionLinker`, re-linked on run changes); the sidebar skips them and the child tree lists them.
+- Core sends `Workspace.worktreeAvailable` (cached async git check, refreshed on add/select via `refreshWorktreeAvailability`); Role settings show the worktree hint only when it is `false`.
+- The "unassigned" smoke finding was spec behavior: the Codex child wrote the file with a PowerShell `Set-Content` shell command, and spec §5 keeps shell changes unassigned. Shell-command parsing was rejected as fragile. The review now shows "Changes by {role}" and "Changes without an edit event" (with diffs and an explanatory note).
+- Tests: targeted vitest 229 passed (linking, agentWorktree, hub, App, Settings), `tsc -b` clean.
+
 ## 2026-12-04 — Phase 5 end: real-CLI smoke and push to main
 
 - Smoke: untracked `e2e/zz-smoke-p5-real.spec.ts` (written by Codex Sol medium, run by the manager), real CLIs, temp userData and folders.

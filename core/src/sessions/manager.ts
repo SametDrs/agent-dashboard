@@ -64,6 +64,7 @@ export interface SessionManagerOptions {
   nativeSubagents?: () => boolean;
   agentRunChanged?: (agent: AgentRunView) => void;
   workspaceChanged: () => void;
+  worktreeAvailabilityChanged?: (workspaceKey: string) => void;
   /** Per provider: an adapter, or a function resolving one at create/resume time (null = binary not found). */
   adapters: Record<Provider, AdapterSource>;
   now?: () => number;
@@ -510,6 +511,7 @@ export class SessionManager {
       await this.worktrees.sweep();
       for (const run of this.opts.agents?.allocatingWorktrees() ?? []) {
         await this.undoWorktreeAllocation(run.id, run.worktree!);
+        this.publishAgentRun(run.parentId, run.id);
       }
     } catch { this.log('worktree startup cleanup failed'); }
   }
@@ -521,17 +523,26 @@ export class SessionManager {
     } catch { this.log('worktree allocation cleanup failed'); }
   }
 
-  private checkWorktreeAvailability(workspace: string): Promise<boolean> {
-    if (!this.worktrees) return Promise.resolve(false);
-    const active = this.worktreeAvailability.get(workspace);
+  cachedWorktreeAvailability(workspace: string): boolean | undefined {
+    const folder = normalizeWorkspacePath(workspace);
+    return folder ? this.worktreeAvailability.get(folder.key)?.available : false;
+  }
+
+  checkWorktreeAvailability(workspace: string): Promise<boolean> {
+    const folder = normalizeWorkspacePath(workspace);
+    if (!this.worktrees || !folder) return Promise.resolve(false);
+    const active = this.worktreeAvailability.get(folder.key);
     if (active?.checking) return active.checking;
     const entry = active ?? {};
-    entry.checking = this.worktrees.available(workspace).then(available => {
+    entry.checking = this.worktrees.available(folder.path).then(available => {
+      const changed = entry.available !== available;
       entry.available = available;
       delete entry.checking;
+      if (changed && !this.closed) this.safe('publish worktree availability', () =>
+        this.opts.worktreeAvailabilityChanged?.(folder.key));
       return available;
     });
-    this.worktreeAvailability.set(workspace, entry);
+    this.worktreeAvailability.set(folder.key, entry);
     return entry.checking;
   }
 
@@ -1045,7 +1056,7 @@ export class SessionManager {
 
   requestRoleSpawn(caller: SpawnCaller, name: string, task: string): SpawnAccepted | SpawnRejected {
     return this.reserveRoleSpawn(caller, name, task, workspace => {
-      const available = this.worktreeAvailability.get(workspace)?.available === true;
+      const available = this.cachedWorktreeAvailability(workspace) === true;
       void this.checkWorktreeAvailability(workspace);
       return available;
     });
@@ -1333,6 +1344,7 @@ export class SessionManager {
               allocated = metadata;
             }, parent.rec.cwd);
             cwd = tree.cwd;
+            this.publishAgentRun(child.parentId, id);
           } catch {
             return this.closed || signal.aborted ? fail('ended', 'cancelled') : fail('worktree-unavailable', 'worktree-unavailable');
           }

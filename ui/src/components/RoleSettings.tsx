@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { RoleInput, RoleView } from '@shared/types';
 import { request } from '../coreStore';
 import { useT } from '../i18n';
@@ -11,6 +11,8 @@ const newRole: RoleInput = {
   name: '', provider: 'claude', model: null, effort: null, instructions: '',
   permissionMode: 'ask', workingFolder: 'shared', appearanceId: null, allowedTools: null,
 };
+
+export const WorkspaceWorktreeContext = createContext<boolean | undefined>(undefined);
 
 function validRole({ name, model, effort, instructions, appearanceId, allowedTools }: RoleInput) {
   const noNul = (value: string) => !value.includes('\0');
@@ -25,13 +27,14 @@ function validRole({ name, model, effort, instructions, appearanceId, allowedToo
 
 export function RoleSettings({ roles, disabled }: { roles: RoleView[]; disabled: boolean }) {
   const t = useT();
+  const worktreeAvailable = useContext(WorkspaceWorktreeContext);
   const [editor, setEditor] = useState<{ id: string | null; role: RoleInput } | null>(null);
 
   return <section className="role-settings" aria-label={t('role.settings')}>
     <h5>{t('role.settings')}</h5>
     <ul className="role-list">
       {roles.map(({ id, inactiveReason, ...role }) => {
-        const reason = inactiveReason ?? (role.workingFolder === 'worktree' ? 'worktree-unavailable' : null);
+        const reason = inactiveReason ?? (worktreeAvailable === false && role.workingFolder === 'worktree' ? 'worktree-unavailable' : null);
         return <li key={id}>
           <div>
             <strong>{role.name}</strong> <span className="cmuted">{providerName[role.provider]}</span>

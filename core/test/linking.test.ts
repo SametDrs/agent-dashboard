@@ -1,9 +1,35 @@
 import { expect, test } from 'vitest';
-import { linkAgents } from '../src/linking';
+import * as linking from '../src/linking';
 import type { CliCall } from '../src/readers/claude';
+import type { Session } from '../../shared/types';
+
+const { linkAgents } = linking;
 
 const cwd = 'C:\\Users\\u\\projects\\demo';
 const start = Date.UTC(2026, 10, 26, 10);
+
+function reader(cwd: string): Session {
+  return { id: 'codex:reader', provider: 'codex', cwd, workspace: 'Reader', project: 'Project', model: null,
+    startedAt: start, active: true, endedAt: null, contextPct: null, tokens: null, agentIds: [] };
+}
+
+test('reader sessions inside an agent worktree belong to the run', () => {
+  const link = linking.createWorktreeSessionLinker([{ id: 'child-run', path: '/data/worktrees/run1' }], 'linux');
+  expect(link(reader('/data/worktrees/run1'))).toHaveProperty('agentRunId', 'child-run');
+  expect(link(reader('/data/worktrees/run1/sub'))).toHaveProperty('agentRunId', 'child-run');
+  expect(link(reader('/other/workspace'))).not.toHaveProperty('agentRunId');
+});
+
+test('prefix-sibling worktree path does not match', () => {
+  const link = linking.createWorktreeSessionLinker([{ id: 'child-run', path: '/data/worktrees/run1' }], 'linux');
+  expect(link(reader('/data/worktrees/run10/sub'))).not.toHaveProperty('agentRunId');
+});
+
+test('win32 case/separator variant matches', () => {
+  const link = linking.createWorktreeSessionLinker([{ id: 'child-run', path: 'C:\\AppData\\worktrees\\run1\\' }], 'win32');
+  expect(link(reader('c:/appdata/WORKTREES/Run1/Sub'))).toHaveProperty('agentRunId', 'child-run');
+  expect(link(reader('c:/appdata/WORKTREES/Run10/Sub'))).not.toHaveProperty('agentRunId');
+});
 
 function call(provider: CliCall['provider'], overrides: Partial<CliCall> = {}): CliCall {
   return { provider, ts: start, command: provider, resultSessionId: null, toolUseId: 'call', ...overrides };

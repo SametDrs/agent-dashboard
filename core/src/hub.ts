@@ -1,10 +1,11 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import type { ChatItem, ConvLine, CtlError, Provider, ProviderInfo, RoleView, ServerMsg, ServerSettings } from '../../shared/types';
+import type { AgentRunView, ChatItem, ConvLine, CtlError, Provider, ProviderInfo, RoleView, ServerMsg, ServerSettings, Workspace } from '../../shared/types';
 import { AgyUsagePoller, runAgyUsage } from './agyUsage';
 import { installBridge, uninstallBridge } from './bridge/statusline';
 import { DailyTokens } from './daily';
 import { openAppDb, type AppDb } from './db';
+import { createWorktreeSessionLinker } from './linking';
 import { startSessionMcpServer, type SessionMcpServer } from './mcp/server';
 import { registerAgentTools } from './mcp/tools';
 import { paths, type Paths } from './paths';
@@ -24,7 +25,7 @@ import { createSessionRepo } from './sessions/repo';
 import { loadSettings, parseSettings, saveSettings } from './settings';
 import { Store } from './store';
 import { DashboardWatcher, localDay } from './watcher';
-import { existingWorkspacePath } from './workspaces/path';
+import { existingWorkspacePath, normalizeWorkspacePath } from './workspaces/path';
 import { createWorkspaceRepo, type WorkspaceRepo } from './workspaces/repo';
 
 export interface CoreClient {
@@ -95,6 +96,8 @@ export class CoreHub {
   private bridgeWanted = false;
   private db: AppDb | undefined;
   private workspaces: WorkspaceRepo | undefined;
+  private readonly worktreeRunPaths = new Map<string, string>();
+  private linkWorktreeSession = createWorktreeSessionLinker([]);
   private roles: RoleRepo | undefined;
   private daily: DailyTokens | undefined;
   private watcher: DashboardWatcher | undefined;
@@ -112,6 +115,12 @@ export class CoreHub {
     }
   };
 
+  private readonly publishStoreMessage = (message: ServerMsg) => {
+    if (message.type === 'session') {
+      this.broadcast({ type: 'session', session: this.linkWorktreeSession(message.session) });
+    } else this.broadcast(message);
+  };
+
   constructor(opts: HubOptions) {
     this.home = path.resolve(opts.home);
     this.dataDir = opts.dataDir;
@@ -126,7 +135,7 @@ export class CoreHub {
     };
     this.store = new Store(
       () => this.daily?.last7(localDay(Date.now())) ?? [], () => this.manager?.list() ?? [], () => this.providerInfos(),
-      () => this.workspaces?.list() ?? [], providers => this.roleViews(providers),
+      () => this.listWorkspaces(true), providers => this.roleViews(providers),
       () => this.manager?.listAgentRuns() ?? [],
     );
   }
@@ -150,7 +159,36 @@ export class CoreHub {
         if (!(error instanceof RangeError)) console.error('CoreHub:', error);
       }
     });
-    if (this.ready) this.send(client, this.store.snapshot());
+    if (this.ready) this.send(client, this.snapshot());
+  }
+
+  private snapshot(): Extract<ServerMsg, { type: 'snapshot' }> {
+    const snapshot = this.store.snapshot();
+    return { ...snapshot, sessions: snapshot.sessions.map(this.linkWorktreeSession) };
+  }
+
+  private rebuildWorktreeSessionLinker(): void {
+    this.linkWorktreeSession = createWorktreeSessionLinker(
+      Array.from(this.worktreeRunPaths, ([id, path]) => ({ id, path })),
+    );
+  }
+
+  private publishAgentRun(agent: AgentRunView, worktreePath: string | null): void {
+    const previousLinker = this.linkWorktreeSession;
+    const pathChanged = (this.worktreeRunPaths.get(agent.id) ?? null) !== worktreePath;
+    if (pathChanged) {
+      if (worktreePath) this.worktreeRunPaths.set(agent.id, worktreePath);
+      else this.worktreeRunPaths.delete(agent.id);
+      this.rebuildWorktreeSessionLinker();
+    }
+    this.broadcast({ type: 'agentRun', agent });
+    if (!pathChanged || !this.ready) return;
+    for (const session of this.store.snapshot().sessions) {
+      const linked = this.linkWorktreeSession(session);
+      if (linked.agentRunId !== previousLinker(session).agentRunId) {
+        this.broadcast({ type: 'session', session: linked });
+      }
+    }
   }
 
   clientCount(): number { return this.subscriptions.size; }
@@ -390,8 +428,25 @@ export class CoreHub {
     }
   };
 
+  private listWorkspaces(checkUnknown = false): Workspace[] {
+    return this.workspaces?.list().map(workspace => {
+      const available = this.manager?.cachedWorktreeAvailability(workspace.path);
+      if (available !== undefined) return { ...workspace, worktreeAvailable: available };
+      if (checkUnknown && !workspace.archived) void this.manager?.checkWorktreeAvailability(workspace.path);
+      return workspace;
+    }) ?? [];
+  }
+
   private publishWorkspaces = () => {
-    this.broadcast({ type: 'workspaces', workspaces: this.workspaces!.list() });
+    if (this.ready) this.broadcast({ type: 'workspaces', workspaces: this.listWorkspaces(true) });
+  };
+
+  private publishWorktreeAvailability = (workspaceKey: string) => {
+    if (!this.ready) return;
+    const workspaces = this.listWorkspaces();
+    if (workspaces.some(workspace => !workspace.archived && normalizeWorkspacePath(workspace.path)?.key === workspaceKey)) {
+      this.broadcast({ type: 'workspaces', workspaces });
+    }
   };
 
   private workspaceReply(msg: WorkspaceCommand): Extract<ServerMsg, { type: 'ctlReply' }> {
@@ -401,10 +456,10 @@ export class CoreHub {
     try {
       switch (msg.type) {
         case 'ctlWorkspaceList':
-          return { ...reply, ok: true, workspaces: repo.list() };
+          return { ...reply, ok: true, workspaces: this.listWorkspaces() };
         case 'ctlWorkspaceRecent':
           // The repository orders by lastUsedAt descending, then id ascending.
-          return { ...reply, ok: true, recentFolders: repo.list().slice(0, recentFolderLimit) };
+          return { ...reply, ok: true, recentFolders: this.listWorkspaces().slice(0, recentFolderLimit) };
         case 'ctlWorkspaceHistory': {
           const workspace = repo.get(msg.workspaceId);
           if (!workspace || workspace.archived) return { ...reply, ok: false, error: 'unknown-workspace' };
@@ -415,7 +470,9 @@ export class CoreHub {
         case 'ctlWorkspaceAdd': {
           const folder = existingWorkspacePath(msg.path);
           if (!folder) return { ...reply, ok: false, error: 'invalid-cwd' };
-          workspaceId = repo.upsert(folder, Date.now()).id;
+          const workspace = repo.upsert(folder, Date.now());
+          workspaceId = workspace.id;
+          void this.manager?.checkWorktreeAvailability(workspace.path);
           break;
         }
         case 'ctlWorkspaceRename': {
@@ -630,6 +687,9 @@ export class CoreHub {
       if (this.settings?.enabledProviders.agy) void this.agyPolling?.poller.refresh().catch(error => console.error('agy:', error));
     } else if (msg.type === 'refreshProviders') {
       this.refreshProviderBinaries();
+    } else if (msg.type === 'refreshWorktreeAvailability' && 'workspaceId' in msg && typeof msg.workspaceId === 'string') {
+      const workspace = this.workspaces?.get(msg.workspaceId);
+      if (workspace && !workspace.archived) void this.manager?.checkWorktreeAvailability(workspace.path);
     } else if (msg.type === 'settings' && 'settings' in msg) {
       const next = parseSettings(msg.settings, 'reject');
       this.bridgeWanted = next.statuslineBridge;
@@ -665,18 +725,20 @@ export class CoreHub {
     this.roles = createRoleRepo(this.db);
     this.settings = loadSettings(this.db);
     this.bridgeWanted = this.settings.statuslineBridge;
+    const agents = createAgentRepo(this.db);
     const manager = this.manager = new SessionManager({
       repo: createSessionRepo(this.db),
       dataDir: this.dataDir,
-      agents: createAgentRepo(this.db),
+      agents,
       roles: () => this.roleViews(),
       spawnSettings: () => this.settings!,
       issueMcpLease: (parentId, generation) => this.mcp?.issue(parentId, generation),
       mcpAvailable: () => this.mcp !== undefined,
       nativeSubagents: () => this.settings!.nativeSubagents,
-      agentRunChanged: agent => this.broadcast({ type: 'agentRun', agent }),
+      agentRunChanged: agent => this.publishAgentRun(agent, agents.get(agent.id)?.worktreePath ?? null),
       workspaces: this.workspaces,
       workspaceChanged: this.publishWorkspaces,
+      worktreeAvailabilityChanged: this.publishWorktreeAvailability,
       adapters: { claude: () => this.adapterFor('claude'), codex: () => this.adapterFor('codex'), agy: () => this.adapterFor('agy') },
       publish: session => this.broadcast({ type: 'ctl', session }),
       chat: this.pushChat,
@@ -687,6 +749,11 @@ export class CoreHub {
     });
     manager.setEnabledProviders(this.settings.enabledProviders);
     manager.load();
+    for (const { id } of agents.list()) {
+      const worktree = agents.get(id)?.worktreePath;
+      if (worktree) this.worktreeRunPaths.set(id, worktree);
+    }
+    this.rebuildWorktreeSessionLinker();
     signal.throwIfAborted();
     const mcp = await startSessionMcpServer((server, parentId, generation, leaseSignal) => {
       registerAgentTools(server, manager, { parentId, generation }, leaseSignal);
@@ -711,9 +778,9 @@ export class CoreHub {
       sources.publishDaily();
       this.agyPolling?.poller.setAgyRunning(sources.agyRunning(this.settings!.stuckMinutes));
     }, 5000);
-    this.store.on('msg', this.broadcast);
+    this.store.on('msg', this.publishStoreMessage);
     this.ready = true;
-    const snapshot = this.store.snapshot();
+    const snapshot = this.snapshot();
     for (const client of [...this.subscriptions.keys()]) this.send(client, snapshot);
     this.syncBridge();
   }
@@ -734,7 +801,7 @@ export class CoreHub {
     await this.starting?.catch(() => {});
     if (this.manager !== manager) await attempt(() => this.manager?.closeAll());
     clearInterval(this.tick);
-    this.store.off('msg', this.broadcast);
+    this.store.off('msg', this.publishStoreMessage);
     // Restore the user's statusline first, once any pending install has finished.
     await this.bridgeOps;
     if (this.owner) {

@@ -1,6 +1,7 @@
-import { win32 } from 'node:path';
-import type { Agent } from '../../shared/types';
+import { posix, win32 } from 'node:path';
+import type { Agent, Session } from '../../shared/types';
 import type { CliCall } from './readers/claude';
+import { normalizeWorkspacePath } from './workspaces/path';
 
 interface LinkingInput {
   claude: { sessionId: string; cwd: string; calls: CliCall[] }[];
@@ -11,6 +12,27 @@ interface LinkingInput {
 type AgentLink = Pick<Agent, 'sessionId' | 'link'> & { isSubagent: boolean };
 
 const LINK_WINDOW_MS = 120_000;
+
+export function createWorktreeSessionLinker(runs: readonly { id: string; path: string }[], platform = process.platform) {
+  const paths = platform === 'win32' ? win32 : posix;
+  const owners = new Map<string, string | null>();
+  for (const run of runs) {
+    const worktree = normalizeWorkspacePath(run.path, platform);
+    if (worktree) owners.set(worktree.key, owners.has(worktree.key) ? null : run.id);
+  }
+
+  return (session: Session): Session => {
+    let folder = normalizeWorkspacePath(session.cwd, platform)?.key;
+    while (folder) {
+      const owner = owners.get(folder);
+      if (owner !== undefined) return owner === null ? session : { ...session, agentRunId: owner };
+      const parent = paths.dirname(folder);
+      if (parent === folder) break;
+      folder = parent;
+    }
+    return session;
+  };
+}
 
 function normalizeCwd(cwd: string): string {
   return win32.normalize(cwd).replace(/\\$/, '').toLowerCase();

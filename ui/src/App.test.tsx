@@ -39,6 +39,25 @@ const secondWorkspace: Workspace = { ...firstWorkspace, id: 'w2', path: '/work/s
 const bypassRole: RoleView = { id: 'r1', name: 'editor', provider: 'codex', model: null, effort: null, instructions: '',
   permissionMode: 'bypass', allowedTools: null, workingFolder: 'shared', appearanceId: null, inactiveReason: null };
 
+test('worktree child folders never create a sidebar group', () => {
+  const parent = controlledWith('parent', 'Parent', []);
+  const run: AgentRunView = { id: 'child-run', parentId: parent.id, roleId: 'role', role: 'coder', provider: 'codex',
+    taskPreview: 'Write smoke.txt', workspaceId: firstWorkspace.id, sessionId: null, state: 'completed', error: null,
+    result: null, updatedAt: 1, worktree: 'review' };
+  const workspace = 'C:/data/worktrees';
+  const child = { ...session('Worktree transcript', `${workspace}/run1`, { workspace }), agentRunId: run.id };
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings: { ...settings, projectsRoot: '' },
+    sessions: [child, session('Other project', 'C:/work/other', { workspace: 'C:/work' })],
+    workspaces: [firstWorkspace], controlled: [parent], agentRuns: [run] });
+  const { container } = render(<App />);
+  const sidebar = within(container.querySelector('aside')!);
+  expect(sidebar.queryByRole('button', { name: /data\/worktrees/ })).toBeNull();
+  expect(sidebar.getByText('Other project')).toBeTruthy();
+  const tree = within(screen.getByRole('region', { name: 'Child agents' }));
+  fireEvent.click(tree.getByRole('button', { name: 'Worktree transcript' }));
+  expect(screen.getByRole('dialog')).toBeTruthy();
+});
+
 test('reviews a child patch explicitly and displays conflicts without closing review', async () => {
   const parent = controlledWith('parent', 'Parent', []);
   const revision = 'a'.repeat(64);
@@ -52,7 +71,7 @@ test('reviews a child patch explicitly and displays conflicts without closing re
   } }).mockResolvedValueOnce({ type: 'ctlReply', requestId: 31, ok: false, error: 'worktree-conflict', conflictPaths: ['guide.txt'] });
   fireEvent.click(render(<App />).getByRole('button', { name: 'Review changes' }));
   const dialog = within(await screen.findByRole('dialog', { name: 'Review worktree changes' }));
-  expect(await dialog.findByText('Unassigned changes')).toBeTruthy();
+  expect(await dialog.findByText('Changes without an edit event')).toBeTruthy();
   expect(requestWorktree).toHaveBeenCalledTimes(1);
   fireEvent.click(dialog.getByRole('button', { name: 'Merge changes' }));
   expect(await dialog.findByText('Changes conflict with the original checkout.')).toBeTruthy();
@@ -95,6 +114,27 @@ const reviewRun: AgentRunView = { id: 'agent', parentId: 'ended-parent', roleId:
   result: null, updatedAt: 1, worktree: 'review' };
 const reviewRevision = 'a'.repeat(64);
 const reviewPreview = { revision: reviewRevision, files: [], unassigned: [], truncated: false };
+
+test('confirmed child edits are attributed in the worktree preview', async () => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings,
+    workspaces: [firstWorkspace], agentRuns: [{ ...reviewRun, role: 'coder' }] });
+  vi.mocked(requestWorktree).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: true, preview: {
+    ...reviewPreview, unassigned: ['shell.txt'], files: [
+      { path: 'edited.txt', added: 1, removed: 0, unified: '+An edit' },
+      { path: 'shell.txt', added: 1, removed: 0, unified: '+A shell change' },
+    ],
+  } });
+  fireEvent.click(render(<App />).getByRole('button', { name: 'Review changes' }));
+  const attributed = within(await screen.findByRole('region', { name: 'Changes by coder' }));
+  const unassigned = within(screen.getByRole('region', { name: 'Changes without an edit event' }));
+  expect(attributed.getByText('edited.txt')).toBeTruthy();
+  expect(attributed.getByText('+An edit')).toBeTruthy();
+  expect(attributed.queryByText('shell.txt')).toBeNull();
+  expect(unassigned.getByText('shell.txt')).toBeTruthy();
+  expect(unassigned.getByText('+A shell change')).toBeTruthy();
+  expect(unassigned.queryByText('edited.txt')).toBeNull();
+  expect(unassigned.getByText('Made in this worktree, for example by a shell command. Review them before merging.')).toBeTruthy();
+});
 
 test.each(['cleanup-merge', 'cleanup-discard'] as const)('retries %s without fetching a patch', async worktree => {
   vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings,

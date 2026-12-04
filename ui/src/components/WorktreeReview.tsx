@@ -72,6 +72,11 @@ export function WorktreeReview({ run, connected, onClose, onBusyChange }: {
   const canResolve = connected && !busy && !loading && !partial;
   const canDiscard = canResolve && (!!preview || previewUnavailable);
   const canMerge = canResolve && !!preview && !preview.truncated && !preview.submodulePaths?.length;
+  const unassigned = new Set(preview?.unassigned);
+  const attributedFiles = preview?.files.filter(file => !unassigned.has(file.path)) ?? [];
+  const unassignedFiles = preview?.files.filter(file => unassigned.has(file.path)) ?? [];
+  const listedFiles = new Set(unassignedFiles.map(file => file.path));
+  const pathsWithoutDiff = preview?.unassigned.filter(file => !listedFiles.has(file)) ?? [];
 
   async function resolve(action: WorktreeAction) {
     if (resolving.current || !(cleanupAction ? canResolve : action === 'merge' ? canMerge : canDiscard)) return;
@@ -130,13 +135,19 @@ export function WorktreeReview({ run, connected, onClose, onBusyChange }: {
         {error && <p className="cerr" role="alert">{error}</p>}
         {!!failure?.conflictPaths?.length && <ul>{failure.conflictPaths.map(file => <li key={file}>{file}</li>)}</ul>}
         {preview && !cleanupAction && <>
-          {preview.truncated ? <p>{t('worktree.truncated')}</p> :
-            <div style={preview.files.length ? { height: 'min(50vh, 500px)' } : undefined}><DiffView files={preview.files} /></div>}
-          {!!preview.unassigned.length && <>
+          {preview.truncated && <p>{t('worktree.truncated')}</p>}
+          {!preview.truncated && !preview.files.length && <DiffView files={preview.files} />}
+          {!!attributedFiles.length && <section aria-labelledby={title + '-attributed'}>
+            <h4 id={title + '-attributed'}>{t('worktree.attributed', { role: run.role })}</h4>
+            <div style={{ height: 'min(50vh, 500px)' }}><DiffView files={attributedFiles} /></div>
+          </section>}
+          {!!preview.unassigned.length && <section aria-labelledby={title + '-unassigned'}>
             {!!preview.submodulePaths?.length && <p role="status">{t('worktree.submodulePaths')}</p>}
-            <h4>{t('worktree.unassigned')}</h4>
-            <ul>{preview.unassigned.map(file => <li key={file}>{file}</li>)}</ul>
-          </>}
+            <h4 id={title + '-unassigned'}>{t('worktree.unassigned')}</h4>
+            <p style={{ color: 'var(--muted)' }}>{t('worktree.unassignedNote')}</p>
+            {!!unassignedFiles.length && <div style={{ height: 'min(50vh, 500px)' }}><DiffView files={unassignedFiles} /></div>}
+            {!!pathsWithoutDiff.length && <ul>{pathsWithoutDiff.map(file => <li key={file}>{file}</li>)}</ul>}
+          </section>}
         </>}
         {cleanupAction && <p>{t(cleanupAction === 'merge' ? 'worktree.merged' : 'worktree.discarded')}</p>}
         {confirmDiscard && <p>{t('worktree.confirmDiscard')}</p>}
