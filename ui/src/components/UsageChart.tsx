@@ -54,7 +54,7 @@ export function UsageChart({ daily, now }: { daily: DailyTokens[]; now: number }
           <div className="legend">
             {order.map(provider => <span key={provider}><i style={{ background: `var(--${provider})` }} />{providerName[provider]}</span>)}
           </div>
-          <button type="button" className="linkbtn" id="tvbtn" onClick={() => { setHover(null); setTableView(value => !value); }}>
+          <button type="button" className="linkbtn" onClick={() => { setHover(null); setTableView(value => !value); }}>
             {t(tableView ? 'usage.chart' : 'usage.table')}
           </button>
         </div>
@@ -115,7 +115,7 @@ export function UsageChart({ daily, now }: { daily: DailyTokens[]; now: number }
         )}
       </div>
       {hover && hovered && (
-        <div className="tip" id="tip" role="tooltip" style={{ left: hover.x, top: hover.y, opacity: 1 }}>
+        <div className="tip" role="tooltip" style={{ left: hover.x, top: hover.y, opacity: 1 }}>
           <div style={{ color: 'var(--muted)', marginBottom: 4 }}>{hovered.label}</div>
           {[...order].reverse().map(provider => (
             <div key={provider}><span><i style={{ background: colors[provider] }} />{providerName[provider]}</span><span>{shortTokens(hovered[provider])}</span></div>

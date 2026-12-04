@@ -74,7 +74,14 @@ export function sanitizeLayout(doc: unknown): LayoutDoc | null {
           if (typeof id !== 'string' || !panelIds.has(id) || Object.hasOwn(keptPanels, id)
             || !Object.hasOwn(panelStates, id)) continue;
           const panel = panelStates[id];
-          if (!isRecord(panel) || panel.id !== id) continue;
+          // The dock registers one content binding per ID and uses the built-in tab.
+          // Dockview also reads `view` before these fields, so reject that alternate format.
+          if (!isRecord(panel) || panel.id !== id || panel.contentComponent !== id
+            || panel.tabComponent !== undefined || panel.view !== undefined
+            || (panel.renderer !== undefined && panel.renderer !== 'onlyWhenVisible' && panel.renderer !== 'always')) {
+            treeChanged = true;
+            continue;
+          }
           views.push(id);
           keptPanels[id] = panel;
         }

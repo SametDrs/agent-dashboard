@@ -1,9 +1,9 @@
-import { useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import type { ApprovalAnswer, PendingApproval, Provider, Question } from '@shared/types';
 import { request } from '../coreStore';
 import { useT } from '../i18n';
 import { runCommand } from './ctlError';
-import type { Failure } from './ctlError';
+import { useApprovalState } from './approvalState';
 import { diffLineClass } from './DiffView';
 import { providerName } from './SessionGrid';
 import { BypassConfirm } from './BypassConfirm';
@@ -83,23 +83,26 @@ function Detail({ text }: { text: string }) {
 const maxText = 4000;
 const maxAnswers = 32;
 
-function QuestionForm({ approvalId, questions, onSubmit, disabled }: { approvalId: string; questions: Question[]; onSubmit: (answers: Record<string, string>) => void; disabled: boolean }) {
+function QuestionForm({ questions, onSubmit, draft }: { questions: Question[]; onSubmit: (answers: Record<string, string>) => void; draft: ReturnType<typeof useApprovalState> }) {
   const t = useT();
-  const [picked, setPicked] = useState<Record<string, string[]>>({});
-  const [other, setOther] = useState<Record<string, string>>({});
-  const otherFor = (q: Question) => q.allowOther ? (q.secret ? other[q.id] : other[q.id]?.trim()) : '';
-  const answerFor = (q: Question) => otherFor(q) || (picked[q.id] ?? []).join(', ');
+  const formId = useId();
+  const { picked, other, attempt } = draft.state;
+  const disabled = Boolean(attempt);
+  const otherFor = (q: Question) => q.allowOther ? (q.secret ? other.get(q.id) : other.get(q.id)?.trim()) : '';
+  const answerFor = (q: Question) => otherFor(q) || (picked.get(q.id) ?? []).join(', ');
   const complete = questions.every(q => answerFor(q) !== '');
   const valid = questions.length <= maxAnswers && questions.every(q => q.id.length <= maxText && answerFor(q).length <= maxText);
 
   function toggle(q: Question, label: string) {
-    setPicked(current => {
-      const now = current[q.id] ?? [];
+    draft.update(current => {
+      if (current.attempt) return current;
+      const now = current.picked.get(q.id) ?? [];
       const next = !q.multiSelect ? [label] : now.includes(label) ? now.filter(l => l !== label) : [...now, label];
-      return { ...current, [q.id]: next };
+      const other = new Map(current.other);
+      // Picking an option replaces a typed “Other” answer.
+      other.delete(q.id);
+      return { ...current, picked: new Map(current.picked).set(q.id, next), other };
     });
-    // A picked option replaces a typed "Other" answer, for single and multi select alike.
-    setOther(current => ({ ...current, [q.id]: '' }));
   }
 
   return (
@@ -109,16 +112,19 @@ function QuestionForm({ approvalId, questions, onSubmit, disabled }: { approvalI
           <legend>{q.header ? `${q.header}: ` : ''}{q.question}</legend>
           {q.options.map(option => (
             <label key={option.label} className="aopt" title={option.description ?? undefined}>
-              <input type={q.multiSelect ? 'checkbox' : 'radio'} name={`${approvalId}-q${index}`}
-                checked={(picked[q.id] ?? []).includes(option.label) && !otherFor(q)}
+              <input type={q.multiSelect ? 'checkbox' : 'radio'} name={`${formId}-q${index}`}
+                checked={(picked.get(q.id) ?? []).includes(option.label) && !otherFor(q)}
                 onChange={() => toggle(q, option.label)} />
               {option.label}
             </label>
           ))}
           {q.allowOther && (
             <input type={q.secret ? 'password' : 'text'} autoComplete={q.secret ? 'off' : undefined} spellCheck={q.secret ? false : undefined}
-              className="num wide" aria-label={t('approval.other')} placeholder={t('approval.other')} value={other[q.id] ?? ''}
-              onChange={event => { const text = event.currentTarget.value; setOther(current => ({ ...current, [q.id]: text })); }} />
+              className="num wide" aria-label={t('approval.other')} placeholder={t('approval.other')} value={other.get(q.id) ?? ''}
+              onChange={event => {
+                const text = event.currentTarget.value;
+                draft.update(current => current.attempt ? current : { ...current, other: new Map(current.other).set(q.id, text) });
+              }} />
           )}
         </fieldset>
       ))}
@@ -132,11 +138,10 @@ function QuestionForm({ approvalId, questions, onSubmit, disabled }: { approvalI
 /** One pending approval. The card disappears when core's ctl update drops it from `pending`. */
 export function ApprovalCard({ approval, provider }: { approval: PendingApproval; provider?: Provider }) {
   const t = useT();
-  const [busy, setBusy] = useState(false);
-  const [reason, setReason] = useState('');
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const draft = useApprovalState(approval);
+  const { reason, failure, attempt } = draft.state;
+  const busy = Boolean(attempt);
   const [confirmBypass, setConfirmBypass] = useState(false);
-  const answering = useRef(false);
   const { kind } = approval;
   const spawn = kind === 'spawn' ? approval.spawn : undefined;
   const questions = kind === 'question' ? (approval.questions ?? []) : [];
@@ -144,13 +149,12 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
   const edit = parseEdit(approval);
 
   async function answer(body: ApprovalAnswer) {
-    if (answering.current || (body.decision === 'deny' && reasonTooLong)) return;
-    answering.current = true;
-    setBusy(true);
-    setFailure(null);
+    if (draft.get().attempt || (body.decision === 'deny' && (body.message?.length ?? 0) > maxText)) return;
+    const attempt = Symbol();
+    draft.update(current => ({ ...current, attempt, failure: undefined }));
     const failed = await runCommand(() => request({ type: 'ctlApprove', sessionId: approval.sessionId, approvalId: approval.id, answer: body }), t);
     // On success stay disabled: the ctl update removes this card. A failed reply or a timeout re-enables it.
-    if (failed) { answering.current = false; setFailure(failed); setBusy(false); }
+    if (failed) draft.update(current => current.attempt === attempt ? { ...current, attempt: undefined, failure: failed } : current);
   }
 
   const reasonTooLong = reason.trim().length > maxText;
@@ -194,7 +198,7 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
       )}
       {kind === 'plan' && <Detail text={approval.detail} />}
       {kind === 'question' && (questions.length
-        ? <QuestionForm approvalId={approval.id} questions={questions} disabled={busy} onSubmit={answers => void answer({ decision: 'answer', answers })} />
+        ? <QuestionForm questions={questions} draft={draft} onSubmit={answers => void answer({ decision: 'answer', answers })} />
         : <div className="cline">{t('approval.noQuestions')}</div>)}
       {reasonTooLong && <div className="cerr" role="alert">{t('approval.tooLong', { max: maxText })}</div>}
       {failure && <div className="cerr" role="alert">{failure.text}</div>}
@@ -206,7 +210,10 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
         {kind === 'plan' && <button type="button" className="btn primary" disabled={busy} onClick={() => void answer({ decision: 'allow' })}>{t('approval.approvePlan')}</button>}
         {kind !== 'question' || !questions.length ? null : <span className="cspace" />}
         <input type="text" className="num wide reason" aria-label={t('approval.reason')} placeholder={t('approval.reason')} value={reason} disabled={busy}
-          onChange={event => setReason(event.currentTarget.value)} />
+          onChange={event => {
+            const reason = event.currentTarget.value;
+            draft.update(current => current.attempt ? current : { ...current, reason });
+          }} />
         <button type="button" className="btn btn-danger" disabled={busy || reasonTooLong} onClick={() => void deny()}>{kind === 'plan' ? t('approval.keepPlanning') : t('approval.deny')}</button>
       </div>
       {spawn?.bypass && confirmBypass && <BypassConfirm provider={spawn.provider} onCancel={() => setConfirmBypass(false)}

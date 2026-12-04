@@ -100,6 +100,15 @@ test('sanitizeLayout returns null for malformed input', () => {
   }
 });
 
+test.each([
+  { contentComponent: 'diff' }, { contentComponent: undefined }, { tabComponent: 'diff' },
+  { renderer: 'chat' }, { view: { content: { id: 'diff' } } },
+])('sanitizeLayout prunes an invalid panel binding %j', binding => {
+  const doc = layoutDoc(branch(leaf('first', ['chat', 'diff'])), ['chat', 'diff']);
+  Object.assign(doc.dock.panels.chat, binding);
+  expect(sanitizeLayout(doc)).toEqual(layoutDoc(branch(leaf('first', ['diff'])), ['diff']));
+});
+
 test('sanitize keeps a valid template doc unchanged', () => {
   const api = createDock();
   for (const id of ['mixed', 'office', 'simple'] as const) {

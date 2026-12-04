@@ -34,3 +34,12 @@ test('shows the hovered total and toggles a table with daily totals', () => {
   fireEvent.click(screen.getByRole('button', { name: 'chart' }));
   expect(screen.getByRole('img')).toBeTruthy();
 });
+
+test('two charts can show tooltips without duplicate IDs', () => {
+  const now = new Date(2026, 10, 26).getTime();
+  const { container } = render(<><UsageChart daily={daily} now={now} /><UsageChart daily={daily} now={now} /></>);
+  for (const chart of container.querySelectorAll('svg')) fireEvent.mouseMove(chart.querySelector('.hit')!);
+  expect(screen.getAllByRole('tooltip')).toHaveLength(2);
+  const ids = Array.from(container.querySelectorAll('[id]'), element => element.id);
+  expect(new Set(ids).size).toBe(ids.length);
+});

@@ -17,6 +17,7 @@ interface WorkspaceBarProps {
   connected: boolean;
   workspaceId: string | null;
   sessionId: string | null;
+  sessionPanelMounted: boolean;
   onWorkspace: (workspaceId: string) => void;
   onSession: (sessionId: string) => void;
   onNew: () => void;
@@ -40,7 +41,7 @@ function navigateTabs(event: KeyboardEvent<HTMLDivElement>) {
   tabs[next].focus();
 }
 
-export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChildren = [], enabledProviders, connected, workspaceId, sessionId,
+export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChildren = [], enabledProviders, connected, workspaceId, sessionId, sessionPanelMounted,
   onWorkspace, onSession, onNew, onHistory }: WorkspaceBarProps): React.JSX.Element {
   const t = useT();
   const [editor, setEditor] = useState<WorkspaceEditor | null>(null);
@@ -202,7 +203,7 @@ export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChild
             const childLabel = children && [t('workspace.runningChildren', { n: children.running }),
               children.pending ? t('workspace.childPending') : ''].filter(Boolean).join(' · ');
             return <button type="button" role="tab" className="workspace-tab" key={item.id} id={`workspace-session-${item.id}`}
-              aria-selected={selected} aria-controls={sessionId === null ? undefined : 'workspace-session-panel'}
+              aria-selected={selected} aria-controls={selected && sessionPanelMounted ? 'workspace-session-panel' : undefined}
               tabIndex={selected || (sessionId === null && index === 0) ? 0 : -1}
               aria-label={`${title} · ${providerName[item.provider]} · ${status}${childLabel ? ` · ${childLabel}` : ''}${pendingLabel(pending)}`}
               title={title} onClick={() => onSession(item.id)}>

@@ -8,6 +8,7 @@ import { controlledLinks, projectName, workspaceKey } from './components/Session
 import type { SessionEntry } from './components/SessionGrid';
 import { parseComposerCommand } from './components/Composer';
 import { ComposerStateContext, useComposerState, useExternalActions, type ExternalActions, type ExternalSource } from './components/composerState';
+import { ApprovalStateContext, useApprovalStore } from './components/approvalState';
 import { NewSession } from './components/NewSession';
 import { RoleLauncher } from './components/RoleLauncher';
 import { WorkspaceWorktreeContext } from './components/RoleSettings';
@@ -189,6 +190,11 @@ function AppBody() {
   const [now, setNow] = useState(Date.now);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [approvalToShow, setApprovalToShow] = useState<DockView['approvalToShow']>(null);
+  const [chatPanelMounted, setChatPanelMounted] = useState(false);
+  const approvalStore = useApprovalStore(controlled);
+  const approvalShown = useCallback((reveal: NonNullable<DockView['approvalToShow']>) => {
+    setApprovalToShow(current => current === reveal ? null : current);
+  }, []);
   const dock = useRef<DockHandle>();
   const firstDockDoc = useRef('');
   const lastDockDoc = useRef('');
@@ -705,7 +711,7 @@ function AppBody() {
   const limitCards = { limits, now, threshold, agyIntervalMin: settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin,
     connected, claudeActive, codexActive, enabledProviders };
   const dockView: DockView = {
-    chatId, activeSessionId, chatSession, chatRoot, approvalToShow, selected, active, links, today, workspaces,
+    chatId, activeSessionId, chatSession, chatRoot, approvalToShow, approvalShown, setChatPanelMounted, selected, active, links, today, workspaces,
     visibleSessions, nativeChildren, worktreeReaders, agentRuns, orphanedReviews, limitCards, daily, snapshotEpoch,
     readerActions: readerActions(dialog || selected?.virtual ? undefined : selected?.session),
     terminalTargetId: !staleDialog && dialog && 'tab' in dialog ? target?.id : undefined,
@@ -721,7 +727,7 @@ function AppBody() {
           <div className="dashboard-top">
             <WorkspaceBar workspaces={workspaces} sessions={visibleSessions} connected={connected}
               agentRuns={agentRuns} nativeChildren={nativeChildren} enabledProviders={enabledProviders}
-              workspaceId={workspaceId} sessionId={activeSessionId} onWorkspace={pickWorkspace}
+              workspaceId={workspaceId} sessionId={activeSessionId} sessionPanelMounted={chatPanelMounted} onWorkspace={pickWorkspace}
               onSession={pickSession} onNew={() => changeDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
               onHistory={() => { if (workspace) changeDialog({ type: 'history', workspaceId: workspace.id }); }} />
             <LimitCards {...limitCards} />
@@ -732,9 +738,11 @@ function AppBody() {
             onReveal={id => dock.current?.reveal(id)} onSaved={savedCurrentLayout} onDeleted={deletedLayout} />
         </div>
         <ComposerStateContext.Provider value={composerState}>
-          <DockContext.Provider value={dockView}>
-            <DockHost initial={null} onChange={onLayoutChange} onReady={onDockReady} onReset={() => chooseTemplate(template.current)} />
-          </DockContext.Provider>
+          <ApprovalStateContext.Provider value={approvalStore}>
+            <DockContext.Provider value={dockView}>
+              <DockHost initial={null} onChange={onLayoutChange} onReady={onDockReady} onReset={() => chooseTemplate(template.current)} />
+            </DockContext.Provider>
+          </ApprovalStateContext.Provider>
         </ComposerStateContext.Provider>
       </main>
       {!staleDialog && target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab}

@@ -2,6 +2,13 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6 Task 4 review fixes
+
+- Reviewer: Codex Sol high (read-only, 1 high, 5 medium, 6 low). Writer: Codex Sol high. Skipped: the Child-agents reveal finding (the Task 5 layout menu reopens closed panels) and Diff file selection surviving tab switches (low).
+- High fix: `sanitizeLayout` prunes panels whose component binding does not equal the panel id; a failed `fromJSON` rollback reconciles portals, so no duplicate Chat and the empty-dock reset still appears.
+- Approval answers (draft and in-flight lock) live in `components/approvalState.ts` above the dock, keyed by session + approval id, pruned when no longer pending. Badge focus runs once; `usePanelVisible` follows re-added panels; hidden Chat skips scroll reads; approvals keep a minimum height (real-window check left for the manual smoke).
+- Tests: ui/src/layout + ui/src/components + App + coreStore 349 passed, `tsc -b` clean.
+
 ## 2026-12-04 — Phase 6 Task 5: layout menu, saved layouts, restore
 
 - Writer: Codex Sol medium. No separate review (phase-end review covers it).

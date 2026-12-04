@@ -12,12 +12,16 @@ export type Dialog = { type: 'settings' | 'usage' } | { type: 'new'; initialCwd:
   { type: 'agent' | 'session' | 'childDiff'; id: string; tab: TerminalTab; closeOnEnd?: boolean; parentId?: string } |
   { type: 'role'; sessionId: string; name?: string; task?: string; draft?: string } | { type: 'worktree'; id: string };
 
+export interface ApprovalReveal { id: string; sessionId: string }
+
 export interface DockView {
   chatId: string | null;
   activeSessionId: string | null;
   chatSession: ControlledSession | undefined;
   chatRoot: ControlledSession | undefined;
-  approvalToShow: { id: string; sessionId: string } | null;
+  approvalToShow: ApprovalReveal | null;
+  approvalShown: (reveal: ApprovalReveal) => void;
+  setChatPanelMounted: (mounted: boolean) => void;
   selected: SessionEntry | undefined;
   active: SessionEntry[];
   links: ControlledLinks;
@@ -50,20 +54,20 @@ export function useDockView(): DockView {
 
 export function usePanelVisible(id: PanelId): boolean {
   const api = useContext(DockApiContext);
-  const panel = api?.getPanel(id);
-  const group = panel?.group;
   const subscribe = useCallback((notify: () => void) => {
     const subscriptions = [api?.onDidLayoutChange(notify), api?.onDidActivePanelChange(notify),
-      api?.onDidAddPanel(notify), api?.onDidRemovePanel(notify), panel?.api.onDidGroupChange(notify),
-      panel?.api.onDidVisibilityChange(notify), group?.api.onDidVisibilityChange(notify)];
+      api?.onDidActiveGroupChange(notify), api?.onDidAddPanel(notify), api?.onDidRemovePanel(notify),
+      api?.onDidMaximizedGroupChange(notify)];
     document.addEventListener('visibilitychange', notify);
     return () => {
       for (const subscription of subscriptions) subscription?.dispose();
       document.removeEventListener('visibilitychange', notify);
     };
-  }, [api, panel, group]);
+  }, [api]);
   return useSyncExternalStore(subscribe, () => {
-    const current = api?.getPanel(id);
-    return !!current?.group.api.isVisible && current.group.activePanel === current && document.visibilityState === 'visible';
+    if (document.visibilityState !== 'visible') return false;
+    if (!api) return true;
+    const current = api.getPanel(id);
+    return !!current?.group.api.isVisible && current.group.activePanel === current;
   });
 }

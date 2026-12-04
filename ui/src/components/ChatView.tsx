@@ -1,12 +1,15 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import type { ChatItem } from '@shared/types';
 import { send, useCore } from '../coreStore';
 import { useT } from '../i18n';
+import { usePanelVisible, type ApprovalReveal } from '../layout/DockContext';
 import { ApprovalCard } from './ApprovalCard';
 import { ChatItems } from './ChatItems';
 import { Composer, currentModel } from './Composer';
 import { projectName, providerName } from './SessionGrid';
 
 const pinnedSlack = 40;
+const emptyItems: ChatItem[] = [];
 
 export function formatTokenCount(value: number) {
   if (value < 1000) return String(Math.round(value));
@@ -22,21 +25,25 @@ interface ChatViewProps {
   onRole?: (name?: string, task?: string) => void;
   onParent?: () => void;
   onDiff?: () => void;
-  approvalToShow?: { id: string };
+  approvalToShow?: ApprovalReveal;
+  onApprovalShown?: (reveal: ApprovalReveal) => void;
 }
 
-export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onParent, onDiff, approvalToShow }: ChatViewProps) {
+export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onParent, onDiff, approvalToShow, onApprovalShown }: ChatViewProps) {
   const t = useT();
+  const visible = usePanelVisible('chat');
   const { controlled, chat, connected, snapshotEpoch, providers, settings } = useCore();
   const session = controlled.find(item => item.id === sessionId);
   const state = chat[sessionId];
-  const items = state?.items ?? [];
+  const items = state?.items ?? emptyItems;
   const delta = state?.delta ?? '';
   const scroller = useRef<HTMLDivElement>(null);
   const approvals = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const lastHeight = useRef(0);
+  const lastTop = useRef(0);
   const firstSeq = useRef<number | undefined>(undefined);
+  const firstEntry = useRef<{ element: HTMLElement; top: number } | undefined>(undefined);
 
   useEffect(() => {
     if (!connected) return;
@@ -47,25 +54,39 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onPa
   // Stay at the bottom unless the user scrolled up; an older page keeps the view where it was.
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el) return;
+    if (!visible || !el?.isConnected) return;
     const first = items[0]?.seq;
+    const height = el.scrollHeight;
     if (firstSeq.current !== undefined && first !== undefined && first < firstSeq.current && !pinned.current) {
-      el.scrollTop += el.scrollHeight - lastHeight.current;
+      // Use the original entry's movement so streaming at the end does not count as prepended height.
+      const anchor = firstEntry.current;
+      const addedAbove = anchor?.element.parentElement === el ? anchor.element.offsetTop - anchor.top : height - lastHeight.current;
+      el.scrollTop = lastTop.current + addedAbove;
     } else if (pinned.current) {
-      el.scrollTop = el.scrollHeight;
+      el.scrollTop = height;
+    } else {
+      el.scrollTop = lastTop.current;
     }
     firstSeq.current = first;
-    lastHeight.current = el.scrollHeight;
-  }, [items, delta]);
+    const entry = el.querySelector<HTMLElement>(':scope > :not(.loadolder, .empty, .delta)');
+    firstEntry.current = entry ? { element: entry, top: entry.offsetTop } : undefined;
+    lastHeight.current = height;
+    lastTop.current = el.scrollTop;
+  }, [visible, items, delta]);
 
   const oldestFirst = session?.pending.slice().sort((a, b) => a.createdAt - b.createdAt) ?? [];
   const oldestId = oldestFirst[0]?.id;
-  useLayoutEffect(() => {
+  useEffect(() => {
     const element = approvals.current;
-    if (!element || !approvalToShow || approvalToShow.id !== oldestId) return;
-    element.scrollTop = 0;
-    element.focus();
-  }, [approvalToShow, oldestId]);
+    if (!visible || !element?.isConnected || !approvalToShow) return;
+    if (approvalToShow.id === oldestId) {
+      element.scrollTop = 0;
+      element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      element.focus({ preventScroll: true });
+      if (document.activeElement !== element) return;
+    }
+    onApprovalShown?.(approvalToShow);
+  }, [visible, approvalToShow, oldestId, onApprovalShown]);
 
   if (!session) return <section className="chatview"><div className="empty">{t('ctl.error.unknown-session')}</div></section>;
 
@@ -99,7 +120,10 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onPa
       <div className="chatscroll" ref={scroller} role="log" aria-label={t('chat.messages')}
         onScroll={event => {
           const el = event.currentTarget;
-          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < pinnedSlack;
+          if (!visible || !el.isConnected || document.visibilityState !== 'visible') return;
+          lastHeight.current = el.scrollHeight;
+          lastTop.current = el.scrollTop;
+          pinned.current = lastHeight.current - lastTop.current - el.clientHeight < pinnedSlack;
         }}>
         {state?.hasMore && items.length > 0 && (
           <button type="button" className="btn loadolder"

@@ -1,4 +1,5 @@
-import { useDockView } from '../../layout/DockContext';
+import { useLayoutEffect } from 'react';
+import { useDockView, usePanelVisible } from '../../layout/DockContext';
 import { useT } from '../../i18n';
 import { Mascot } from '../../mascots';
 import { AgentGrid } from '../AgentGrid';
@@ -58,7 +59,14 @@ function SessionHeader({ selected, active, onOpen, externalActions }: {
 
 export function ChatPanel() {
   const view = useDockView();
-  const { chatId, activeSessionId, chatSession, chatRoot, selected, active, changeDialog, pickReader, pickSession } = view;
+  const { chatId, activeSessionId, chatSession, chatRoot, selected, active, changeDialog, pickReader, pickSession, setChatPanelMounted } = view;
+  const visible = usePanelVisible('chat');
+  const mounted = Boolean(chatId && visible);
+  useLayoutEffect(() => {
+    if (!mounted) return;
+    setChatPanelMounted(true);
+    return () => setChatPanelMounted(false);
+  }, [mounted, setChatPanelMounted]);
   if (!chatId) return <div className="reader-panel">
     <SessionHeader selected={selected} active={active} externalActions={view.readerActions}
       onOpen={id => changeDialog({ type: 'session', id, tab: 'conv' })} />
@@ -71,6 +79,7 @@ export function ChatPanel() {
     aria-labelledby={activeSessionId ? `workspace-session-${activeSessionId}` : undefined}>
     <ChatView key={chatId} sessionId={chatId} onSettings={() => changeDialog({ type: 'settings' })}
       approvalToShow={view.approvalToShow?.sessionId === chatId ? view.approvalToShow : undefined}
+      onApprovalShown={view.approvalShown}
       onRole={chatSession === chatRoot ? view.openRole : undefined}
       onParent={chatSession?.parentId && chatRoot ? () => pickSession(chatRoot.id) : undefined}
       onDiff={chatSession?.parentId && chatSession.nativeId ? () => changeDialog({ type: 'childDiff', id: chatId, tab: 'diff' }) : undefined}

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { PendingApproval } from '@shared/types';
 import { request } from '../coreStore';
@@ -189,8 +189,15 @@ test('picking a checkbox option clears the typed Other answer and radio names ar
   fireEvent.click(screen.getByRole('button', { name: 'Send answer' }));
   expect(request).toHaveBeenLastCalledWith({ type: 'ctlApprove', sessionId: 'c1', approvalId: 'a1', answer: { decision: 'answer', answers: { 'Pick?': 'A' } } });
   cleanup();
-  render(<ApprovalCard approval={approval({ kind: 'question', questions })} />);
-  expect(screen.getByLabelText('Red').getAttribute('name')).toBe('a1-q0');
+  render(<>
+    <ApprovalCard approval={approval({ kind: 'question', questions })} />
+    <ApprovalCard approval={approval({ sessionId: 'c2', kind: 'question', questions })} />
+  </>);
+  const cards = screen.getAllByRole('group', { name: 'Question' });
+  const [first, second] = cards.map(card => within(card));
+  const radio = (card: typeof first, label: string) => card.getByLabelText<HTMLInputElement>(label);
+  expect(radio(first, 'Red').name).toBe(radio(first, 'Blue').name);
+  expect(radio(first, 'Red').name).not.toBe(radio(second, 'Red').name);
 });
 
 test('a reason over the core limit disables deny and shows a message', () => {
