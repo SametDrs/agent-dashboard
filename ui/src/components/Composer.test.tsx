@@ -39,9 +39,9 @@ test.each(['menu', 'slash command'])('handoff %s uses ctlHandoff and selects the
   const emit = listenForHandoff();
   const onHandoff = vi.fn();
   render(<Composer session={controlledSession()} providers={[codex]} onSettings={() => {}} onHandoff={onHandoff} />);
+  if (route === 'menu') fireEvent.click(screen.getByLabelText('Session menu'));
   await act(async () => {
     if (route === 'menu') {
-      fireEvent.click(screen.getByLabelText('Session menu'));
       fireEvent.click(screen.getByRole('button', { name: 'Hand off to Codex' }));
     } else enter('/handoff CoDeX');
   });
@@ -353,6 +353,84 @@ test.each(['Escape', 'outside click', 'End refusal'])('the session menu closes o
   expect(menu.open).toBe(false);
 });
 
+test('the menu escapes the dock and flips inside the viewport near its top-right edge', () => {
+  const { container, unmount } = render(<div className="dock-panel"><Composer session={controlledSession()} onSettings={() => {}} /></div>);
+  const trigger = screen.getByLabelText('Session menu');
+  const anchor = new DOMRect(window.innerWidth - 40, 12, 24, 28);
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this === trigger) return anchor;
+    if (this.classList.contains('cmenu-actions')) return new DOMRect(0, 0, 152, 78);
+    return new DOMRect();
+  });
+  try {
+    fireEvent.click(trigger);
+    const end = screen.getByRole('button', { name: 'End session' });
+    const menu = end.closest<HTMLElement>('.cmenu-actions')!;
+    expect(menu.parentElement).toBe(document.body);
+    expect(container.contains(menu)).toBe(false);
+    expect(parseFloat(menu.style.left) + 152).toBe(anchor.right);
+    expect(parseFloat(menu.style.top)).toBeGreaterThanOrEqual(anchor.bottom);
+    expect(parseFloat(menu.style.top) + 78).toBeLessThanOrEqual(window.innerHeight);
+    unmount();
+    expect(menu.isConnected).toBe(false);
+  } finally {
+    bounds.mockRestore();
+  }
+});
+
+test.each(['scroll', 'panel resize'])('the portaled menu follows its visible trigger on %s', event => {
+  let resized: ResizeObserverCallback;
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { resized = callback; }
+    observe() {}
+    disconnect() {}
+  });
+  try {
+    const { container } = render(<div className="dock-panel"><Composer session={controlledSession()} onSettings={() => {}} /></div>);
+    const dock = container.querySelector('.dock-panel')!;
+    const trigger = screen.getByLabelText('Session menu');
+    vi.spyOn(dock, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 20, 300, 400));
+    const bounds = vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(40, 300, 24, 28));
+
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('button', { name: 'End session' }).closest<HTMLElement>('.cmenu-actions')!;
+    const initialTop = parseFloat(menu.style.top);
+    bounds.mockReturnValue(new DOMRect(40, 280, 24, 28));
+    if (event === 'panel resize') act(() => resized([], {} as ResizeObserver));
+    else fireEvent.scroll(dock);
+
+    expect(menu.isConnected).toBe(true);
+    expect(parseFloat(menu.style.top)).toBe(initialTop - 20);
+
+    bounds.mockReturnValue(new DOMRect(40, 450, 24, 28));
+    fireEvent.scroll(dock);
+    expect(menu.isConnected).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('the portaled menu closes on window resize', () => {
+  render(<Composer session={controlledSession()} onSettings={() => {}} />);
+  fireEvent.click(screen.getByLabelText('Session menu'));
+  expect(screen.getByRole('button', { name: 'End session' })).toBeTruthy();
+  fireEvent.resize(window);
+  expect(screen.queryByRole('button', { name: 'End session' })).toBeNull();
+});
+
+test('Tab reaches the portaled actions and Escape returns focus to the trigger', () => {
+  render(<Composer session={controlledSession()} onSettings={() => {}} />);
+  const trigger = screen.getByLabelText('Session menu');
+  trigger.focus();
+  fireEvent.click(trigger);
+  fireEvent.keyDown(trigger, { key: 'Tab' });
+  const end = screen.getByRole('button', { name: 'End session' });
+  expect(document.activeElement).toBe(end);
+  fireEvent.keyDown(end, { key: 'Escape' });
+  expect(document.activeElement).toBe(trigger);
+  expect(screen.queryByRole('button', { name: 'End session' })).toBeNull();
+});
+
 test('model and effort changes send ctlSet', () => {
   render(<Composer session={controlledSession()} onSettings={() => {}} />);
   fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'opus' } });
@@ -378,6 +456,7 @@ test('Restart on error, End session in the menu, errors are shown', async () => 
   expect(request).toHaveBeenCalledWith({ type: 'ctlRestart', sessionId: 'c1' });
   await screen.findByRole('alert');
   rerender(<Composer session={controlledSession()} onSettings={() => {}} />);
+  fireEvent.click(screen.getByLabelText('Session menu'));
   fireEvent.click(screen.getByRole('button', { name: 'End session' }));
   expect(request).toHaveBeenCalledWith({ type: 'ctlEnd', sessionId: 'c1' });
 });

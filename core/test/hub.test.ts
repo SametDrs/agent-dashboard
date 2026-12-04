@@ -219,6 +219,9 @@ test('scans recent sources, links agents, streams complete UTF-8 lines and pages
   const status = (pct: number) => JSON.stringify({ session_id: 'main', context_window: { used_percentage: pct },
     rate_limits: { five_hour: { used_percentage: pct } } });
   await put(join(roots.claudeStatuslineDir, 'main.json'), status(42));
+  const earlier = new Date(Date.now() - 60_000);
+  await utimes(join(roots.claudeStatuslineDir, 'main.json'), earlier, earlier);
+  await put(join(roots.claudeStatuslineDir, 'unmetered.json'), JSON.stringify({ session_id: 'unmetered' }));
   await put(join(roots.claudeStatuslineDir, 'later.tmp'), status(99));
   const old = join(project, 'old.jsonl');
   await put(old, row('expired'));
@@ -1397,6 +1400,7 @@ test('closed providers remain editable but disappear from active roles', async (
   });
   client.send({ type: 'refreshAgy' });
   await vi.waitFor(() => expect(usageSignal).toBeDefined());
+  expect(runAgyUsage).toHaveBeenLastCalledWith(usageSignal, join(home, 'agy'));
 
   client.send({ type: 'settings', settings: { ...snapshot.settings, enabledProviders: { ...snapshot.settings.enabledProviders, agy: false } } });
   const disabled = (await client.next('settings')).settings;

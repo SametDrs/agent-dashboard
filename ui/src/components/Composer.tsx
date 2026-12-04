@@ -1,9 +1,10 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { ControlledSession, PermissionMode, Provider, ProviderInfo } from '@shared/types';
 import { useT } from '../i18n';
 import type { MessageKey } from '../i18n';
 import { BypassConfirm } from './BypassConfirm';
+import { ComposerMenu } from './ComposerMenu';
 import type { Failure } from './ctlError';
 import { ComposerStateContext, handoffError, useComposerState } from './composerState';
 import { providerName } from './SessionGrid';
@@ -82,7 +83,6 @@ function ComposerBody({ session, onSettings, providers = [], providersKnown = pr
   const [sending, setSending] = useState(false);
   const [confirmBypass, setConfirmBypass] = useState(false);
   const submitting = useRef(false);
-  const menu = useRef<HTMLDetailsElement>(null);
   const { id, status, handoffPending } = session;
   const state = composer.sessions.get(id);
   const text = state?.draft ?? '';
@@ -101,27 +101,6 @@ function ComposerBody({ session, onSettings, providers = [], providersKnown = pr
   const canSpawn = !!onRole && !session.parentId && !session.agentId;
 
   useLayoutEffect(() => { if (blocked) setConfirmBypass(false); }, [blocked]);
-
-  useEffect(() => {
-    function onClick(event: MouseEvent) {
-      const details = menu.current;
-      if (details?.open && event.target instanceof Node && !details.contains(event.target)) details.open = false;
-    }
-    function onEscape(event: KeyboardEvent) {
-      const details = menu.current;
-      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || !details?.open) return;
-      event.preventDefault();
-      const restoreFocus = details.contains(document.activeElement);
-      details.open = false;
-      if (restoreFocus) details.querySelector('summary')?.focus();
-    }
-    document.addEventListener('click', onClick, true);
-    document.addEventListener('keydown', onEscape, true);
-    return () => {
-      document.removeEventListener('click', onClick, true);
-      document.removeEventListener('keydown', onEscape, true);
-    };
-  }, []);
 
   function targetFailure(provider: Provider, info?: ProviderInfo): Failure | null {
     if (!info?.available) return handoffError(t, 'cli-not-found', provider);
@@ -242,30 +221,26 @@ function ComposerBody({ session, onSettings, providers = [], providersKnown = pr
         {status === 'error' && <button type="button" className="btn" disabled={blocked} onClick={() => void composer.command({ type: 'ctlRestart', sessionId: id })}>{t('composer.restart')}</button>}
         <button type="button" className="btn primary" disabled={blocked || sending || !text.trim() || tooLong} onClick={() => void submit()}>{t('composer.send')}</button>
         {!ended && (
-          <details className="cmenu" ref={menu}>
-            <summary aria-label={t('composer.menu')}>⋯</summary>
-            <div className="cmenu-actions">
+          <ComposerMenu label={t('composer.menu')}>{close => (
+            <>
               {canSpawn && <button type="button" className="btn" disabled={sending || blocked || !composer.connected} onClick={() => {
-                if (menu.current) {
-                  menu.current.querySelector('summary')?.focus();
-                  menu.current.open = false;
-                }
+                close();
                 onRole();
               }}>{t('role.launch')}</button>}
               {targets.map(info => {
                 const failure = targetFailure(info.provider, info);
                 return <button key={info.provider} type="button" className="btn" disabled={sending || blocked || !!failure} title={failure?.text}
-                  onClick={event => {
-                    event.currentTarget.closest('details')?.removeAttribute('open');
+                  onClick={() => {
+                    close();
                     startHandoff(info.provider);
                   }}>{t('composer.handoff', { provider: providerName[info.provider] })}</button>;
               })}
-              <button type="button" className="btn" onClick={event => {
-                event.currentTarget.closest('details')?.removeAttribute('open');
+              <button type="button" className="btn" onClick={() => {
+                close();
                 void composer.command({ type: 'ctlEnd', sessionId: id });
               }}>{t('composer.end')}</button>
-            </div>
-          </details>
+            </>
+          )}</ComposerMenu>
         )}
       </div>
       {confirmBypass && !blocked && (

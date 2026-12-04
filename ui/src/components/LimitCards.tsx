@@ -39,12 +39,13 @@ interface LimitCardProps {
 
 function LimitCard({ provider, subtitle, rows, source, sourceTitle, now, threshold }: LimitCardProps) {
   const t = useT();
+  const hasData = rows.some(([, window]) => window !== null);
   return (
     <div className={`lim ${provider}`}>
       <Mascot provider={provider} />
       <div>
         <h3><b>{providerName[provider]}</b><span>{subtitle}</span></h3>
-        {rows.map(([label, window]) => {
+        {!hasData ? <p className="lim-empty">{t('limits.noDataYet')}</p> : rows.map(([label, window]) => {
           const used = window?.usedPct;
           return (
             <div className="row" key={label} title={window === null ? t('limits.noSource') : undefined}>

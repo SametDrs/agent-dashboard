@@ -320,9 +320,9 @@ export class DashboardWatcher {
       else pids.set(id, [live.pid]);
     }
     const contexts = new Map<string, Statusline>();
-    let newest: Statusline | undefined;
+    let newestLimits: Statusline | undefined;
     for (const s of this.status.values()) {
-      if (!newest || s.at >= newest.at) newest = s;
+      if ((s.fiveHour || s.weekly) && (!newestLimits || s.at >= newestLimits.at)) newestLimits = s;
       if (s.at >= (contexts.get(s.sessionId)?.at ?? 0)) contexts.set(s.sessionId, s);
     }
     const input: Parameters<typeof linkAgents>[0] = { claude: [], codex: [], agy: [] };
@@ -401,7 +401,7 @@ export class DashboardWatcher {
     this.agents = agents;
     const limits = {
       codex: { fiveHour: codex?.fiveHour ?? null, weekly: codex?.weekly ?? null, updatedAt: codex?.at ?? null },
-      claude: { fiveHour: newest?.fiveHour ?? null, weekly: newest?.weekly ?? null, updatedAt: newest?.at ?? null },
+      claude: { fiveHour: newestLimits?.fiveHour ?? null, weekly: newestLimits?.weekly ?? null, updatedAt: newestLimits?.at ?? null },
     };
     if (!isDeepStrictEqual(limits, this.limits)) { this.limits = limits; this.store.setLimits(limits); }
     this.publishDaily();

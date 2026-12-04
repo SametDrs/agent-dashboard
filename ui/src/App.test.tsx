@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '@shared/types';
 import { createDockview, type DockviewApi } from 'dockview';
@@ -274,7 +275,7 @@ test('the role launcher uses the selected parent, preserves a refused command an
   const chat = within(screen.getByRole('region', { name: 'Second parent' }));
   expect(chat.getByText('Dashboard MCP tools are unavailable in this CLI session.')).toBeTruthy();
   fireEvent.click(chat.getByLabelText('Session menu'));
-  fireEvent.click(chat.getByRole('button', { name: 'Start a child agent' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Start a child agent' }));
   expect(screen.getByRole('dialog', { name: 'Start a child agent' })).toBeTruthy();
   fireEvent.keyDown(document, { key: 'Escape' });
 
@@ -514,6 +515,43 @@ test('restores the current layout from the snapshot', async () => {
     expect(currentWrites()).toHaveLength(0);
     app.unmount();
   }
+});
+
+test('opening Limits after the startup snapshot shows stored windows and updates when missing limits arrive', () => {
+  let receive!: (message: ServerMsg) => void;
+  const store = createCoreStore({
+    send() {},
+    onMessage(notify) { receive = notify; return () => {}; },
+    onConnection: () => () => {},
+  });
+  vi.mocked(useCore).mockImplementation(() => useSyncExternalStore(store.subscribe, store.getSnapshot));
+  const { container } = render(<App />);
+  const now = Date.now();
+  const limits = {
+    ...initialDashState.limits,
+    claude: { fiveHour: { usedPct: 37, resetsAt: null }, weekly: null, updatedAt: now },
+  };
+  act(() => receive({ ...layoutSnapshot, type: 'snapshot', currentLayout: { template: 'office' }, limits }));
+  expect(layoutDock().getPanel('limits')).toBeUndefined();
+  expect(within(container.querySelector('.dashboard-top')!).getByText('37%')).toBeTruthy();
+
+  function openLimits() {
+    fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen Limits' }));
+    return within(container.querySelector('[data-panel="limits"]')!);
+  }
+
+  let panel = openLimits();
+  expect(panel.getByText('37%')).toBeTruthy();
+  expect(within(container.querySelector('[data-panel="limits"] .lim.agy')!).getByText('No data yet')).toBeTruthy();
+
+  act(() => layoutDock().getPanel('limits')!.api.close());
+  const agy = { ...limits.agy, geminiFiveHour: { usedPct: 18, resetsAt: null }, updatedAt: now };
+  act(() => receive({ type: 'limits', limits: { ...limits, agy } }));
+  panel = openLimits();
+  expect(panel.getByText('18%')).toBeTruthy();
+  act(() => receive({ type: 'limits', limits: { ...limits, agy: { ...agy, geminiFiveHour: { usedPct: 27, resetsAt: null } } } }));
+  expect(panel.getByText('27%')).toBeTruthy();
 });
 
 test('reset uses the saved origin, while empty dock reset uses Mixed', () => {

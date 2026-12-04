@@ -38,8 +38,8 @@ export function parseAgyUsage(text: string): AgyWindows {
   return windows;
 }
 
-export async function runAgyUsage(signal?: AbortSignal): Promise<string> {
-  const { stdout } = await execFileAsync('agy', ['-p', '/usage'], {
+export async function runAgyUsage(signal?: AbortSignal, command = 'agy'): Promise<string> {
+  const { stdout } = await execFileAsync(command, ['-p', '/usage'], {
     timeout: 30_000, windowsHide: true, shell: false, signal,
   });
   return stdout;
@@ -58,6 +58,7 @@ export class AgyUsagePoller {
   private agyRunning = false;
   private timer: ReturnType<typeof setInterval> | undefined;
   private pending: Promise<void> | undefined;
+  private hasPolled = false;
   private stopped = false;
 
   constructor(private readonly options: PollerOptions) {}
@@ -67,16 +68,19 @@ export class AgyUsagePoller {
     this.intervalMs = Math.min(maxTimerMs, Math.max(minuteMs, intervalMin * minuteMs || minuteMs));
     this.onlyWhenRunning = onlyWhenRunning;
     this.restartTimer();
+    this.startIfEligible();
   }
 
   setAgyRunning(running: boolean): void {
     this.agyRunning = running;
+    this.startIfEligible();
   }
 
   refresh(): Promise<void> {
     if (this.stopped) return Promise.resolve();
     if (this.pending) return this.pending;
 
+    this.hasPolled = true;
     this.restartTimer();
     this.pending = Promise.resolve().then(() => this.poll()).finally(() => {
       this.pending = undefined;
@@ -90,11 +94,19 @@ export class AgyUsagePoller {
     this.timer = undefined;
   }
 
+  private canPoll(): boolean {
+    return !this.onlyWhenRunning || this.agyRunning;
+  }
+
+  private startIfEligible(): void {
+    if (this.intervalMs !== undefined && !this.hasPolled && this.canPoll()) void this.refresh();
+  }
+
   private restartTimer(): void {
     if (this.intervalMs === undefined) return;
     clearInterval(this.timer);
     this.timer = setInterval(() => {
-      if (!this.onlyWhenRunning || this.agyRunning) void this.refresh();
+      if (this.canPoll()) void this.refresh();
     }, this.intervalMs);
   }
 

@@ -275,12 +275,19 @@ export class CoreHub {
     if (!this.agyPolling) {
       const abort = new AbortController();
       const signal = AbortSignal.any([this.signal, abort.signal]);
-      const poller = new AgyUsagePoller({ run: () => runAgyUsage(signal), onResult: agy => this.store.setLimits({ agy }) });
+      const poller = new AgyUsagePoller({
+        run: () => {
+          const command = this.providerBinary('agy');
+          if (!command) throw new Error('agy CLI not found');
+          return runAgyUsage(signal, command);
+        },
+        onResult: agy => this.store.setLimits({ agy }),
+      });
       this.agyPolling = { poller, abort };
     }
     const { poller } = this.agyPolling;
-    poller.configure(settings.agyIntervalMin, settings.agyOnlyWhenRunning);
     poller.setAgyRunning(this.watcher?.agyRunning(settings.stuckMinutes) ?? false);
+    poller.configure(settings.agyIntervalMin, settings.agyOnlyWhenRunning);
   }
 
   private stopAgyPolling(): void {

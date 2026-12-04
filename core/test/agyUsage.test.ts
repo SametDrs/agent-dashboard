@@ -58,16 +58,18 @@ test('clamps the polling interval to one minute and stops scheduled polling', as
   const { run, poller } = setup();
   poller.configure(0.25, false);
 
-  await vi.advanceTimersByTimeAsync(minute - 1);
-  expect(run).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
+  await vi.advanceTimersByTimeAsync(0);
   expect(run).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(minute);
+  await vi.advanceTimersByTimeAsync(minute - 1);
+  expect(run).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
   expect(run).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(minute);
+  expect(run).toHaveBeenCalledTimes(3);
 
   poller.stop();
   await vi.advanceTimersByTimeAsync(minute);
-  expect(run).toHaveBeenCalledTimes(2);
+  expect(run).toHaveBeenCalledTimes(3);
 });
 
 test('polls only while agy is running when onlyWhenRunning is enabled', async () => {
@@ -78,12 +80,14 @@ test('polls only while agy is running when onlyWhenRunning is enabled', async ()
   expect(run).not.toHaveBeenCalled();
 
   poller.setAgyRunning(true);
-  await vi.advanceTimersByTimeAsync(minute);
+  await vi.advanceTimersByTimeAsync(0);
   expect(run).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(minute);
+  expect(run).toHaveBeenCalledTimes(2);
 
   poller.setAgyRunning(false);
   await vi.advanceTimersByTimeAsync(minute);
-  expect(run).toHaveBeenCalledTimes(1);
+  expect(run).toHaveBeenCalledTimes(2);
 });
 
 test('a timeout keeps the last successful windows and timestamp and reports an error', async () => {

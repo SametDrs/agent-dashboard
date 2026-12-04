@@ -17,6 +17,21 @@
 - Routing (user, 2026-12-02): Codex is back in rotation, but Astra runs at medium effort at most. Codex (Sol) does the main coding, agy (Neon/Hydrogen) does reviews and simple work, and Claude subagents handle critical work.
 - Blockers: none.
 
+## Phase 6 manual smoke (2026-12-05)
+
+- Passed: templates, drag/split/tab/close, saved layouts, language switch. Relaunch restore passed.
+- Fixed (2026-12-05, see BACKLOGLOG): composer menu portal, New session wrap, session cards, chip mascot, limits "No data yet" + agy startup poll. Remaining before `v2` → `main`: rerun `control-multi` + `layout` e2e (approval). Original bug list:
+  - Composer `⋯` menu text still overlaps the neighbouring panel (f39b204 moved it right; it must stay inside the Chat panel or render in a portal).
+  - New session card: large box buttons squeezed to the right, layout shifts.
+  - Active session cards do not resize with their panel.
+  - Limits panel: Claude and agy limits are empty right after startup (check whether this is new in phase 6).
+- Feature requests (Samet, 2026-12-05), not phase 6 scope:
+  - New session: model picker list for Codex and agy (only Claude has one; others need typing).
+  - Move the limit cards from the top bar into the left sidebar, small and stacked.
+  - Sidebar shows only sessions from the folders selected in Settings.
+  - General visual redesign: its own phase (before phase 9 polish), planned separately.
+- Process (Samet, 2026-12-05): UI-building agents need eyes. Add a screenshot harness (Playwright + Electron against `out/`, disposable profile, fixture data, a few panel sizes and both languages) that writes PNGs; UI tasks must look at their screenshots before reporting done, and the manager reviews them too (Codex `-i <png>`, Claude reads PNGs). Build it first in the next phase.
+
 ## Phase 1 tasks
 
 - [x] 1 Restructure into `core/`, `ui/`, `shared/`, `app/`; drop mini mode
