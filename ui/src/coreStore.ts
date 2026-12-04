@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type {
   Agent, ChatItem, ClientMsg, ControlledSession, CtlReplyMsg, DailyTokens, EventKind, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
-  AgentRunView, HandoffDoneMsg, RoleView, Workspace,
+  AgentRunView, HandoffDoneMsg, RoleView, Workspace, WorktreeReplyMsg,
 } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
@@ -13,9 +13,11 @@ export type CtlReply = CtlReplyMsg;
 type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlExternalResume' | 'ctlExternalHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
   | 'ctlWorkspaceList' | 'ctlWorkspaceRecent' | 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive'
   | 'ctlWorkspaceHistory' | 'ctlHistoryResume' | 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete' | 'ctlRoleSpawn';
+type WorktreeRequestType = 'ctlAgentWorktreePreview' | 'ctlAgentWorktreeResolve';
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 /** A command to which the store assigns the requestId. */
 export type CtlRequest = DistributiveOmit<Extract<ClientMsg, { type: RequestType }>, 'requestId'>;
+type WorktreeRequest = DistributiveOmit<Extract<ClientMsg, { type: WorktreeRequestType }>, 'requestId'>;
 const requestTimeoutMs = 15_000;
 
 export interface DashState {
@@ -162,7 +164,7 @@ export function createCoreStore(transport: Transport) {
   const pendingOlder = new Map<number, string>();
   const pendingChatOlder = new Map<number, string>();
   const pendingRequests = new Map<number, {
-    resolve: (reply: CtlReply) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; handoffSource?: string;
+    resolve: (reply: WorktreeReplyMsg) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; handoffSource?: string;
   }>();
   const acceptedHandoffs = new Map<number, string>();
   // Completion is broadcast across ports, so each store needs its own request ID range.
@@ -285,7 +287,7 @@ export function createCoreStore(transport: Transport) {
       transport.send(message);
     },
     /** Sends a session command and resolves with its ctlReply (ok or not). Rejects with timeout or disconnected. */
-    request(message: CtlRequest): Promise<CtlReply> {
+    request<T extends CtlRequest | WorktreeRequest>(message: T): Promise<T extends WorktreeRequest ? WorktreeReplyMsg : CtlReply> {
       if (!state.connected) return Promise.reject(new Error('disconnected'));
       const requestId = ++lastRequestId;
       return new Promise((resolve, reject) => {
@@ -295,7 +297,8 @@ export function createCoreStore(transport: Transport) {
         }, requestTimeoutMs);
         const handoffSource = message.type === 'ctlHandoff' ? message.sessionId
           : message.type === 'ctlExternalHandoff' ? message.targetId : undefined;
-        pendingRequests.set(requestId, { resolve, reject, timer, handoffSource });
+        // Each request ID keeps its original command and accepts that command's reply vocabulary.
+        pendingRequests.set(requestId, { resolve: resolve as (reply: WorktreeReplyMsg) => void, reject, timer, handoffSource });
         transport.send({ ...message, requestId });
       });
     },
@@ -325,6 +328,7 @@ function appStore() {
 
 export const send = (message: ClientMsg) => appStore().send(message);
 export const request = (message: CtlRequest) => appStore().request(message);
+export const requestWorktree = (message: WorktreeRequest) => appStore().request(message);
 export const onEvent: CoreStore['onEvent'] = notify => appStore().onEvent(notify);
 export const onTerminal: CoreStore['onTerminal'] = notify => appStore().onTerminal(notify);
 export const onHandoffDone: CoreStore['onHandoffDone'] = notify => appStore().onHandoffDone(notify);

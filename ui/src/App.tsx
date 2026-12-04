@@ -20,6 +20,7 @@ import { ExternalResumeConfirm, ExternalSessionActions, Terminal, type TerminalT
 import { UsageModal } from './components/UsageModal';
 import { WorkspaceBar } from './components/WorkspaceBar';
 import { WorkspaceHistory } from './components/WorkspaceHistory';
+import { canReviewWorktree, WorktreeReview } from './components/WorktreeReview';
 import { Mascot } from './mascots';
 import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
 import { onEvent, onHandoffDone, useCore } from './coreStore';
@@ -153,7 +154,7 @@ function SessionHeader({ selected, active, onOpen, externalActions }: {
 
 type Dialog = { type: 'settings' | 'usage' } | { type: 'new'; initialCwd: string } | { type: 'history'; workspaceId: string } |
   { type: 'agent' | 'session' | 'childDiff'; id: string; tab: TerminalTab; closeOnEnd?: boolean; parentId?: string } |
-  { type: 'role'; sessionId: string; name?: string; task?: string; draft?: string };
+  { type: 'role'; sessionId: string; name?: string; task?: string; draft?: string } | { type: 'worktree'; id: string };
 
 interface WorkspaceSelection {
   workspaceId: string | null;
@@ -311,6 +312,11 @@ function AppBody() {
     tokens: null, duration: '—', project: projectName(diffSession.cwd),
   } : readerTarget && enabledProviders[readerTarget.provider] !== false ? readerTarget : null;
   const launcherParent = dialog?.type === 'role' && chatSession?.id === dialog.sessionId ? chatRoot : undefined;
+  // The launcher uses the folder mode as an availability flag. Core validates the saved role and checkout.
+  const launchableRoles = roles.map(role => role.workingFolder === 'worktree' ? { ...role, workingFolder: 'shared' as const } : role);
+  const worktreeRun = dialog?.type === 'worktree' ? agentRuns.find(run => run.id === dialog.id) : undefined;
+  const orphanedReviews = agentRuns.filter(run => canReviewWorktree(run) && !rootSessions.some(root => root.id === run.parentId) &&
+    (workspaceId === null || run.workspaceId === workspaceId || !activeWorkspaces.some(item => item.id === run.workspaceId)));
   const staleDialog = dialog?.type === 'role' ? !launcherParent : dialog && 'tab' in dialog && (
     !target || (dialog.closeOnEnd && readerTarget?.endedAt != null) ||
     (dialog.parentId !== undefined && !rootSessions.some(root => root.id === dialog.parentId))
@@ -461,12 +467,12 @@ function AppBody() {
   useLayoutEffect(() => {
     const app = background.current;
     const history = historyBackground.current;
-    for (const [element, hidden] of [[app, historyOpen || roleOpen || confirmingResume], [history, confirmingResume]] as const) {
+    for (const [element, hidden] of [[app, historyOpen || roleOpen || !!worktreeRun || confirmingResume], [history, confirmingResume]] as const) {
       element?.toggleAttribute('inert', hidden);
       if (hidden) element?.setAttribute('aria-hidden', 'true');
       else element?.removeAttribute('aria-hidden');
     }
-  }, [historyOpen, roleOpen, confirmingResume]);
+  }, [historyOpen, roleOpen, worktreeRun, confirmingResume]);
 
   useEffect(() => {
     if (dialog?.type === 'history' && !historyOpen) setDialog(null);
@@ -603,10 +609,18 @@ function AppBody() {
                 changeDialog({ type: 'new', initialCwd: sourceWorkspace?.path ?? chatSession?.cwd ?? '' });
               }}>
               {chatRoot && <ChildAgentTree parent={chatRoot} runs={agentRuns} children={visibleSessions} native={nativeChildren}
-                selectedId={chatId} onChild={pickSession} onNative={id => changeDialog({ type: 'agent', id, tab: 'conv', parentId: chatRoot.id })} />}
+                selectedId={chatId} onChild={pickSession} onReview={id => changeDialog({ type: 'worktree', id })}
+                onNative={id => changeDialog({ type: 'agent', id, tab: 'conv', parentId: chatRoot.id })} />}
             </ChatView>
           </ComposerStateContext.Provider>}
         </div>
+        {!!orphanedReviews.length && <section className="child-agents" aria-label={t('worktree.pending')}>
+          <h3>{t('worktree.pending')}</h3>
+          <ul>{orphanedReviews.map(run => <li key={run.id}>
+            <strong>{run.role}</strong> {run.taskPreview}{' '}
+            <button type="button" className="btn" onClick={() => changeDialog({ type: 'worktree', id: run.id })}>{t('worktree.review')}</button>
+          </li>)}</ul>
+        </section>}
         {!chatId && <>
           <SessionHeader selected={selected} active={active} externalActions={readerActions(dialog || selected?.virtual ? undefined : selected?.session)}
             onOpen={id => changeDialog({ type: 'session', id, tab: 'conv' })} />
@@ -625,12 +639,13 @@ function AppBody() {
       <PendingBadge count={pendingCount} onOpen={() => { pickSession(pendingAll[0].sessionId); closeDialog(); }} />
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
-    {dialog?.type === 'role' && launcherParent && <RoleLauncher sessionId={dialog.sessionId} roles={roles} name={dialog.name} initialTask={dialog.task}
+    {dialog?.type === 'role' && launcherParent && <RoleLauncher sessionId={dialog.sessionId} roles={launchableRoles} name={dialog.name} initialTask={dialog.task}
       disabled={!connected || launcherParent.handoffPending}
       onClose={closeDialog} onSpawned={() => {
         if (dialog.draft !== undefined) composerState.setDraft(dialog.sessionId, current => current === dialog.draft ? '' : current);
         setDialog(current => current === dialog ? null : current);
       }} />}
+    {worktreeRun && <WorktreeReview key={worktreeRun.id} run={worktreeRun} connected={connected} onClose={closeDialog} />}
     {historyWorkspace && <div ref={historyBackground}>
       <WorkspaceHistory workspace={historyWorkspace} connected={connected} snapshotEpoch={snapshotEpoch}
         onClose={closeDialog} onResumed={id => selectSessionFromDialog(id, true)} providers={providers} enabledProviders={enabledProviders} controlledLinks={links}

@@ -30,6 +30,9 @@ export interface Limits {
 }
 export interface ConvLine { seq: number; kind: 'sys'|'user'|'ai'|'tool'|'out'; text: string; ts: number }
 export interface FileDiff { path: string; added: number; removed: number; unified: string }
+export interface WorktreePreview { revision: string; files: FileDiff[]; unassigned: string[]; truncated: boolean }
+export type WorktreeAction = 'merge' | 'discard';
+export type WorktreeError = 'worktree-unavailable' | 'worktree-stale' | 'worktree-conflict';
 export interface DailyTokens { day: string; claude: number; codex: number; agy: number } // day = 'YYYY-MM-DD' local
 export type SpawnApprovalMode = 'always' | 'threshold' | 'never';
 export type SpawnApprovalReason = 'always' | 'threshold' | 'capacity';
@@ -61,6 +64,7 @@ export interface AgentRunView extends AgentStatusResult {
   parentId: string; sessionId: string | null; workspaceId: string;
   roleId: string; role: string; provider: Provider; taskPreview: string;
   updatedAt: number;
+  worktree?: 'review' | 'cleanup-merge' | 'cleanup-discard' | 'merged' | 'discarded';
 }
 
 export interface ServerSettings {
@@ -107,16 +111,18 @@ export type ServerMsg =
   // Accumulated partial text of the current assistant message; '' clears it. Never persisted.
   | { type: 'chatDelta'; sessionId: string; text: string }
   | HandoffDoneMsg
-  | CtlReplyMsg;
+  | WorktreeReplyMsg;
 
-export interface CtlReplyMsg {
+export interface CtlReplyMsg<ErrorCode extends string = CtlError> {
   type: 'ctlReply'; requestId: number; sessionId?: string; detail?: string;
-  ok: boolean; error?: CtlError;
+  ok: boolean; error?: ErrorCode;
   workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[]; history?: WorkspaceHistoryEntry[];
   roleId?: string; roles?: RoleView[]; agentId?: string;
+  preview?: WorktreePreview; conflictPaths?: string[];
   /** Spawn refusals outside the generic control error vocabulary carry their precise code here. */
   spawnError?: SpawnError;
 }
+export type WorktreeReplyMsg = CtlReplyMsg<CtlError | WorktreeError>;
 export type RoleCtlError = 'unknown-role' | 'role-name-taken';
 /** Server-initiated recovery has no client request ID (client IDs are non-negative). */
 export const SELF_HANDOFF_REQUEST_ID = -1;
@@ -138,6 +144,8 @@ export type ClientMsg =
   | { type: 'ctlRoleSave'; requestId: number; id: string | null; role: RoleInput }
   | { type: 'ctlRoleDelete'; requestId: number; id: string }
   | { type: 'ctlRoleSpawn'; sessionId: string; role: string; task: string; requestId: number }
+  | { type: 'ctlAgentWorktreePreview'; requestId: number; agentId: string }
+  | { type: 'ctlAgentWorktreeResolve'; requestId: number; agentId: string; revision: string; action: WorktreeAction }
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.
   | { type: 'ctlCreate'; requestId: number; provider: Provider; cwd: string; model: string | null; effort: string | null; permissionMode: PermissionMode }
   | { type: 'ctlHandoff'; requestId: number; sessionId: string; provider: Provider }
@@ -198,6 +206,7 @@ export interface WorkspaceHistoryEntry {
   sessionId: string; provider: Provider; title: string; firstUserText: string | null;
   endedAt: number; canResume: boolean;
   parentId?: string | null; agentId?: string | null;
+  resumeUnavailableReason?: 'worktree-resolved';
   source?: 'controlled' | 'external'; targetId?: string; liveness?: ExternalLiveness;
 }
 export interface ControlledSession {

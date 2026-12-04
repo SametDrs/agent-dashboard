@@ -519,6 +519,15 @@ export class CoreHub {
           }
           return;
         }
+        case 'ctlAgentWorktreePreview':
+        case 'ctlAgentWorktreeResolve': {
+          const requestId = msg.requestId;
+          const result = msg.type === 'ctlAgentWorktreePreview' ? manager.previewAgentWorktree(msg.agentId)
+            : manager.resolveAgentWorktree(msg.agentId, msg.revision, msg.action);
+          void result.then(value => answer({ type: 'ctlReply', requestId, ...value }),
+            () => answer({ type: 'ctlReply', requestId, ok: false, error: 'worktree-unavailable' }));
+          return;
+        }
         case 'ctlWorkspaceList':
         case 'ctlWorkspaceRecent':
         case 'ctlWorkspaceAdd':
@@ -657,6 +666,7 @@ export class CoreHub {
     this.bridgeWanted = this.settings.statuslineBridge;
     const manager = this.manager = new SessionManager({
       repo: createSessionRepo(this.db),
+      dataDir: this.dataDir,
       agents: createAgentRepo(this.db),
       roles: () => this.roleViews(),
       spawnSettings: () => this.settings!,

@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 Task 9: separate worktrees and change review
+
+- Commit: see git log: feat(core): isolate role worktrees and review changes before merge.
+- Writer: Codex Sol high. Review: two blind reviews (critical task), in parallel with the next step; fixes land as a separate commit.
+- Earlier fix commits: Task 7 review fixes (838e2b4: redaction before clipping, external lease abort, send/wait edge cases, typed agy notice, bind-failure log; targeted suites 474 passed) and Task 8 review fixes (28f281f: explicit bypass confirmation incl. MCP spawn approvals via `bypass` flag on spawn approvals, dialogs close when targets end, visible-only counts, focus/inert, client validation; targeted suites 635 passed). The Task 7 fix run was interrupted by host memory pressure once and finished on the partial diff.
+- Deviation: the cleanup path-escape test uses a real worktree outside the app root, because the Windows sandbox refused junction creation.
+- Tests: targeted suites 506 passed; `npx tsc -b` clean. Full suite and e2e deferred to phase end.
+
 ## 2026-12-04 — Phase 5 Task 8: roles UI
 
 - Commit: see git log: feat: add roles UI, child agent tree and /role.

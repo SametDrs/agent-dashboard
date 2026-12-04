@@ -1,6 +1,7 @@
 import type { Agent, AgentRunView, ControlledSession } from '@shared/types';
 import { useT } from '../i18n';
 import { providerName } from './SessionGrid';
+import { canReviewWorktree } from './WorktreeReview';
 
 interface ChildAgentTreeProps {
   parent: ControlledSession;
@@ -10,9 +11,10 @@ interface ChildAgentTreeProps {
   selectedId: string;
   onChild: (id: string) => void;
   onNative: (id: string) => void;
+  onReview?: (agentId: string) => void;
 }
 
-export function ChildAgentTree({ parent, runs, children, native, selectedId, onChild, onNative }: ChildAgentTreeProps) {
+export function ChildAgentTree({ parent, runs, children, native, selectedId, onChild, onNative, onReview }: ChildAgentTreeProps) {
   const t = useT();
   const ownedRuns = runs.filter(run => run.parentId === parent.id);
   const ownedChildren = children.filter(child => child.parentId === parent.id);
@@ -39,6 +41,10 @@ export function ChildAgentTree({ parent, runs, children, native, selectedId, onC
           </div>
           {run.taskPreview && <p>{run.taskPreview}</p>}
           {run.error && <p className="cerr">{t(`role.failure.${run.error}`)}</p>}
+          {onReview && canReviewWorktree(run) && <button type="button" className="btn" onClick={() => onReview(run.id)}>
+            {t('worktree.review')}
+          </button>}
+          {(run.worktree === 'merged' || run.worktree === 'discarded') && <p>{t(`worktree.${run.worktree}`)}</p>}
         </li>;
       })}
       {extra.map(child => <li key={child.id} className="child-agent-line">

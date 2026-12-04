@@ -66,6 +66,17 @@ async function connect() {
   }
   return { ...mem, next, inbox: mem.received, send: (msg: ClientMsg) => mem.push(msg) };
 }
+
+test('worktree review controls validate requests and expose only stable errors', async () => {
+  await startHub();
+  const client = await connect();
+  client.push({ type: 'ctlAgentWorktreePreview', requestId: 90, agentId: 'missing-agent' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 90, ok: false, error: 'worktree-unavailable' });
+  client.push({ type: 'ctlAgentWorktreeResolve', requestId: 91, agentId: 'missing-agent', revision: 'invalid', action: 'merge' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 91, ok: false, error: 'invalid-input' });
+  client.push({ type: 'ctlAgentWorktreeResolve', requestId: 92, agentId: 'missing-agent', revision: 'a'.repeat(64), action: 'discard' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 92, ok: false, error: 'worktree-unavailable' });
+});
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), 'dashboard-hub-'));
   dataDir = join(home, 'data');

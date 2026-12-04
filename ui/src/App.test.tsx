@@ -4,13 +4,14 @@ import { DEFAULT_SETTINGS } from '@shared/types';
 import type { Agent, AgentRunView, ControlledSession, HandoffDoneMsg, PendingApproval, RoleView, ServerMsg, Session, Workspace } from '@shared/types';
 import { App } from './App';
 import { controlledSession } from './components/testSession';
-import { createCoreStore, initialDashState, onHandoffDone, request, useCore } from './coreStore';
+import { createCoreStore, initialDashState, onHandoffDone, request, requestWorktree, useCore } from './coreStore';
 import type { CtlReply } from './coreStore';
 
 vi.mock('./coreStore', async importOriginal => ({
   ...await importOriginal<typeof import('./coreStore')>(),
   useCore: vi.fn(),
   request: vi.fn(),
+  requestWorktree: vi.fn(),
   onHandoffDone: vi.fn(),
 }));
 
@@ -37,6 +38,39 @@ const firstWorkspace: Workspace = { id: 'w1', path: '/work/first', name: 'First 
 const secondWorkspace: Workspace = { ...firstWorkspace, id: 'w2', path: '/work/second', name: 'Second folder' };
 const bypassRole: RoleView = { id: 'r1', name: 'editor', provider: 'codex', model: null, effort: null, instructions: '',
   permissionMode: 'bypass', allowedTools: null, workingFolder: 'shared', appearanceId: null, inactiveReason: null };
+
+test('reviews a child patch explicitly and displays conflicts without closing review', async () => {
+  const parent = controlledWith('parent', 'Parent', []);
+  const revision = 'a'.repeat(64);
+  const run: AgentRunView = { id: 'agent', parentId: parent.id, roleId: 'role', role: 'editor', provider: 'codex',
+    taskPreview: 'Update docs', workspaceId: firstWorkspace.id, sessionId: 'child', state: 'completed', error: null,
+    result: null, updatedAt: 1, worktree: 'review' };
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings,
+    workspaces: [firstWorkspace], controlled: [parent], agentRuns: [run] });
+  vi.mocked(requestWorktree).mockResolvedValueOnce({ type: 'ctlReply', requestId: 30, ok: true, preview: {
+    revision, files: [{ path: 'guide.txt', added: 1, removed: 0, unified: '+Update' }], unassigned: ['guide.txt'], truncated: false,
+  } }).mockResolvedValueOnce({ type: 'ctlReply', requestId: 31, ok: false, error: 'worktree-conflict', conflictPaths: ['guide.txt'] });
+  fireEvent.click(render(<App />).getByRole('button', { name: 'Review changes' }));
+  const dialog = within(await screen.findByRole('dialog', { name: 'Review worktree changes' }));
+  expect(await dialog.findByText('Unassigned changes')).toBeTruthy();
+  expect(requestWorktree).toHaveBeenCalledTimes(1);
+  fireEvent.click(dialog.getByRole('button', { name: 'Merge changes' }));
+  expect(await dialog.findByText('Changes conflict with the original checkout.')).toBeTruthy();
+  expect(requestWorktree).toHaveBeenLastCalledWith({ type: 'ctlAgentWorktreeResolve', agentId: 'agent', revision, action: 'merge' });
+});
+
+test('the composer can launch a role configured for a separate worktree', async () => {
+  const parent = controlledWith('parent', 'Parent', []);
+  const role: RoleView = { ...bypassRole, workingFolder: 'worktree', permissionMode: 'ask' };
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings,
+    workspaces: [firstWorkspace], controlled: [parent], roles: [role] });
+  vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 30, ok: true, agentId: 'agent' });
+  render(<App />);
+  const composer = screen.getByRole('textbox', { name: 'Message' });
+  fireEvent.change(composer, { target: { value: '/role editor Update docs' } });
+  fireEvent.keyDown(composer, { key: 'Enter' });
+  await waitFor(() => expect(request).toHaveBeenCalledWith({ type: 'ctlRoleSpawn', sessionId: 'parent', role: 'editor', task: 'Update docs' }));
+});
 
 test('global badge finds a spawn approval after reconnect', async () => {
   const first = controlledWith('first', 'First parent', []);
