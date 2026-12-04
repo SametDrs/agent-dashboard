@@ -2,6 +2,15 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-04 — Phase 5 end: real-CLI smoke and push to main
+
+- Smoke: untracked `e2e/zz-smoke-p5-real.spec.ts` (written by Codex Sol medium, run by the manager), real CLIs, temp userData and folders.
+- Claude (haiku) parent → `coder` role on Codex (gpt-6-luna, low, separate worktree): list_roles, spawn_agent, wait_agent worked; review showed the diff; merge put `smoke.txt` = `ok` in the checkout, no commit, worktree removed.
+- Codex (gpt-6-luna, low) parent → `researcher` on agy: child answered `alpha`, parent reported it. agy parent → `scout` on Claude: child answered `beta`.
+- Spec issues fixed during the run (not app bugs): `os.devNull` as GIT_CONFIG_GLOBAL fails on Windows; label names include the embedded control's value; Playwright `has:` locators are relative.
+- Follow-ups: child worktree folders appear as separate reader workspaces in the sidebar; the merged change was listed as unassigned; Role settings show the worktree-unavailable hint for every worktree role.
+- `v2` fast-forwarded to `main`.
+
 ## 2026-12-04 — Phase 5 Task 9 review fixes and phase-end test run
 
 - Commits: see git log: fix: harden role worktree merge, cleanup and isolation; test: repair session MCP protocol fixtures.
