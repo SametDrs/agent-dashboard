@@ -77,7 +77,9 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
         main.scrollTop = 0;
         const wide = (element: Element) => element.scrollWidth > element.clientWidth;
         const { scrollWidth, clientWidth, scrollHeight, clientHeight } = document.documentElement;
+        const chatLog = document.querySelector('.chatscroll');
         const result = {
+          chatLogHeight: chatLog ? chatLog.getBoundingClientRect().height : null,
           dockTop: dock.getBoundingClientRect().top,
           dockHeight: dock.getBoundingClientRect().height,
           headerHeight: header.getBoundingClientRect().height,
@@ -138,7 +140,7 @@ test('writes every scene at every size, language and theme', async () => {
   expect(recorded).toEqual(expected.map(row => expect.objectContaining({
     ...row, headerHeight: expect.any(Number), dockTop: expect.any(Number), dockHeight: expect.any(Number), overflowX: expect.any(Boolean), overflowY: expect.any(Boolean),
   })));
-  for (const { scene, file, width, height, headerHeight, dockTop, dockHeight, overflowX } of recorded) {
+  for (const { scene, file, width, height, headerHeight, dockTop, dockHeight, overflowX, chatLogHeight } of recorded) {
     expect(overflowX, file).toBe(false);
     expect(dockHeight, file).toBeGreaterThan(0);
     expect(dockTop, file).toBeLessThan(height - 120);
@@ -146,6 +148,8 @@ test('writes every scene at every size, language and theme', async () => {
     // pending badge (chat-approval) two rows, workspaces and sessions (<= 17%; three wrapped rows were 31%).
     if (width === 1000 && height === 700 && scene === 'start') expect(headerHeight, file).toBeLessThanOrEqual(0.15 * height);
     if (width === 1000 && height === 700 && scene === 'chat-approval') expect(headerHeight, file).toBeLessThanOrEqual(0.17 * height);
+    // A pending approval must not squeeze the message list: at least about two lines stay visible (was ~30 px).
+    if (scene === 'chat-approval') expect(chatLogHeight, file).toBeGreaterThanOrEqual(70);
   }
   expect((await readdir(out)).filter(file => file.endsWith('.png')).sort()).toEqual(expected.map(row => row.file).sort());
   for (const { file, width, height } of expected) {

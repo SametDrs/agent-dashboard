@@ -154,6 +154,8 @@ v1 kaynakları: Claude statusline köprüsü (v1 kuralları aynen), Codex rate l
 
 Use an MIT-compatible docking library. Templates live in code and user layouts in SQLite. The fixed top bar holds workspace and session tabs, New session, and the layout menu. Compact limits stay visible in the sidebar outside the scrolling session list. The dockable Limits panel holds the detail cards. The composer holds model and effort selection and hand-off. Pending approvals and subagent status remain visible when panels close.
 
+Design phase note (2026-12-05): design tokens (color, type, spacing, radius, elevation, motion) live only in `ui/src/theme/tokens.ts`; `tokens.css` is generated from it. Themes are System / Dark / Light (`ServerSettings.theme`, default System, which follows the OS through `nativeTheme`). Only system fonts are used (Segoe UI Variable / Cascadia Mono stacks, no remote fonts); mono is limited to code, paths, ids and numbers. A unit test checks that every text/background token pair meets WCAG AA in both themes. At widths of 900 px or less the sidebar becomes a rail with a Sessions overlay. Recent folders, History, Rename and Archive sit in the top bar's Workspace menu.
+
 ### 6.10 Kalıcılık
 
 SQLite (`core` içinde): roller, kullanıcı düzenleri, ofis düzeni, uygulamanın başlattığı oturumların kaydı (sağlayıcı, yerel oturum id, çalışma alanı, ebeveyn), ayarlar. v1'deki `node:sqlite` kuralı (`util/sqlite.ts` üzerinden) geçerli; Electron'un gömülü Node sürümü `node:sqlite` desteklemiyorsa builder alternatifi seçer.
