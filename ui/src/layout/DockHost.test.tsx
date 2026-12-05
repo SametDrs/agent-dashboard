@@ -324,7 +324,8 @@ test('empty dock shows EmptyState with the reset action', () => {
   render(<App />);
   act(() => { for (const panel of [...dock().panels]) panel.api.close(); });
   const status = document.querySelector('.dock-host .state-empty');
-  expect(status?.getAttribute('role')).toBe('status');
+  // Mounted with its text, so a live region would not be announced; the empty state is static.
+  expect(status?.querySelector('[role="status"]') ?? status?.getAttribute('role') ?? null).toBeNull();
   expect(within(status as HTMLElement).getByText('All panels are closed.')).toBeTruthy();
   expect(within(status as HTMLElement).getByRole('button', { name: 'Reset layout' }).className).toContain('btn');
 });

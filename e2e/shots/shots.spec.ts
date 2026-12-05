@@ -63,6 +63,30 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
       const [width, height] = size;
       await page.setViewportSize({ width, height });
       await scene.beforeShot?.(page, size);
+      // Measured with main scrolled to the top and before any scroll below, so a scrolled view cannot pass the dock checks.
+      const metrics = await page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        const main = document.querySelector('main');
+        if (!main) throw new Error('Missing main');
+        const header = document.querySelector('.dashboard-header');
+        if (!header) throw new Error('Missing .dashboard-header');
+        const dock = document.querySelector('.dock-host');
+        if (!dock) throw new Error('Missing .dock-host');
+        const scrollTop = main.scrollTop;
+        main.scrollTop = 0;
+        const wide = (element: Element) => element.scrollWidth > element.clientWidth;
+        const { scrollWidth, clientWidth, scrollHeight, clientHeight } = document.documentElement;
+        const result = {
+          dockTop: dock.getBoundingClientRect().top,
+          dockHeight: dock.getBoundingClientRect().height,
+          headerHeight: header.getBoundingClientRect().height,
+          overflowX: scrollWidth > clientWidth || wide(main) || wide(header) || wide(dock),
+          overflowY: scrollHeight > clientHeight,
+        };
+        main.scrollTop = scrollTop;
+        return result;
+      });
       // Keep the office canvas in view at small sizes.
       if (scene.name.startsWith('office')) {
         const canvas = page.locator('[data-panel="office"] canvas');
@@ -71,21 +95,6 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
         // An idle actor can start walking to the lounge after the scene settled; wait for it again per shot.
         await expect(canvas, fileName(scene.name, size, lang, theme)).toHaveAttribute('data-settled', 'true', { timeout: 15_000 });
       }
-      const metrics = await page.evaluate(async () => {
-        await document.fonts.ready;
-        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-        const header = document.querySelector('.dashboard-header');
-        if (!header) throw new Error('Missing .dashboard-header');
-        const dock = document.querySelector('.dock-host');
-        if (!dock) throw new Error('Missing .dock-host');
-        const { scrollWidth, clientWidth, scrollHeight, clientHeight } = document.documentElement;
-        return {
-          dockTop: dock.getBoundingClientRect().top,
-          headerHeight: header.getBoundingClientRect().height,
-          overflowX: scrollWidth > clientWidth,
-          overflowY: scrollHeight > clientHeight,
-        };
-      });
       const file = fileName(scene.name, size, lang, theme);
       if (scene.name === 'start' && width <= 760) {
         expect(metrics.overflowY, file).toBe(false);
@@ -127,13 +136,16 @@ test('writes every scene at every size, language and theme', async () => {
     SHOT_SIZES.map(size => ({ scene: name, file: fileName(name, size, lang, theme), width: size[0], height: size[1], lang, theme }))));
   const recorded: typeof rows = JSON.parse(await readFile(index, 'utf8'));
   expect(recorded).toEqual(expected.map(row => expect.objectContaining({
-    ...row, headerHeight: expect.any(Number), dockTop: expect.any(Number), overflowX: expect.any(Boolean), overflowY: expect.any(Boolean),
+    ...row, headerHeight: expect.any(Number), dockTop: expect.any(Number), dockHeight: expect.any(Number), overflowX: expect.any(Boolean), overflowY: expect.any(Boolean),
   })));
-  for (const { scene, file, width, height, headerHeight, dockTop, overflowX } of recorded) {
+  for (const { scene, file, width, height, headerHeight, dockTop, dockHeight, overflowX } of recorded) {
     expect(overflowX, file).toBe(false);
+    expect(dockHeight, file).toBeGreaterThan(0);
     expect(dockTop, file).toBeLessThan(height - 120);
-    if (scene !== 'start') continue;
-    if (width === 1000 && height === 700) expect(headerHeight, file).toBeLessThanOrEqual(0.15 * height);
+    // At 1000x700 the header stays short: one tab row on the empty start screen (<= 15%); with an open session and a
+    // pending badge (chat-approval) two rows, workspaces and sessions (<= 17%; three wrapped rows were 31%).
+    if (width === 1000 && height === 700 && scene === 'start') expect(headerHeight, file).toBeLessThanOrEqual(0.15 * height);
+    if (width === 1000 && height === 700 && scene === 'chat-approval') expect(headerHeight, file).toBeLessThanOrEqual(0.17 * height);
   }
   expect((await readdir(out)).filter(file => file.endsWith('.png')).sort()).toEqual(expected.map(row => row.file).sort());
   for (const { file, width, height } of expected) {

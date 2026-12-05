@@ -556,6 +556,51 @@ test('pending badge is not covered by the rail', () => {
   expect(getComputedStyle(badge).position).not.toBe('fixed');
 });
 
+test('pending badge shares the layout cell, sits below modal layers and shows once at the narrow breakpoint', () => {
+  loadDashboardStyles();
+  const snapshot = {
+    ...initialDashState, settings, connected: true, workspaces: [firstWorkspace],
+    controlled: [controlledWith('c1', 'Open session', [{ id: 'p1', createdAt: 1 }])],
+  };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  const wide = render(<App />);
+  const badge = screen.getByRole('button', { name: '1 pending approval' });
+  expect(badge.parentElement?.classList.contains('dashboard-tools')).toBe(true);
+  expect(badge.parentElement?.querySelector('.layout-menu')).toBeTruthy();
+  expect(['auto', '']).toContain(getComputedStyle(badge).zIndex);
+  wide.unmount();
+  const original = window.matchMedia;
+  window.matchMedia = vi.fn((query: string) => ({
+    matches: query === '(max-width: 900px)', media: query, onchange: null,
+    addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(),
+  })) as unknown as typeof window.matchMedia;
+  onTestFinished(() => { window.matchMedia = original; });
+  render(<App />);
+  const badges = screen.getAllByRole('button', { name: '1 pending approval' });
+  expect(badges).toHaveLength(1);
+  expect(badges[0].classList.contains('rail-pend')).toBe(true);
+});
+
+test('Settings, new session and usage dialogs make the app inert', () => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, settings, connected: true, workspaces: [firstWorkspace],
+    controlled: [controlledWith('c1', 'Open session', [{ id: 'p1', createdAt: 1 }])] });
+  const view = render(<App />);
+  const app = view.container.querySelector('.app') as HTMLElement;
+  expect(app.hasAttribute('inert')).toBe(false);
+  fireEvent.keyDown(document, { key: ',' });
+  const dialog = screen.getByRole('dialog', { name: 'Settings' });
+  expect(app.contains(dialog)).toBe(false);
+  expect(app.hasAttribute('inert')).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: /Token usage/ }));
+  expect(app.hasAttribute('inert')).toBe(true);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(app.hasAttribute('inert')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'New session' }));
+  expect(app.contains(screen.getByRole('dialog', { name: 'New session' }))).toBe(false);
+  expect(app.hasAttribute('inert')).toBe(true);
+});
+
 test('compact limits stay visible with a long session list', () => {
   loadDashboardStyles();
   const sessions = Array.from({ length: 50 }, (_, index) => session(`Reader ${index}`, 'C:/work/projects/tool'));
@@ -1738,19 +1783,23 @@ test('approvals work during capture and text typed during capture survives the t
   expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' }).value).toBe(draft);
 });
 
-test('pending badge counts approvals across sessions, shows over Settings and opens the oldest', () => {
+test('pending badge counts approvals across sessions, is inert behind Settings and opens the oldest', () => {
   vi.mocked(useCore).mockReturnValue({
     ...initialDashState, settings, connected: true, workspaces: [firstWorkspace], controlled: [
       controlledWith('c1', 'Newer', [{ id: 'p2', createdAt: 50 }, { id: 'p3', createdAt: 60 }]),
       controlledWith('c2', 'Older', [{ id: 'p1', createdAt: 10 }]),
     ],
   });
-  render(<App />);
+  const view = render(<App />);
+  const badge = screen.getByRole('button', { name: '3 pending approvals' });
   fireEvent.keyDown(document, { key: ',' });
   expect(screen.getByRole('dialog')).toBeTruthy();
-  const badge = screen.getByRole('button', { name: '3 pending approvals' });
-  fireEvent.click(badge);
+  expect(badge.closest('.app')?.hasAttribute('inert')).toBe(true);
+  expect(screen.queryByRole('button', { name: '3 pending approvals' })).toBeNull();
+  fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.queryByRole('dialog')).toBeNull();
+  expect(view.container.querySelector('.app')?.hasAttribute('inert')).toBe(false);
+  fireEvent.click(badge);
   expect(screen.getByRole('region', { name: 'Older' })).toBeTruthy();
   expect(screen.getByText('run p1')).toBeTruthy();
 });
@@ -2039,10 +2088,9 @@ test('the expanded Rename workspace button closes the form', () => {
   render(<App />);
   const rename = workspaceItem('Rename workspace');
   fireEvent.click(rename);
-  expect(rename.getAttribute('aria-expanded')).toBe('true');
+  expect(rename.hasAttribute('aria-expanded')).toBe(false);
   fireEvent.change(screen.getByLabelText('Workspace name'), { target: { value: 'Draft name' } });
   fireEvent.click(rename);
-  expect(rename.getAttribute('aria-expanded')).toBe('false');
   expect(screen.queryByRole('form', { name: 'Rename workspace' })).toBeNull();
 });
 

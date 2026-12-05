@@ -6,9 +6,9 @@ import { EmptyState, ErrorNote } from './State';
 afterEach(cleanup);
 
 test('EmptyState renders title, hint and action as a status', () => {
-  render(<EmptyState title="Nothing here" hint="Start a session" action={<button type="button">Go</button>} compact live />);
+  const view = render(<EmptyState title="Nothing here" hint="Start a session" action={<button type="button">Go</button>} compact live />);
   const status = screen.getByRole('status');
-  expect(status.className).toBe('state-empty compact');
+  expect(view.container.firstElementChild?.className).toBe('state-empty compact');
   expect(status.textContent).toContain('Nothing here');
   expect(status.textContent).toContain('Start a session');
   expect(screen.getByRole('button', { name: 'Go' })).toBeTruthy();
@@ -16,6 +16,14 @@ test('EmptyState renders title, hint and action as a status', () => {
   render(<EmptyState title="Only title" live />);
   expect(screen.getByRole('status').className).toBe('state-empty');
   expect(screen.getByRole('status').querySelector('.state-hint')).toBeNull();
+});
+
+test('a live EmptyState keeps its action outside the live region', () => {
+  const { container } = render(<EmptyState title="Empty" hint="Hint" action={<button type="button">Reset</button>} live />);
+  const status = screen.getByRole('status');
+  expect(status.textContent).toBe('EmptyHint');
+  expect(screen.getByRole('button', { name: 'Reset' }).closest('[role="status"]')).toBeNull();
+  expect(container.firstElementChild?.className).toBe('state-empty');
 });
 
 test('static EmptyState is not a live region', () => {

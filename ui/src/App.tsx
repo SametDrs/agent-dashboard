@@ -28,6 +28,7 @@ import { loadOfficePrefs, saveOfficePrefs, type OfficePrefs } from './office/pre
 import { loadOfficeLayout, onEvent, onHandoffDone, requestLayout, resetOfficeLayout, saveOfficeLayout, send, useCore } from './coreStore';
 import { LanguageContext, useT } from './i18n';
 import { useAppliedTheme } from './theme/applyTheme';
+import { NARROW_QUERY, useMediaQuery } from './theme/useMediaQuery';
 import type { MessageKey, T } from './i18n';
 import { eventMessage } from './i18n/eventText';
 
@@ -564,6 +565,8 @@ function AppBody() {
     [visibleSessions],
   );
   const pendingCount = pendingAll.length;
+  // At the narrow breakpoint the sidebar rail shows the only pending badge.
+  const narrow = useMediaQuery(NARROW_QUERY);
   pendingApprovalExists.current = reveal => pendingAll.some(item => item.id === reveal.id && item.sessionId === reveal.sessionId);
   function clearRequestedApproval() {
     requestedApproval.current = null;
@@ -701,15 +704,17 @@ function AppBody() {
     }
   }
 
+  // Settings, new session and usage render outside .app like the other modals, so .app is inert behind every one of them.
+  const appModalOpen = dialog?.type === 'settings' || dialog?.type === 'new' || dialog?.type === 'usage';
   useLayoutEffect(() => {
     const app = background.current;
     const history = historyBackground.current;
-    for (const [element, hidden] of [[app, historyOpen || roleOpen || !!worktreeRun || confirmingResume], [history, confirmingResume]] as const) {
+    for (const [element, hidden] of [[app, historyOpen || roleOpen || !!worktreeRun || confirmingResume || appModalOpen], [history, confirmingResume]] as const) {
       element?.toggleAttribute('inert', hidden);
       if (hidden) element?.setAttribute('aria-hidden', 'true');
       else element?.removeAttribute('aria-hidden');
     }
-  }, [historyOpen, roleOpen, worktreeRun, confirmingResume]);
+  }, [historyOpen, roleOpen, worktreeRun, confirmingResume, appModalOpen]);
 
   useEffect(() => {
     if (dialog?.type === 'history' && !historyOpen) setDialog(null);
@@ -852,12 +857,14 @@ function AppBody() {
               onSession={pickSession} onNew={() => changeDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
               onHistory={() => { if (workspace) changeDialog({ type: 'history', workspaceId: workspace.id }); }} />
           </div>
-          <PendingBadge count={pendingCount} onOpen={openPendingApproval} />
-          <LayoutMenu layouts={layouts} loadedLayout={layouts.find(layout => layout.id === loadedLayoutId)}
+          <div className="dashboard-tools">
+            {!narrow && <PendingBadge count={pendingCount} onOpen={openPendingApproval} />}
+            <LayoutMenu layouts={layouts} loadedLayout={layouts.find(layout => layout.id === loadedLayoutId)}
             ready={restored} connected={connected} closedPanels={closedPanels}
             getDoc={getDocForSave}
             onTemplate={chooseTemplate} onReset={() => chooseTemplate(template.current)} onLoad={loadSavedLayout}
             onReveal={id => dock.current?.reveal(id)} onSaved={savedCurrentLayout} onDeleted={deletedLayout} />
+          </div>
         </div>
         <ComposerStateContext.Provider value={composerState}>
           <ApprovalStateContext.Provider value={approvalStore}>
@@ -870,16 +877,16 @@ function AppBody() {
       </main>
       {!staleDialog && target && dialog && 'tab' in dialog && <Terminal target={target} connected={connected} initialTab={dialog.tab}
         onClose={closeDialog} externalActions={readerActions(terminalSession)} />}
-      {dialog?.type === 'settings' && <WorkspaceWorktreeContext.Provider value={workspace?.worktreeAvailable}>
-        <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
-          office={officePrefs} onOfficeChange={updateOfficePrefs}
-          roles={roles} onClose={closeDialog} onUsage={() => changeDialog({ type: 'usage' })} />
-      </WorkspaceWorktreeContext.Provider>}
-      {dialog?.type === 'new' && <NewSession connected={connected} providers={providerInfo} enabledProviders={enabledProviders} initialCwd={dialog.initialCwd}
-        onClose={closeDialog} onSettings={openSettings} onCreated={selectSessionFromDialog} />}
-      {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
+    {dialog?.type === 'settings' && <WorkspaceWorktreeContext.Provider value={workspace?.worktreeAvailable}>
+      <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
+        office={officePrefs} onOfficeChange={updateOfficePrefs}
+        roles={roles} onClose={closeDialog} onUsage={() => changeDialog({ type: 'usage' })} />
+    </WorkspaceWorktreeContext.Provider>}
+    {dialog?.type === 'new' && <NewSession connected={connected} providers={providerInfo} enabledProviders={enabledProviders} initialCwd={dialog.initialCwd}
+      onClose={closeDialog} onSettings={openSettings} onCreated={selectSessionFromDialog} />}
+    {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
     {dialog?.type === 'role' && launcherParent && <RoleLauncher sessionId={dialog.sessionId} roles={roles} name={dialog.name} initialTask={dialog.task}
       disabled={!connected || launcherParent.handoffPending}
       onClose={closeDialog} onSpawned={() => {

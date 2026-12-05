@@ -3,11 +3,15 @@ import type { ReactNode } from 'react';
 /**
  * Shared empty state: a title, an optional hint and an optional action.
  * `live` makes it a polite status region; use it only where the content changes at runtime, not for static placeholders.
+ * With an action, only the title and hint form the live region; the action button never sits inside it.
  */
 export function EmptyState({ title, hint, action, compact, live }: { title: string; hint?: string; action?: ReactNode; compact?: boolean; live?: boolean }) {
-  return <div className={compact ? 'state-empty compact' : 'state-empty'} role={live ? 'status' : undefined}>
+  const text = <>
     <p className="state-title">{title}</p>
     {hint && <p className="state-hint">{hint}</p>}
+  </>;
+  return <div className={compact ? 'state-empty compact' : 'state-empty'} role={live && !action ? 'status' : undefined}>
+    {live && action ? <div className="state-live" role="status">{text}</div> : text}
     {action}
   </div>;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { APP_NAME } from '@shared/appInfo';
 import { Mascot } from '../mascots';
 import { isLive } from './AgentCard';
@@ -49,7 +49,7 @@ function SidebarSession({ entry, selected, onPick }: Pick<SidebarProps, 'selecte
   );
 }
 
-/** In the top bar flow, stacked above the modal backdrop (see .pendbadge), so it stays visible in Settings and every other view. */
+/** In the top bar next to the Layout button, wide windows only (the rail shows the count at the narrow breakpoint); below modal layers. */
 export function PendingBadge({ count, onOpen }: { count: number; onOpen: () => void }) {
   const t = useT();
   if (count <= 0) return null;
@@ -68,14 +68,43 @@ export function Sidebar(props: SidebarProps) {
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
+  const rail = useRef<HTMLElement>(null);
+  const restoreFocus = useRef(false);
   const { active, selected, connected, onPick, onSettings, pendingCount = 0, onPending } = props;
   const expanded = narrow && open;
 
+  // A wide window drops the overlay state, so narrowing again does not reopen it.
+  useEffect(() => { if (!narrow) setOpen(false); }, [narrow]);
+
+  // The rail is inert behind the overlay; focus returns to the toggle only after inert is gone.
+  useLayoutEffect(() => {
+    rail.current?.toggleAttribute('inert', expanded);
+    if (!expanded && restoreFocus.current) toggle.current?.focus();
+    restoreFocus.current = false;
+  }, [expanded]);
+
+  function closeOverlay() {
+    restoreFocus.current = true;
+    setOpen(false);
+  }
+
   useEffect(() => {
     if (!expanded) return;
-    overlay.current?.querySelector<HTMLElement>('[tabindex="0"],button:not(:disabled)')?.focus();
-    const close = () => { setOpen(false); toggle.current?.focus(); };
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); close(); } };
+    const focusables = () => Array.from(overlay.current?.querySelectorAll<HTMLElement>('[tabindex="0"],button:not(:disabled)') ?? []);
+    focusables()[0]?.focus();
+    const close = closeOverlay;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); close(); return; }
+      if (event.key !== 'Tab') return;
+      const items = focusables();
+      if (!items.length) return;
+      const [first, last] = [items[0], items[items.length - 1]];
+      const inside = overlay.current?.contains(document.activeElement);
+      if (!inside || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
     const onPointer = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && (overlay.current?.contains(target) || toggle.current?.contains(target))) return;
@@ -90,14 +119,14 @@ export function Sidebar(props: SidebarProps) {
   }, [expanded]);
 
   if (!narrow) return <SidebarPanel {...props} />;
-  const pick = (id: string | null) => { setOpen(false); toggle.current?.focus(); onPick(id); };
+  const pick = (id: string | null) => { closeOverlay(); onPick(id); };
   return <>
-    <aside className="side-rail" aria-label={t('sidebar.rail')}>
+    <aside className="side-rail" ref={rail} aria-label={t('sidebar.rail')}>
       <b className="rail-brand" role="img" aria-label={APP_NAME} title={APP_NAME}>
         {APP_NAME.split('-').map(word => word[0]).join('').toUpperCase()}
         <i className={connected ? 'rail-dot run' : 'rail-dot'} aria-hidden="true" />
       </b>
-      <button type="button" ref={toggle} className="rail-btn" aria-expanded={expanded} aria-controls="sidebar-overlay"
+      <button type="button" ref={toggle} className="rail-btn" aria-expanded={expanded} aria-controls={expanded ? 'sidebar-overlay' : undefined}
         aria-label={t('sidebar.sessions')} title={t('sidebar.sessions')} onClick={() => setOpen(value => !value)}>☰</button>
       {pendingCount > 0 && <button type="button" className="rail-pend" aria-label={t('sidebar.pending', { n: pendingCount })}
         onClick={onPending}>⚠ {pendingCount}</button>}
@@ -115,7 +144,7 @@ export function Sidebar(props: SidebarProps) {
       <button type="button" className="rail-btn rail-settings" aria-label={t('sidebar.settings')} title={t('sidebar.settings')}
         onClick={onSettings}>⚙</button>
     </aside>
-    {expanded && <div className="side-overlay" id="sidebar-overlay" ref={overlay}>
+    {expanded && <div className="side-overlay" id="sidebar-overlay" ref={overlay} role="dialog" aria-modal="true" aria-label={t('sidebar.sessions')}>
       <SidebarPanel {...props} onPick={pick} onSettings={() => { setOpen(false); onSettings(); }} />
     </div>}
   </>;

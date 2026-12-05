@@ -101,6 +101,14 @@ export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChild
     return () => document.removeEventListener('pointerdown', onPointer);
   }, [menuOpen]);
 
+  // A disabled bar has no usable menu items; close the menu and keep focus on its button.
+  useEffect(() => {
+    if (!disabled || !menuOpen) return;
+    const focused = menu.current?.contains(document.activeElement);
+    setMenuOpen(false);
+    if (focused) menuButton.current?.focus();
+  }, [disabled, menuOpen]);
+
   function menuItems() {
     return Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
   }
@@ -212,23 +220,28 @@ export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChild
           })}
         </div>
         <div className="workspace-actions">
-          <button type="button" className="btn" disabled={disabled || !window.core?.pickFolder}
+          {/* While busy these stay focusable (aria-disabled), so focus does not fall to the body during an async action. */}
+          <button type="button" className="btn" disabled={!connected || !window.core?.pickFolder} aria-disabled={busy || undefined}
             onClick={() => void run('pick')}>{t('workspace.add')}</button>
-          <button type="button" className="btn" ref={menuButton} disabled={disabled} aria-haspopup="menu" aria-expanded={menuOpen}
-            aria-controls="workspace-menu" onClick={() => menuOpen ? setMenuOpen(false) : openMenu('first')}
+          <button type="button" className="btn" ref={menuButton} disabled={!connected} aria-disabled={busy || undefined} aria-haspopup="menu" aria-expanded={menuOpen}
+            aria-controls="workspace-menu" onClick={() => { if (menuOpen) setMenuOpen(false); else if (!disabled) openMenu('first'); }}
             onKeyDown={event => {
               if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+              if (disabled) return;
               event.preventDefault();
               openMenu(event.key === 'ArrowDown' ? 'first' : 'last');
             }}>{t('workspace.menu')} <span aria-hidden="true">▾</span></button>
           <div className="workspace-menu" id="workspace-menu" role="menu" aria-label={t('workspace.menu')} ref={menu}
-            hidden={!menuOpen} onKeyDown={menuKey}>
-            <button type="button" role="menuitem" className="workspace-menu-item" tabIndex={-1} disabled={disabled} aria-expanded={recent !== null}
+            hidden={!menuOpen} onKeyDown={menuKey} onBlur={event => {
+              const next = event.relatedTarget;
+              if (next instanceof Node && !menu.current?.contains(next) && !menuButton.current?.contains(next)) setMenuOpen(false);
+            }}>
+            <button type="button" role="menuitem" className="workspace-menu-item" tabIndex={-1} disabled={disabled}
               onClick={menuAction(() => recent ? setEditor(null) : void run({ type: 'ctlWorkspaceRecent' }))}>{t('workspace.recent')}</button>
             {workspace && <>
               <button type="button" role="menuitem" className="workspace-menu-item" tabIndex={-1} disabled={disabled}
                 onClick={menuAction(onHistory)}>{t('history.open')}</button>
-              <button type="button" role="menuitem" className="workspace-menu-item" tabIndex={-1} disabled={disabled} aria-expanded={rename !== null}
+              <button type="button" role="menuitem" className="workspace-menu-item" tabIndex={-1} disabled={disabled}
                 onClick={menuAction(() => {
                   setError('');
                   setEditor(rename ? null : { type: 'rename', workspaceId: workspace.id, name: workspace.name });

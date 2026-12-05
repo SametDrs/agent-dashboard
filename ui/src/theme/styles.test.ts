@@ -92,8 +92,27 @@ describe('cssAudit', () => {
   });
 
   it('rawColorLiterals finds raw colors inside ts/tsx string literals only', () => {
-    const src = "const a = { color: 'rgb(1, 2, 3)' }; const b = \"hsl(1 2% 3%)\"; const c = `gray`; const red = 1; const d = 'tomato'; const e = 'var(--color-text)'; const f = 'deferred'; const g = '#abc';";
+    const src = "const a = { color: 'rgb(1, 2, 3)' }; const b = \"hsl(1 2% 3%)\"; const c = `gray`; const red = 1; const d = 'tomato'; const e = 'var(--color-text)'; const f = 'deferred'; const g = { background: '#abc' };";
     expect(rawColorLiterals(src).map((v) => v.toLowerCase())).toEqual(['rgb(', 'hsl(', 'gray', 'tomato', '#abc']);
+  });
+
+  it('rawColorLiterals ignores words in ordinary strings, JSX text and comments', () => {
+    const src = [
+      "const plan = 'Gold plan'; const cls = 'btn red'; const id = '#add'; const blue = 'is blue now';",
+      "// Don't use red here",
+      "/* it's 'tomato' */",
+      "export const X = () => <p className=\"note\">Don't pick red</p>;",
+      "const y = 'ok';",
+    ].join(String.fromCharCode(10));
+    expect(rawColorLiterals(src)).toEqual([]);
+  });
+
+  it('rawColorLiterals finds raw colors in style contexts and whole color values', () => {
+    const src = [
+      "export const X = () => <div style={{ border: '1px solid red', boxShadow: `0 0 2px ${'black'}` }}><svg><path fill=\"#123456\" /></svg></div>;",
+      "ctx.fillStyle = 'gold'; const c = '#a1b2c3'; const d = { borderColor: 'navy' };",
+    ].join(String.fromCharCode(10));
+    expect(rawColorLiterals(src)).toEqual(['red', 'black', '#123456', 'gold', '#a1b2c3', 'navy']);
   });
 
   it('hexLiterals finds hex colors but not entities', () => {

@@ -1,4 +1,5 @@
 // Pure CSS/source audits used by styles.test.ts: string in, findings out.
+import ts from 'typescript';
 
 /** Token names that Task 1 kept as aliases and Task 3 removed. */
 export const LEGACY_NAMES = [
@@ -105,14 +106,54 @@ export const NAMED_COLORS = [
 const COLOR_FUNCTIONS = ['rgba?', 'hsla?', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'color'];
 const RAW_COLOR = new RegExp(String.raw`#[0-9a-f]{3,8}\b|(?<![\w-])(?:${COLOR_FUNCTIONS.join('|')})\(|(?<![\w-])(?:${NAMED_COLORS.join('|')})(?![\w-])`, 'gi');
 
-const STRING_LITERAL = /'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g;
+/** Object keys, JSX attributes and assigned properties whose string values are CSS colors or contain them. */
+const STYLE_NAME = /^(?:style|color|fill|stroke|background|border|outline|stop-?color|flood-?color|lighting-?color)$|color$|^(?:background|border|outline)|shadow$|^(?:fill|stroke)style$|^--/i;
+const WHOLE_FUNCTION = new RegExp(String.raw`^\s*(?:${COLOR_FUNCTIONS.join('|')})\(.*\)\s*$`, 'is');
+const WHOLE_HEX = /^\s*#(?:[0-9a-f]{6}|[0-9a-f]{8})\s*$/i;
+const WHOLE_NAMED = new RegExp(String.raw`^\s*(?:${NAMED_COLORS.join('|')})\s*$`, 'i');
 
-/** Raw colors inside the string literals of a ts/tsx source (inline styles, style objects). */
-export function rawColorLiterals(source: string): string[] {
-  const out: string[] = [];
-  for (const lit of source.matchAll(STRING_LITERAL)) {
-    for (const m of lit[0].slice(1, -1).matchAll(RAW_COLOR)) out.push(m[0]);
+function nameText(name: ts.Node | undefined): string {
+  if (!name) return '';
+  if (ts.isIdentifier(name) || ts.isPrivateIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) return name.text;
+  if (ts.isJsxNamespacedName(name)) return name.name.text;
+  return '';
+}
+
+/** True when a literal sits in a style context: a style/color-like object key, JSX attribute or assigned property. */
+function inStyleContext(node: ts.Node): boolean {
+  for (let at: ts.Node | undefined = node.parent; at; at = at.parent) {
+    if (ts.isPropertyAssignment(at) && STYLE_NAME.test(nameText(at.name))) return true;
+    if (ts.isJsxAttribute(at)) return STYLE_NAME.test(nameText(at.name));
+    if (ts.isBinaryExpression(at) && at.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(at.left) && STYLE_NAME.test(at.left.name.text)) return true;
+    if (ts.isBlock(at) || ts.isSourceFile(at)) return false;
   }
+  return false;
+}
+
+/**
+ * Raw colors in the real string literals of a ts/tsx source, parsed with the TypeScript compiler, so comments and JSX
+ * text never count. Inside a style context (style objects, color/background/border/fill/stroke/shadow keys, `fill`
+ * attributes, `ctx.fillStyle = ...`) every raw color counts. Elsewhere only a literal that is a whole color value counts
+ * (`rgb(...)`, a named color, or a 6/8-digit hex; 3- or 4-digit hashes stay ids), so `'Gold plan'` or `'btn red'` pass.
+ */
+export function rawColorLiterals(source: string): string[] {
+  const file = ts.createSourceFile('audit.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const out: string[] = [];
+  const check = (node: ts.Node, text: string, whole: boolean) => {
+    if (inStyleContext(node)) {
+      for (const m of text.matchAll(RAW_COLOR)) out.push(m[0]);
+    } else if (whole && (WHOLE_FUNCTION.test(text) || WHOLE_HEX.test(text) || WHOLE_NAMED.test(text))) {
+      const first = text.match(RAW_COLOR);
+      if (first) out.push(first[0]);
+    }
+  };
+  const visit = (node: ts.Node) => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) check(node, node.text, true);
+    else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) check(node, node.text, false);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
   return out;
 }
 

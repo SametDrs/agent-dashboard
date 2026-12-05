@@ -226,7 +226,7 @@ export function DockHost({ initial, onChange, onResize, onReady, onReset }: Dock
   return <div className="dock-host">
     <div className="dock-surface" ref={container} />
     {api && mounts.length === 0 && <div className="dock-empty">
-      <EmptyState live title={t('layout.empty')} action={<button type="button" className="btn primary"
+      <EmptyState title={t('layout.empty')} action={<button type="button" className="btn primary"
         onClick={onReset ?? (() => handle.current?.applyTemplate('mixed'))}>{t('layout.reset')}</button>} />
     </div>}
     <DockApiContext.Provider value={api}>

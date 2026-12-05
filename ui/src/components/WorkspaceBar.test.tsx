@@ -46,6 +46,44 @@ test('secondary workspace actions live in the workspace menu', async () => {
   expect(screen.getByRole('group', { name: 'Recent folders' })).toBeTruthy();
 });
 
+test('focus stays on the menu button while an async menu action runs', async () => {
+  let resolve!: (value: Awaited<ReturnType<typeof request>>) => void;
+  vi.mocked(request).mockReturnValue(new Promise(done => { resolve = done; }));
+  renderBar();
+  const menuButton = screen.getByRole('button', { name: 'Workspace' });
+  fireEvent.click(menuButton);
+  const recent = screen.getByRole('menuitem', { name: 'Recent folders' });
+  const rename = screen.getByRole('menuitem', { name: 'Rename workspace' });
+  expect(recent.hasAttribute('aria-expanded')).toBe(false);
+  expect(rename.hasAttribute('aria-expanded')).toBe(false);
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Archive workspace' }));
+  expect(request).toHaveBeenCalledWith({ type: 'ctlWorkspaceArchive', workspaceId: 'w1' });
+  expect(document.activeElement).toBe(menuButton);
+  expect((menuButton as HTMLButtonElement).disabled).toBe(false);
+  expect(menuButton.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(menuButton);
+  expect(screen.queryByRole('menu')).toBeNull();
+  await act(async () => { resolve({ type: 'ctlReply', requestId: 1, ok: true } as Awaited<ReturnType<typeof request>>); });
+  expect(document.activeElement).toBe(menuButton);
+  expect(menuButton.hasAttribute('aria-disabled')).toBe(false);
+});
+
+test('the menu closes when the bar becomes disabled or focus leaves it', () => {
+  const props = { workspaces: [workspace], sessions: [], workspaceId: 'w1', sessionId: null, sessionPanelMounted: false,
+    onWorkspace: vi.fn(), onSession: vi.fn(), onNew: vi.fn(), onHistory: vi.fn() };
+  const view = render(<WorkspaceBar {...props} connected />);
+  const menuButton = screen.getByRole('button', { name: 'Workspace' });
+  fireEvent.keyDown(menuButton, { key: 'ArrowDown' });
+  expect(screen.getByRole('menu')).toBeTruthy();
+  view.rerender(<WorkspaceBar {...props} connected={false} />);
+  expect(screen.queryByRole('menu')).toBeNull();
+  view.rerender(<WorkspaceBar {...props} connected />);
+  fireEvent.keyDown(menuButton, { key: 'ArrowDown' });
+  const item = screen.getAllByRole('menuitem')[0];
+  fireEvent.blur(item, { relatedTarget: screen.getByRole('button', { name: 'New session' }) });
+  expect(screen.queryByRole('menu')).toBeNull();
+});
+
 test('workspace menu works from the keyboard', () => {
   renderBar();
   const menuButton = screen.getByRole('button', { name: 'Workspace' });

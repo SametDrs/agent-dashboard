@@ -72,7 +72,7 @@
 - Core: `parseSettings` accepts only the three values. Default mode turns a missing or invalid value into `'system'`, and reject mode throws `Invalid setting: theme`.
 - Produces in `applyTheme.ts`:
   - `resolveTheme(pref: ThemePref, prefersDark: boolean): ThemeName`
-  - `applyTheme(theme: ThemeName, root?: HTMLElement): void` sets `data-theme`, sets `style.colorScheme` and writes `localStorage['ad.theme']` (a storage error is ignored).
+  - `applyTheme(theme: ThemeName, root?: HTMLElement): void` sets `data-theme`, sets `style.colorScheme` and writes `localStorage['ad.themePref']` (a storage error is ignored).
   - `cachedTheme(): ThemeName` returns the cached value, else `'dark'`. `main.tsx` calls `applyTheme(cachedTheme())` before `createRoot`.
   - `useAppliedTheme(pref: ThemePref | undefined): ThemeName`. Before settings arrive it keeps the cached theme. It follows `useMediaQuery('(prefers-color-scheme: dark)')` while `pref === 'system'`.
 - Produces in `useMediaQuery.ts`: `useMediaQuery(query: string): boolean`. It subscribes to `change` and returns `false` when `matchMedia` is missing (jsdom).
@@ -81,7 +81,7 @@
 
 - [ ] **Step 1: Write failing tests.** `core/test/settings.test.ts`: `missing theme reads as system`; `invalid theme is rejected in reject mode`; `theme round-trips`. `applyTheme.test.ts`: `resolveTheme maps system by preference and keeps manual choices`; `applyTheme sets data-theme, color-scheme and the cache`; `cached theme is applied before the first render` (`cachedTheme` with and without a stored value, and with a broken storage); `system follows prefers-color-scheme changes` (fake `matchMedia` firing `change`); `manual theme ignores the OS preference`. `Settings.test.tsx`: `theme select saves the chosen theme`; `theme select shows the current value`.
 - [ ] **Step 2: Run** `npx vitest run core/test/settings.test.ts ui/src/theme/applyTheme.test.ts ui/src/components/Settings.test.tsx` → FAIL.
-- [ ] **Step 3: Implement.** `App.tsx` calls `useAppliedTheme(settings?.theme)` next to the `lang` effect. CONST.md: the `theme` setting contract and the `ad.theme` cache key. Before the phase end, the light theme may still look rough in places that Tasks 3–6 fix. It only has to be readable.
+- [ ] **Step 3: Implement.** `App.tsx` calls `useAppliedTheme(settings?.theme)` next to the `lang` effect. CONST.md: the `theme` setting contract and the `ad.themePref` cache key. Before the phase end, the light theme may still look rough in places that Tasks 3–6 fix. It only has to be readable.
 - [ ] **Step 4: Run** → PASS; `npx tsc -b`; `npm run shots` with the new matrix. Read `settings-appearance` in both themes, and `start`, `chat-approval` and `office` in light.
 - [ ] **Step 5: Commit** `feat(ui): light and dark themes with a system setting` (+ BACKLOG, BACKLOGLOG, CONST). Push.
 

@@ -31,6 +31,7 @@
   .state-empty.compact{padding:var(--space-5);gap:var(--space-3)}
   .state-title{color:var(--color-text);font-weight:600}
   .state-hint{font-size:var(--text-sm)}
+  .state-live{display:grid;gap:inherit;justify-items:inherit}
   .state-error{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-4);padding:var(--space-4) var(--space-5);border:1px solid var(--color-danger);border-radius:var(--radius-lg);background:var(--color-danger-bg);color:var(--color-danger);overflow-wrap:anywhere}
   .mono{font-family:var(--font-mono);font-variant-numeric:tabular-nums}
   .app{display:grid;grid-template-columns:280px 1fr;min-height:100dvh}
@@ -239,7 +240,7 @@
   .tbody.nopad{padding:0}
   .diff-empty{padding:14px 18px;color:var(--color-text-subtle)}
 
-  .settings{width:min(480px,100%);max-height:calc(100dvh - 48px);background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-xl);box-shadow:var(--shadow-3);overflow:auto}
+  .settings{width:min(480px,100%);max-height:calc(100vh - 48px);max-height:calc(100dvh - 48px);background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-xl);box-shadow:var(--shadow-3);overflow:auto}
   .settings .sh{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;border-bottom:1px solid var(--color-border)}
   .settings .sh h3{font-size:15px}
   .x{background:none;border:0;color:var(--color-text-muted);font-size:20px;cursor:pointer}
@@ -280,7 +281,6 @@
 
   @media (max-width:1100px){.limits{grid-template-columns:1fr}}
   @media (max-width:760px){
-    main{padding:16px}
     .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
     .diffwrap{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.files{border-right:0;border-bottom:1px solid var(--color-border);max-height:120px}
   }
@@ -288,6 +288,8 @@
   /* ---------- workspace and session tabs ---------- */
   .dashboard-header{display:grid;grid-template-columns:minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:auto;gap:12px;align-items:start}
   .dashboard-top{min-width:0}
+  /* The pending badge shares the Layout button's cell, so it adds no grid column. */
+  .dashboard-tools{display:flex;align-items:center;gap:var(--space-4)}
   .layout-menu{position:relative;z-index:2}
   .layout-menu-popover{position:absolute;top:calc(100% + 6px);right:0;width:min(330px,calc(100vw - 48px));max-height:70dvh;overflow:auto;padding:10px;display:grid;justify-items:start;gap:6px;background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-3)}
   .layout-menu-popover[hidden]{display:none}
@@ -331,7 +333,8 @@
   .workspace-menu-item:hover,.workspace-menu-item:focus-visible,.workspace-menu-item[aria-expanded="true"]{background:var(--color-surface-2)}
   .workspace-menu-item:disabled{opacity:.5;cursor:default}
   .workspace-row > .btn,.workspace-actions > .btn{max-width:100%;overflow-wrap:anywhere}
-  @container (max-width:34rem){.workspace-row > .workspace-tabs{flex-basis:100%}}
+  /* Tabs get their own line only when the bar is really narrow; above that they scroll beside the actions (header <= 15% at 1000x700). */
+  @container (max-width:26rem){.workspace-row > .workspace-tabs{flex-basis:100%}}
   .workspace-editor{padding:8px;border:1px solid var(--color-border);border-radius:var(--radius-lg);color:var(--color-text-muted)}
   .workspace-recent{max-height:min(12rem,25dvh);overflow:auto;overscroll-behavior:contain}
   .workspace-rename input{min-width:100px;max-width:100%}
@@ -372,7 +375,7 @@
     --dv-activegroup-hiddenpanel-tab-background-color:var(--color-surface);
     --dv-inactivegroup-hiddenpanel-tab-background-color:var(--color-surface);
     --dv-activegroup-visiblepanel-tab-color:var(--color-text);
-    --dv-inactivegroup-visiblepanel-tab-color:var(--color-text);
+    --dv-inactivegroup-visiblepanel-tab-color:var(--color-text-muted);
     --dv-activegroup-hiddenpanel-tab-color:var(--color-text-muted);
     --dv-inactivegroup-hiddenpanel-tab-color:var(--color-text-muted);
     --dv-tab-divider-color:var(--color-border);
@@ -393,7 +396,7 @@
     --dv-scrollbar-background-color:var(--color-border);
     --dv-drag-over-background-color:color-mix(in srgb,var(--color-info) 22%,transparent);
     --dv-drag-over-border-color:var(--color-info);
-    --dv-drag-over-border:none;
+    --dv-drag-over-border:2px solid var(--color-accent);
     --dv-edge-dock-indicator-color:var(--color-info);
     --dv-edge-drop-strip-size:8px;
     --dv-smart-guides-color:var(--color-info);
@@ -429,7 +432,8 @@
     --dv-tab-group-line-opacity:.6;
   }
   .dockview-theme-ad .dv-tabs-and-actions-container{font-family:var(--font-ui)}
-  .dockview-theme-ad .dv-tab.dv-active-tab{box-shadow:inset 0 -2px 0 var(--color-accent)}
+  /* Only the active group's visible tab gets the accent underline; inactive groups use the muted tab color. */
+  .dockview-theme-ad .dv-groupview.dv-active-group .dv-tab.dv-active-tab{box-shadow:inset 0 -2px 0 var(--color-accent)}
   .dockview-theme-ad .dv-sash:hover{background-color:var(--color-border)}
   .dock-surface,.dock-panel,.workspace-chat{width:100%;height:100%;min-width:0;min-height:0}
   .dock-panel,.workspace-chat{overflow:auto}
@@ -616,8 +620,8 @@
   .cmenu-actions .btn{text-align:left;overflow-wrap:anywhere}
 
   /* ---------- approvals ---------- */
-  /* In the top bar flow; positioned above the modal backdrop so it stays visible over Settings. */
-  .pendbadge{position:relative;z-index:calc(var(--z-modal) + 1);align-self:center;white-space:nowrap;background:var(--color-warning-bg);border:1px solid var(--color-warning);color:var(--color-warning);font:600 12px var(--font-ui);padding:3px 10px;border-radius:var(--radius-pill);cursor:pointer;animation:p 1.4s infinite}
+  /* In the top bar next to the Layout button; no z-index, so modal backdrops cover it (and .app is inert behind modals). */
+  .pendbadge{white-space:nowrap;background:var(--color-warning-bg);border:1px solid var(--color-warning);color:var(--color-warning);font:600 12px var(--font-ui);padding:3px 10px;border-radius:var(--radius-pill);cursor:pointer;animation:p 1.4s infinite}
   .chat-approvals{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-height:3.5rem;max-height:45%;overflow:auto}
   .approval{background:linear-gradient(var(--color-warning-bg),var(--color-warning-bg)),var(--color-surface);border:1px solid var(--color-warning);border-radius:var(--radius-xl);padding:10px 14px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;overflow-wrap:anywhere}
   .approval .atitle{font-weight:600;font-size:13px;color:var(--color-warning)}
