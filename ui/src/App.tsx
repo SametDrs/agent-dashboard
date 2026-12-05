@@ -32,6 +32,8 @@ import { useAppliedTheme } from './theme/applyTheme';
 import { NARROW_QUERY, useMediaQuery } from './theme/useMediaQuery';
 import type { MessageKey, T } from './i18n';
 import { eventMessage } from './i18n/eventText';
+import { planNotifications, trayState, type NotifyInput, type NotifyIntent, type NotifyTarget } from './notify';
+import { NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX } from '@shared/notifyIpc';
 
 function parentDirectory(cwd: string) {
   const root = cwd.match(/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]?|[\\/])/i)?.[0] ?? '';
@@ -775,14 +777,64 @@ function AppBody() {
     if (fresh.length) playApprovalSound(soundRef.current);
   }, [pendingAll, connected]);
 
+  // OS notifications: core state is diffed against the previous update of the same snapshot; the first
+  // update after a load or reconnect only seeds it. Main shows them only while the window is in the background.
+  const notifyPrev = useRef<{ epoch: number; input: NotifyInput } | null>(null);
+  const notifyTargets = useRef(new Map<string, NotifyTarget>());
+  const notifyPrefs = useRef(DEFAULT_SETTINGS.notifications);
+  notifyPrefs.current = settings?.notifications ?? DEFAULT_SETTINGS.notifications;
+  const emitNotifications = useCallback((intents: NotifyIntent[]) => {
+    const notify = window.core?.notify;
+    if (!notify) return;
+    const clean = (text: string, max: number) => text.replace(/ /g, '').slice(0, max);
+    for (const intent of intents) {
+      const title = clean(tRef.current(intent.title.key, intent.title.vars), NOTIFY_TITLE_MAX);
+      if (!title) continue;
+      const targets = notifyTargets.current;
+      targets.delete(intent.id);
+      targets.set(intent.id, intent.target);
+      if (targets.size > 100) targets.delete(targets.keys().next().value!);
+      try {
+        notify({ id: intent.id, kind: intent.kind, title, body: clean(tRef.current(intent.body.key, intent.body.vars), NOTIFY_BODY_MAX) });
+      } catch (error) { console.error('notification failed:', error); }
+    }
+  }, []);
+  useEffect(() => {
+    if (!connected) { notifyPrev.current = null; return; }
+    const input: NotifyInput = {
+      pending: pendingAll.map(({ id, sessionId, summary }) => ({ id, sessionId, summary })),
+      runs: agentRuns.map(({ id, state, role, provider }) => ({ id, state, role, provider })),
+    };
+    const prev = notifyPrev.current?.epoch === snapshotEpoch ? notifyPrev.current.input : null;
+    notifyPrev.current = { epoch: snapshotEpoch, input };
+    emitNotifications(planNotifications(prev, input, [], notifyPrefs.current));
+  }, [pendingAll, agentRuns, connected, snapshotEpoch, emitNotifications]);
+  const onNotifyTarget = useRef<(target: NotifyTarget) => void>(() => {});
+  onNotifyTarget.current = target => {
+    if (target.type === 'approval') { openApproval({ id: target.approvalId, sessionId: target.sessionId }); return; }
+    if (target.type === 'agent') { if (target.id) changeDialog({ type: 'agent', id: target.id, tab: 'conv' }); return; }
+    const run = agentRuns.find(item => item.id === target.id);
+    const sessionId = run?.sessionId ?? run?.parentId;
+    if (sessionId && controlled.some(item => item.id === sessionId)) selectSessionFromDialog(sessionId);
+  };
+  useEffect(() => window.core?.onNotificationClick?.(id => {
+    const target = notifyTargets.current.get(id);
+    if (target) onNotifyTarget.current(target);
+  }), []);
+  useEffect(() => {
+    try { window.core?.setTray?.(trayState(pendingCount, t)); } catch (error) { console.error('tray update failed:', error); }
+  }, [pendingCount, t]);
+
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
 
   useEffect(() => {
-    const stop = onEvent(({ kind, msg }, current) => {
+    const stop = onEvent(({ kind, msg, agentId }, current) => {
       showToast(eventMessage(msg, tRef.current));
+      const seen = notifyPrev.current?.input;
+      if (seen) emitNotifications(planNotifications(seen, seen, [{ kind, msg, agentId: agentId ?? null }], notifyPrefs.current));
       playEventSound(kind, soundRef.current, current.agents.some(isLive));
     });
     function onGesture(event: Event) {
@@ -796,7 +848,7 @@ function AppBody() {
       document.removeEventListener('click', onGesture, true);
       document.removeEventListener('keydown', onGesture, true);
     };
-  }, [showToast]);
+  }, [showToast, emitNotifications]);
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {

@@ -100,8 +100,11 @@ export interface ServerSettings {
   nativeSubagents: boolean;
   onboardingDone: boolean;
   terminalShell: string;         // '' = auto-detect; else an absolute path to an existing shell (.exe on Windows)
+  notifications: Record<NotifyKind, boolean>; // per-kind OS notification toggles; missing flags read as true
 }
 export type EventKind = 'done' | 'err' | 'stuck' | 'limit';
+/** OS notification kinds (shown only while the window is in the background). */
+export type NotifyKind = 'approval' | 'agentDone' | 'agentError' | 'stuck';
 export type LimitKey = 'claude.fiveHour' | 'claude.weekly' | 'codex.fiveHour' | 'codex.weekly'
   | 'agy.geminiFiveHour' | 'agy.geminiWeekly' | 'agy.argonWeekly';
 /** Language-neutral toast text. Core JSON-encodes it into the event `msg`; the renderer translates it. */
@@ -363,6 +366,7 @@ export const DEFAULT_SETTINGS: ServerSettings = {
   sidebarFolders: [], language: 'en', theme: 'system', statuslineBridge: false, claudePath: '', codexPath: '', agyPath: '',
   enabledProviders: { claude: true, codex: true, agy: true },
   spawnApprovalMode: 'never', concurrentAgentLimit: 5, nativeSubagents: true, terminalShell: '', onboardingDone: false,
+  notifications: { approval: true, agentDone: true, agentError: true, stuck: true },
 };
 
 /** Persisted chat timeline entry of a controlled session. seq is assigned by the caller (previous max + 1). */

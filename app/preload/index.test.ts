@@ -37,3 +37,34 @@ test('a capturing pagehide listener sends on the port before it closes, and quit
   expect(send).toHaveBeenCalledExactlyOnceWith(LAYOUT_FLUSHED);
   unsubscribe();
 });
+
+type NotifyBridge = {
+  notify(payload: unknown): void;
+  onNotificationClick(callback: (id: string) => void): () => void;
+};
+
+test('notify validates before invoking', async () => {
+  await import('./index');
+  const bridge = expose.mock.calls[0][1] as unknown as NotifyBridge;
+  send.mockClear();
+  expect(() => bridge.notify({ id: 'bad id', kind: 'approval', title: 'x', body: '' })).toThrow(TypeError);
+  expect(() => bridge.notify({ id: 'a', kind: 'limit', title: 'x', body: '' })).toThrow(TypeError);
+  expect(send).not.toHaveBeenCalled();
+  const payload = { id: 'approval:p1', kind: 'approval', title: 'Approval needed', body: 'run' };
+  bridge.notify({ ...payload, extra: true });
+  expect(send).toHaveBeenCalledExactlyOnceWith('notify', payload);
+});
+
+test('onNotificationClick delivers ids and unsubscribes', async () => {
+  await import('./index');
+  const bridge = expose.mock.calls[0][1] as unknown as NotifyBridge;
+  const callback = vi.fn();
+  const off = bridge.onNotificationClick(callback);
+  const deliver = listeners.get('notification-click') as unknown as (event: unknown, id: unknown) => void;
+  deliver({}, 'approval:p1');
+  deliver({}, 42);
+  expect(callback).toHaveBeenCalledExactlyOnceWith('approval:p1');
+  off();
+  deliver({}, 'approval:p2');
+  expect(callback).toHaveBeenCalledOnce();
+});

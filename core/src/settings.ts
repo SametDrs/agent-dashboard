@@ -1,9 +1,10 @@
 import { DEFAULT_SETTINGS as sharedDefaults, MAX_SIDEBAR_FOLDERS, migrateProjectsRoot, sidebarFolderKey } from '../../shared/types';
-import type { Provider, ServerSettings } from '../../shared/types';
+import type { NotifyKind, Provider, ServerSettings } from '../../shared/types';
 import type { AppDb } from './db';
 import { isValidShellSetting } from './terminal/shell';
 
-export const DEFAULT_SETTINGS: ServerSettings = { ...sharedDefaults, enabledProviders: { ...sharedDefaults.enabledProviders } };
+export const DEFAULT_SETTINGS: ServerSettings = { ...sharedDefaults, enabledProviders: { ...sharedDefaults.enabledProviders },
+  notifications: { ...sharedDefaults.notifications } };
 const settingsKey = 'server';
 const maxMinutes = 7 * 24 * 60; // one week; keeps timers and thresholds sane
 const maxPathLength = 1024;
@@ -25,7 +26,7 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
   const fields = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, sidebarFolders, language, theme, statuslineBridge,
     claudePath, codexPath, agyPath, enabledProviders, spawnApprovalMode, concurrentAgentLimit, nativeSubagents,
-    terminalShell } = fields;
+    terminalShell, notifications } = fields;
   const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
     if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
     return DEFAULT_SETTINGS[key];
@@ -37,6 +38,14 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
     ? enabledProviders as Record<string, unknown> : {};
   const providerEnabled = (provider: Provider, value: unknown): boolean =>
     typeof value === 'boolean' ? value : invalid('enabledProviders')[provider];
+  // Like enabledProviders: a partial or older object keeps its valid flags; settings saved before phase 9 lack it.
+  const notifyFlags = typeof notifications === 'object' && notifications !== null && !Array.isArray(notifications)
+    ? notifications as Record<string, unknown> : {};
+  const notifyOn = (kind: NotifyKind): boolean => {
+    const value = notifyFlags[kind];
+    if (typeof value === 'boolean') return value;
+    return notifications === undefined && mode === 'default' ? DEFAULT_SETTINGS.notifications[kind] : invalid('notifications')[kind];
+  };
 
   return {
     stuckMinutes: typeof stuckMinutes === 'number' && Number.isSafeInteger(stuckMinutes) && stuckMinutes >= 1 && stuckMinutes <= maxMinutes
@@ -67,6 +76,9 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
     // Settings saved before phase 9 lack it ('' = auto). A path must be absolute and exist (.exe on Windows).
     terminalShell: terminalShell === undefined && mode === 'default' ? ''
       : isValidShellSetting(terminalShell) ? terminalShell : invalid('terminalShell'),
+    notifications: {
+      approval: notifyOn('approval'), agentDone: notifyOn('agentDone'), agentError: notifyOn('agentError'), stuck: notifyOn('stuck'),
+    },
   };
 }
 

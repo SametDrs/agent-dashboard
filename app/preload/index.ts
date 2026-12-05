@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ClientMsg, ServerMsg, ThemePref } from '../../shared/types';
 import { FLUSH_LAYOUT, LAYOUT_FLUSHED } from '../layoutQuit';
+import { NOTIFY_CHANNEL, NOTIFY_CLICK_CHANNEL, parseNotifyPayload, parseTrayState, TRAY_CHANNEL, type NotifyPayload, type TrayState } from '../../shared/notifyIpc';
 
 const maxQueued = 100;
 const maxPending = 10_000;
@@ -8,6 +9,7 @@ const maxPending = 10_000;
 let port: MessagePort | undefined;
 const messageListeners = new Set<(msg: ServerMsg) => void>();
 const connectionListeners = new Set<(connected: boolean) => void>();
+const notificationClickListeners = new Set<(id: string) => void>();
 /** Client messages sent before a port exists. */
 const queue: ClientMsg[] = [];
 /** Server messages that arrived while nobody listened (e.g. the snapshot before React subscribed). */
@@ -89,6 +91,11 @@ ipcRenderer.on('core-disconnected', () => {
 // final layout write in a capturing pagehide listener, which runs before this one.
 window.addEventListener('pagehide', () => closePort());
 
+ipcRenderer.on(NOTIFY_CLICK_CHANNEL, (_event, id: unknown) => {
+  if (typeof id !== 'string') return;
+  for (const cb of [...notificationClickListeners]) call(cb, id);
+});
+
 ipcRenderer.on(FLUSH_LAYOUT, async () => {
   try { await flushLayoutBeforeQuit?.(); }
   catch (error) { console.error('flushing layout before quit failed:', error); }
@@ -114,6 +121,21 @@ contextBridge.exposeInMainWorld('core', {
   setTheme(pref: ThemePref) {
     if (pref !== 'system' && pref !== 'dark' && pref !== 'light') throw new TypeError('invalid theme');
     void ipcRenderer.invoke('set-theme', pref).catch((error: unknown) => console.error('set-theme failed:', error));
+  },
+  notify(p: NotifyPayload) {
+    const payload = parseNotifyPayload(p);
+    if (!payload) throw new TypeError('invalid notification');
+    ipcRenderer.send(NOTIFY_CHANNEL, payload);
+  },
+  setTray(s: TrayState) {
+    const state = parseTrayState(s);
+    if (!state) throw new TypeError('invalid tray state');
+    ipcRenderer.send(TRAY_CHANNEL, state);
+  },
+  onNotificationClick(cb: (id: string) => void) {
+    requireFunction(cb);
+    notificationClickListeners.add(cb);
+    return () => { notificationClickListeners.delete(cb); };
   },
   onConnection(cb: (connected: boolean) => void) {
     requireFunction(cb);

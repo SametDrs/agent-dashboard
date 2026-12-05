@@ -6,7 +6,7 @@ import type {
   TerminalReplyMsg, TerminalView, TermOpen, WorktreeReplyMsg,
 } from '@shared/types';
 
-type DashEvent = { kind: EventKind; msg: string };
+type DashEvent = { kind: EventKind; msg: string; agentId?: string | null };
 type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
 /** Timeline of one subscribed controlled session. */
 export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string }
@@ -328,7 +328,7 @@ export function createCoreStore(transport: Transport) {
     }
     const next = dashReducer(state, message);
     publish(next);
-    if (message.type === 'event') events.forEach(notify => notify({ kind: message.kind, msg: message.msg }, next));
+    if (message.type === 'event') events.forEach(notify => notify({ kind: message.kind, msg: message.msg, agentId: message.agentId }, next));
   }
 
   function handleConnection(connected: boolean) {

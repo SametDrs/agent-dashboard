@@ -242,3 +242,14 @@ test('terminalShell defaults to empty and rejects relative paths', () => {
     expect(parseSettings({ ...DEFAULT_SETTINGS, terminalShell: value }, 'default').terminalShell).toBe('');
   }
 });
+
+test('notifications default on and keep valid partial flags', () => {
+  expect(DEFAULT_SETTINGS.notifications).toEqual({ approval: true, agentDone: true, agentError: true, stuck: true });
+  expect(parseSettings({}, 'default').notifications).toEqual(DEFAULT_SETTINGS.notifications);
+  expect(parseSettings({ notifications: { approval: false, stuck: 'no' } }, 'default').notifications)
+    .toEqual({ approval: false, agentDone: true, agentError: true, stuck: true });
+  expect(() => parseSettings({ ...DEFAULT_SETTINGS, notifications: { ...DEFAULT_SETTINGS.notifications, stuck: 1 } }, 'reject'))
+    .toThrow('Invalid setting: notifications');
+  const off = { ...DEFAULT_SETTINGS, notifications: { approval: false, agentDone: false, agentError: true, stuck: false } };
+  expect(parseSettings(off, 'reject')).toEqual(off);
+});

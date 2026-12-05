@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { EventKind, Provider, RoleView, ServerSettings, SpawnApprovalMode } from '@shared/types';
+import type { EventKind, NotifyKind, Provider, RoleView, ServerSettings, SpawnApprovalMode } from '@shared/types';
 import { DEFAULT_SETTINGS, MAX_SIDEBAR_FOLDERS, MAX_SIDEBAR_FOLDER_LENGTH, sidebarFolderKey } from '@shared/types';
 import { beep, type SoundSettings } from '../sound';
 import { DEFAULT_OFFICE_PREFS, type OfficePrefs } from '../office/prefs';
@@ -37,6 +37,8 @@ interface SwitchProps {
   eventKind?: EventKind;
   onChange: (value: boolean) => void;
 }
+
+const notifyKinds: readonly NotifyKind[] = ['approval', 'agentDone', 'agentError', 'stuck'];
 
 function Switch({ id, label, value, disabled, eventKind, onChange }: SwitchProps) {
   return (
@@ -260,6 +262,18 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
             <Switch id="office-elevator" label={t('settings.elevator')} value={office.elevator}
               onChange={elevator => onOfficeChange?.({ ...office, elevator })} />
           </div>
+          <h5>{t('settings.notifications')}</h5>
+          <div className="opt"><small>{t('settings.notificationsHint')}</small></div>
+          {notifyKinds.map(kind => {
+            const id = `notify-${kind}`;
+            return <div className="opt" key={kind}>
+              <label htmlFor={id}>{t(`settings.notify.${kind}`)}</label>
+              <Switch id={id} label={t(`settings.notify.${kind}`)} value={fields.notifications?.[kind] !== false} disabled={serverDisabled}
+                onChange={enabled => update(base => ({ notifications: {
+                  ...DEFAULT_SETTINGS.notifications, ...base.notifications, [kind]: enabled,
+                } }))} />
+            </div>;
+          })}
           <h5>{t('settings.language')}</h5>
           <div className="opt">
             <label htmlFor="language">{t('settings.language')}</label>

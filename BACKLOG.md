@@ -2,7 +2,7 @@
 
 ## Now
 
-- Phase 9 Task 5 implemented. The first-run wizard supports CLI detection, optional provider selection and inline setup terminals. Task 5 visual checks and review are pending, along with the two Task 4 reviews and Task 3 visual and clipboard checks. Next is Task 6, background notifications and the tray badge.
+- Phase 9 Task 6 implemented (uncommitted): background OS notifications (approval, subagent done/failed, stuck) with per-kind toggles in Settings > Notifications, tray icon with badge + Show/Quit menu, taskbar overlay dot, `APP_ID`. Pending: review, `settings-notifications` shots (en-dark/tr-dark/en-light), and the manual built-app check (minimize, approval with a fake CLI, notification + tray badge, click opens the chat). Task 5 visual checks and review, the two Task 4 reviews and Task 3 visual and clipboard checks are still pending. Next is Task 7 (polish).
 
 - Phase 1 done: Tasks 1-10, phase-end review and its fixes are committed; `v2` is fast-forwarded to `main`.
 - Phase 2 plan written: `docs/superpowers/plans/2026-11-30-v2-phase2-claude-control.md`.

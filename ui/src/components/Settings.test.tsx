@@ -348,3 +348,15 @@ test('codexPath and agyPath inputs commit trimmed values', () => {
     settings: { ...snapshot, codexPath: 'C:/bin/codex.exe', agyPath: 'C:/bin/agy.exe' },
   });
 });
+
+test('notification switches save settings', () => {
+  render(<Settings {...props} settings={snapshot} />);
+  expect(screen.getAllByText('Shown while the window is in the background.').length).toBeGreaterThan(0);
+  const approvals = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Approvals' });
+  expect(approvals.checked).toBe(true);
+  fireEvent.click(approvals);
+  expect(send).toHaveBeenLastCalledWith({ type: 'settings', settings: { ...snapshot, notifications: { ...snapshot.notifications, approval: false } } });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Stuck agents' }));
+  expect(send).toHaveBeenLastCalledWith({ type: 'settings', settings: { ...snapshot, notifications: { ...snapshot.notifications, approval: false, stuck: false } } });
+  for (const name of ['Subagent finished', 'Subagent failed']) expect(screen.getByRole('checkbox', { name })).toBeTruthy();
+});

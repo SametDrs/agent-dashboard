@@ -204,6 +204,15 @@ export const SCENES: Scene[] = [
     },
   },
   {
+    name: 'settings-notifications',
+    async run(page) {
+      const dialog = await openSettings(page);
+      const approvals = dialog.getByRole('checkbox', { name: /^(Approvals|Onaylar)$/ });
+      await approvals.scrollIntoViewIfNeeded();
+      await expect(approvals).toBeInViewport();
+    },
+  },
+  {
     name: 'layout-menu',
     async run(page) {
       const button = layoutButton(page);

@@ -2193,3 +2193,39 @@ test('the renderer store forwards automatic completions without accepting unclai
   stop();
   unsubscribe();
 });
+
+function withNotifyBridge() {
+  const notify = vi.fn();
+  const setTray = vi.fn();
+  let click: ((id: string) => void) | undefined;
+  const previous = window.core;
+  window.core = { send: vi.fn(), onMessage: () => () => {}, onConnection: () => () => {}, pickFolder: async () => null,
+    notify, setTray, onNotificationClick: cb => { click = cb; return () => { click = undefined; }; } };
+  onTestFinished(() => { window.core = previous; });
+  return { notify, setTray, click: (id: string) => click?.(id) };
+}
+
+test('new approval calls notify with translated text', () => {
+  const bridge = withNotifyBridge();
+  const base = { ...initialDashState, settings, connected: true, workspaces: [firstWorkspace] };
+  vi.mocked(useCore).mockReturnValue({ ...base, controlled: [controlledWith('c2', 'Older', [{ id: 'p1', createdAt: 10 }])] });
+  const view = render(<App />);
+  expect(bridge.notify).not.toHaveBeenCalled();
+  expect(bridge.setTray).toHaveBeenLastCalledWith({ pending: 1, tooltip: 'Agent Dashboard · 1 pending approval', showLabel: 'Show', quitLabel: 'Quit' });
+  vi.mocked(useCore).mockReturnValue({ ...base, controlled: [controlledWith('c2', 'Older', [{ id: 'p1', createdAt: 10 }, { id: 'p2', createdAt: 20 }])] });
+  view.rerender(<App />);
+  expect(bridge.notify).toHaveBeenCalledExactlyOnceWith({ id: 'approval:p2', kind: 'approval', title: 'Approval needed', body: 'run p2' });
+});
+
+test('notification click opens the approval chat', () => {
+  const bridge = withNotifyBridge();
+  const base = { ...initialDashState, settings, connected: true, workspaces: [firstWorkspace] };
+  vi.mocked(useCore).mockReturnValue({ ...base, controlled: [controlledWith('c1', 'Newer', [])] });
+  const view = render(<App />);
+  vi.mocked(useCore).mockReturnValue({ ...base, controlled: [controlledWith('c1', 'Newer', []), controlledWith('c2', 'Older', [{ id: 'p1', createdAt: 10 }])] });
+  view.rerender(<App />);
+  expect(bridge.notify).toHaveBeenCalledOnce();
+  act(() => bridge.click('approval:p1'));
+  expect(screen.getByRole('region', { name: 'Older' })).toBeTruthy();
+  expect(screen.getByText('run p1')).toBeTruthy();
+});
