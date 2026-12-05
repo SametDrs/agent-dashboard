@@ -98,6 +98,18 @@ export type CurrentLayout = { template: TemplateId } | { layoutId?: string; doc:
 export type LayoutCtlError = 'layout-name-invalid' | 'layout-name-taken' | 'layout-too-large' | 'layout-limit' | 'layout-not-found';
 export type LayoutStorageError = 'layout-corrupt' | 'layout-storage-failed';
 export interface CurrentLayoutState { currentLayout: CurrentLayout | null; currentLayoutCorrupt: boolean }
+export type OfficeDeskUse = 'spare' | `main:${Provider}` | `role:${string}`;
+export interface OfficeFurniture { id: string; kind: string; x: number; y: number; rot: 0 | 90 | 180 | 270; use?: OfficeDeskUse }
+/** One floor's saved layout. Core validates the structure only; the renderer owns what the kinds and paints mean. */
+export interface OfficeLayout {
+  v: 1; cols: number; rows: number;
+  tiles: string;     // 'f' (floor) | 'w' (wall) per tile, row-major
+  palette: string[];
+  paint: number[];   // palette index per tile
+  furniture: OfficeFurniture[];
+  appearances: Record<string, string>; // 'main:<provider>' | 'role:<roleId>' -> character key
+}
+export type OfficeCtlError = 'office-layout-too-large' | 'office-layout-corrupt' | 'office-storage-failed';
 
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings;
@@ -116,6 +128,8 @@ export type ServerMsg =
   | { type: 'workspaces'; workspaces: Workspace[] }
   | { type: 'roles'; roles: RoleView[] }
   | { type: 'layouts'; layouts: LayoutView[] }
+  // Broadcast after a committed office layout save (layout) or reset (null).
+  | { type: 'officeLayout'; workspaceId: string; layout: OfficeLayout | null }
   | { type: 'agentRun'; agent: AgentRunView }
   // Controlled sessions (phase 2). `ctl` carries the full current state of one session.
   | { type: 'ctl'; session: ControlledSession }
@@ -125,6 +139,7 @@ export type ServerMsg =
   | { type: 'chatDelta'; sessionId: string; text: string }
   | HandoffDoneMsg
   | LayoutReplyMsg<LayoutStorageError>
+  | OfficeReplyMsg
   | ExternalSessionReplyMsg
   | WorktreeReplyMsg;
 
@@ -134,14 +149,15 @@ export interface CtlReplyMsg<ErrorCode extends string = CtlError> {
   workspaceId?: string; workspaces?: Workspace[]; recentFolders?: Workspace[]; history?: WorkspaceHistoryEntry[];
   models?: ModelOption[]; modelSource?: ModelSource; modelsAt?: number | null;
   roleId?: string; roles?: RoleView[]; agentId?: string;
-  layoutId?: string; layout?: LayoutDoc;
+  layoutId?: string; layout?: LayoutDoc; officeLayout?: OfficeLayout | null;
   preview?: WorktreePreview; conflictPaths?: string[];
   /** Spawn refusals outside the generic control error vocabulary carry their precise code here. */
   spawnError?: SpawnError;
 }
 export type WorktreeReplyMsg = CtlReplyMsg<CtlError | WorktreeError>;
 export type LayoutReplyMsg<StorageError extends LayoutStorageError = never> = CtlReplyMsg<LayoutCtlError | StorageError | 'invalid-input'>;
-export type ExternalSessionCtlError = 'session-owned-by-run';
+export type OfficeReplyMsg = CtlReplyMsg<OfficeCtlError | 'unknown-workspace' | 'invalid-input'>;
+export type ExternalSessionCtlError ='session-owned-by-run';
 export type ExternalSessionReplyMsg = CtlReplyMsg<CtlError | ExternalSessionCtlError>;
 export type RoleCtlError = 'unknown-role' | 'role-name-taken';
 /** Server-initiated recovery has no client request ID (client IDs are non-negative). */
@@ -171,6 +187,9 @@ export type ClientMsg =
   | { type: 'ctlLayoutRename'; requestId: number; id: string; name: string }
   | { type: 'ctlLayoutDelete'; requestId: number; id: string }
   | { type: 'ctlLayoutSetCurrent'; requestId: number; current: CurrentLayout }
+  | { type: 'ctlOfficeGet'; requestId: number; workspaceId: string }
+  | { type: 'ctlOfficeSave'; requestId: number; workspaceId: string; layout: OfficeLayout }
+  | { type: 'ctlOfficeReset'; requestId: number; workspaceId: string }
   | { type: 'ctlAgentWorktreePreview'; requestId: number; agentId: string }
   | { type: 'ctlAgentWorktreeResolve'; requestId: number; agentId: string; revision?: string; action: WorktreeAction }
   // Controlled sessions. An optional requestId on the session commands asks for a `ctlReply`.

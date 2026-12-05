@@ -39,6 +39,8 @@ const migrations: (string | ((db: DatabaseSync) => void))[] = [
     id TEXT PRIMARY KEY, name TEXT NOT NULL, json TEXT NOT NULL,
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
   CREATE UNIQUE INDEX layouts_name ON layouts (name COLLATE NOCASE);`,
+  `CREATE TABLE office_layouts (
+    workspace_id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at INTEGER NOT NULL);`,
 ];
 
 function migrateAgentWorktrees(db: DatabaseSync): void {

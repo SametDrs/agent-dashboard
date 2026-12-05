@@ -37,7 +37,7 @@ test('migrates a phase-1 db (user_version 1) without losing settings', () => {
   const repo = createSessionRepo(db);
   repo.insert(rec('a'));
   expect(repo.open()).toEqual([rec('a')]);
-  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(8);
+  expect((db.raw().prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(9);
   expect(db.raw().prepare('SELECT COUNT(*) AS count FROM workspaces').get()).toEqual({ count: 0 });
 });
 
@@ -52,7 +52,7 @@ test('migrates legacy worktree details, retains runs with invalid metadata and c
       agent_id TEXT PRIMARY KEY REFERENCES agent_runs(id), worktree_location TEXT NOT NULL,
       worktree_disposition TEXT, worktree_ready INTEGER NOT NULL DEFAULT 0);
     INSERT INTO agent_worktree_details VALUES ('child', 'invalid json', NULL, 1);
-    DROP TABLE layouts;
+    DROP TABLE layouts; DROP TABLE office_layouts;
     PRAGMA user_version = 6;`);
   db.close();
   db = openAppDb(dir);

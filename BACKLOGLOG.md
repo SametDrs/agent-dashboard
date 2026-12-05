@@ -708,3 +708,10 @@ The first regression run failed 17 new cases covering all 12 findings and passed
 - Commit: pending (manager commits). Writer Claude Sonnet coder; review pending.
 - `atlas.json` is `version: 2` with `furniture` (desk 2x2 with baked chair and 4 rotations, sofa 4 rotations, table, plant, rug, window, door, bookshelf 0/180, lamp) and `paints` (4 floors, 3 walls); `atlas.ts` gains `furnitureCatalog` and requires version 2; new `furniture.ts` (`footprint`, `rotationsOf`, `nextRotation`). Seated frames `typeDown0/1`, `typeSide0/1` for all 9 characters. Atlas is now 240x416; phase 7 sprite keys unchanged.
 - Test: `npx vitest run ui/src/office` 97 passed (9 files); `npx tsc -b` clean.
+
+## 2026-12-05 — Phase 8 Task 2 (office layout storage in core)
+
+- Commit: pending (manager commits). Writer Claude Sonnet coder; two reviews pending (plan: Task 2 gets two).
+- New `core/src/office/schema.ts` (strict `officeLayoutSchema`) and `repo.ts` (`createOfficeLayoutRepo`, `OfficeLayoutError`); migration index 8 → `user_version` 9 creates `office_layouts`; `ctlOfficeGet|Save|Reset` in `clientMsg.ts` and `CoreHub.officeReply`; Save/Reset broadcast `officeLayout`. `ui/src/coreStore.ts` `request` is typed for `OfficeRequest` only. Earlier downgrade tests (`db.test.ts`, `sessionRepo.test.ts`) now also drop `office_layouts`; version asserts moved 8 → 9.
+- Decisions: Get on an unknown workspace is `unknown-workspace`; a stored row above 128 KiB reads as corrupt; Save validates with zod before the size check (`invalid-input` before `office-layout-too-large`).
+- Test: `npx vitest run core` 1197 passed (4 skipped, 52 files); `npx tsc -b` clean.

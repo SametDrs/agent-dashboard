@@ -1,11 +1,12 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import type { AgentRunView, ChatItem, ConvLine, CtlError, LayoutReplyMsg, LayoutStorageError, Provider, ProviderInfo, RoleView, ServerMsg, ServerSettings, Workspace } from '../../shared/types';
+import type { AgentRunView, ChatItem, ConvLine, CtlError, LayoutReplyMsg, LayoutStorageError, OfficeReplyMsg, Provider, ProviderInfo, RoleView, ServerMsg, ServerSettings, Workspace } from '../../shared/types';
 import { AgyUsagePoller, runAgyUsage } from './agyUsage';
 import { installBridge, uninstallBridge } from './bridge/statusline';
 import { DailyTokens } from './daily';
 import { openAppDb, type AppDb } from './db';
 import { createLayoutRepo, LayoutError, type LayoutRepo } from './layouts/repo';
+import { createOfficeLayoutRepo, OfficeLayoutError, type OfficeLayoutRepo } from './office/repo';
 import { createWorktreeSessionLinker } from './linking';
 import { startSessionMcpServer, type SessionMcpServer } from './mcp/server';
 import { registerAgentTools } from './mcp/tools';
@@ -63,6 +64,7 @@ type WorkspaceCommand = Extract<CtlClientMsg, { type: `ctlWorkspace${string}` | 
 type ModelListCommand = Extract<CtlClientMsg, { type: 'ctlModelList' }>;
 type RoleCommand = Extract<CtlClientMsg, { type: 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete' }>;
 type LayoutCommand = Extract<CtlClientMsg, { type: `ctlLayout${string}` }>;
+type OfficeCommand = Extract<CtlClientMsg, { type: `ctlOffice${string}` }>;
 type Snapshot = Extract<ServerMsg, { type: 'snapshot' }>;
 
 function lowerBound(lines: ConvLine[], seq: number) {
@@ -110,6 +112,7 @@ export class CoreHub {
   private worktreePublicationTimer: NodeJS.Timeout | undefined;
   private roles: RoleRepo | undefined;
   private layouts: LayoutRepo | undefined;
+  private officeLayouts: OfficeLayoutRepo | undefined;
   private daily: DailyTokens | undefined;
   private watcher: DashboardWatcher | undefined;
   private agyPolling: { poller: AgyUsagePoller; abort: AbortController } | undefined;
@@ -618,6 +621,39 @@ export class CoreHub {
     return { ...reply, ok: true, ...(layoutId !== undefined && { layoutId }) };
   }
 
+  private officeReply(msg: OfficeCommand): OfficeReplyMsg {
+    const reply = { type: 'ctlReply', requestId: msg.requestId } as const;
+    const repo = this.officeLayouts!;
+    const workspace = this.workspaces!.get(msg.workspaceId);
+    // Get answers for archived floors too, so the history keeps them. Save and Reset need a live workspace.
+    if (!workspace || (msg.type !== 'ctlOfficeGet' && workspace.archived)) return { ...reply, ok: false, error: 'unknown-workspace' };
+    let layout: Extract<ServerMsg, { type: 'officeLayout' }>['layout'];
+    try {
+      switch (msg.type) {
+        case 'ctlOfficeGet':
+          return { ...reply, ok: true, officeLayout: repo.get(msg.workspaceId) };
+        case 'ctlOfficeSave':
+          repo.save(msg.workspaceId, msg.layout);
+          layout = msg.layout;
+          break;
+        case 'ctlOfficeReset':
+          repo.reset(msg.workspaceId);
+          layout = null;
+          break;
+      }
+    } catch (error) {
+      if (error instanceof OfficeLayoutError) return { ...reply, ok: false, error: error.code };
+      console.error(`CoreHub: ${msg.type} failed:`, error);
+      return { ...reply, ok: false, error: 'office-storage-failed' };
+    }
+    try {
+      this.broadcast({ type: 'officeLayout', workspaceId: msg.workspaceId, layout });
+    } catch (error) {
+      console.error('CoreHub: office layout publication failed:', error);
+    }
+    return { ...reply, ok: true };
+  }
+
   private receiveCtl(client: CoreClient, msg: CtlClientMsg) {
     const manager = this.manager!;
     // Only ctl requests get a ctlReply; chat messages answer with chat pages.
@@ -657,6 +693,11 @@ export class CoreHub {
         case 'ctlLayoutDelete':
         case 'ctlLayoutSetCurrent':
           answer(this.layoutReply(msg));
+          return;
+        case 'ctlOfficeGet':
+        case 'ctlOfficeSave':
+        case 'ctlOfficeReset':
+          answer(this.officeReply(msg));
           return;
         case 'ctlRoleList':
         case 'ctlRoleSave':
@@ -828,6 +869,7 @@ export class CoreHub {
     this.workspaces = createWorkspaceRepo(this.db);
     this.roles = createRoleRepo(this.db);
     this.layouts = createLayoutRepo(this.db);
+    this.officeLayouts = createOfficeLayoutRepo(this.db);
     this.settings = loadSettings(this.db);
     const catalog = this.catalog = createModelCatalog({
       db: this.db, now: Date.now,

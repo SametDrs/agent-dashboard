@@ -1,7 +1,8 @@
-// zod schemas for controlled-session, workspace, role and layout client messages.
+// zod schemas for controlled-session, workspace, role, layout and office layout client messages.
 import { z } from 'zod';
 import type { ClientMsg } from '../../../shared/types';
 import { currentLayoutSchema, layoutDocSchema, layoutIdSchema } from '../layouts/schema';
+import { officeLayoutSchema } from '../office/schema';
 import { effortSchema as effort, modelSchema as model, noNul, permissionModeSchema as permissionMode,
   providerSchema as provider, roleInputSchema } from '../roles/schema';
 import { spawnRoleName, spawnTask } from './spawnPolicy';
@@ -42,6 +43,9 @@ const schemas = {
   ctlLayoutRename: z.object({ type: z.literal('ctlLayoutRename'), requestId, id: layoutIdSchema, name: z.string() }),
   ctlLayoutDelete: z.object({ type: z.literal('ctlLayoutDelete'), requestId, id: layoutIdSchema }),
   ctlLayoutSetCurrent: z.object({ type: z.literal('ctlLayoutSetCurrent'), requestId, current: currentLayoutSchema }),
+  ctlOfficeGet: z.object({ type: z.literal('ctlOfficeGet'), requestId, workspaceId }),
+  ctlOfficeSave: z.object({ type: z.literal('ctlOfficeSave'), requestId, workspaceId, layout: officeLayoutSchema }),
+  ctlOfficeReset: z.object({ type: z.literal('ctlOfficeReset'), requestId, workspaceId }),
   ctlAgentWorktreePreview: z.strictObject({ type: z.literal('ctlAgentWorktreePreview'), agentId: roleId, requestId }),
   ctlAgentWorktreeResolve: z.strictObject({ type: z.literal('ctlAgentWorktreeResolve'), agentId: roleId, requestId,
     revision: z.string().regex(/^[a-f0-9]{64}$/u).optional(), action: z.enum(['merge', 'discard']) }),

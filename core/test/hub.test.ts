@@ -1883,3 +1883,133 @@ test('a corrupt current layout is visible in the snapshot and clears after repla
   expect(await client.next('ctlReply')).toMatchObject({ ok: true });
   expect(await (await connect()).next('snapshot')).toMatchObject({ currentLayout: current, currentLayoutCorrupt: false });
 });
+
+function officeDoc(extra: Record<string, unknown> = {}) {
+  const cols = 16, rows = 12;
+  const tiles = Array.from({ length: cols * rows }, (_, i) => {
+    const x = i % cols, y = Math.floor(i / cols);
+    return x === 0 || y === 0 || x === cols - 1 || y === rows - 1 ? 'w' : 'f';
+  }).join('');
+  return {
+    v: 1 as const, cols, rows, tiles, palette: ['woodWarm', 'wallCream'],
+    paint: Array.from(tiles, ch => (ch === 'w' ? 1 : 0)),
+    furniture: [{ id: 'd1', kind: 'desk', x: 2, y: 2, rot: 0 as const, use: 'main:claude' as const }],
+    appearances: { 'main:claude': 'char1' }, ...extra,
+  };
+}
+
+async function addOfficeWorkspace(client: Awaited<ReturnType<typeof connect>>, requestId = 100) {
+  client.send({ type: 'ctlWorkspaceAdd', requestId, path: home });
+  const added = await client.next('ctlReply');
+  expect(added).toMatchObject({ ok: true, workspaceId: expect.any(String) });
+  return added.workspaceId!;
+}
+
+test('ctlOfficeSave on an unknown or archived workspace is unknown-workspace', async () => {
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  const layout = officeDoc();
+  client.send({ type: 'ctlOfficeSave', requestId: 1, workspaceId: 'missing', layout });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: false, error: 'unknown-workspace' });
+  client.send({ type: 'ctlOfficeReset', requestId: 2, workspaceId: 'missing' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: false, error: 'unknown-workspace' });
+  client.send({ type: 'ctlOfficeGet', requestId: 3, workspaceId: 'missing' });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 3, ok: false, error: 'unknown-workspace' });
+
+  const workspaceId = await addOfficeWorkspace(client);
+  client.send({ type: 'ctlOfficeSave', requestId: 4, workspaceId, layout });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: true });
+  client.send({ type: 'ctlWorkspaceArchive', requestId: 5, workspaceId });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 5, ok: true });
+  client.send({ type: 'ctlOfficeSave', requestId: 6, workspaceId, layout });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 6, ok: false, error: 'unknown-workspace' });
+  client.send({ type: 'ctlOfficeReset', requestId: 7, workspaceId });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 7, ok: false, error: 'unknown-workspace' });
+  // Archiving keeps the row, and Get still answers for the archived workspace.
+  client.send({ type: 'ctlOfficeGet', requestId: 8, workspaceId });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 8, ok: true, officeLayout: layout });
+});
+
+test('save broadcasts officeLayout to every client', async () => {
+  await startHub();
+  const client = await connect();
+  const observer = await connect();
+  await client.next('snapshot');
+  await observer.next('snapshot');
+  const workspaceId = await addOfficeWorkspace(client);
+  const layout = officeDoc();
+
+  client.send({ type: 'ctlOfficeGet', requestId: 1, workspaceId });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: true, officeLayout: null });
+  expect(client.inbox.some(m => m.type === 'officeLayout')).toBe(false);
+
+  client.send({ type: 'ctlOfficeSave', requestId: 2, workspaceId, layout });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: true });
+  expect(await client.next('officeLayout')).toEqual({ type: 'officeLayout', workspaceId, layout });
+  expect(await observer.next('officeLayout')).toEqual({ type: 'officeLayout', workspaceId, layout });
+  client.send({ type: 'ctlOfficeGet', requestId: 3, workspaceId });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 3, ok: true, officeLayout: layout });
+  expect(observer.inbox.some(m => m.type === 'officeLayout')).toBe(false);
+
+  client.send({ type: 'ctlOfficeReset', requestId: 4, workspaceId });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: true });
+  expect(await observer.next('officeLayout')).toEqual({ type: 'officeLayout', workspaceId, layout: null });
+  client.send({ type: 'ctlOfficeGet', requestId: 5, workspaceId });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 5, ok: true, officeLayout: null });
+});
+
+test('office save too large and storage failures reply with codes and do not broadcast', async () => {
+  const started = await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  const workspaceId = await addOfficeWorkspace(client);
+  const furniture = Array.from({ length: 400 }, (_, i) => ({
+    id: `${'a'.repeat(60)}${String(i).padStart(4, '0')}`, kind: 'k'.repeat(64), x: 1, y: 1, rot: 0 as const, use: `role:${'r'.repeat(128)}` as const,
+  }));
+  const appearances = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`role:${'r'.repeat(120)}${String(i).padStart(3, '0')}`, 'c'.repeat(64)]));
+  client.send({ type: 'ctlOfficeSave', requestId: 1, workspaceId, layout: officeDoc({ furniture, appearances }) });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: false, error: 'office-layout-too-large' });
+  vi.spyOn(started['officeLayouts']!, 'save').mockImplementationOnce(() => { throw new Error('Internal storage details'); });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  client.send({ type: 'ctlOfficeSave', requestId: 2, workspaceId, layout: officeDoc() });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: false, error: 'office-storage-failed' });
+  expect(client.inbox.some(m => m.type === 'officeLayout')).toBe(false);
+});
+
+test('get on a corrupt row replies office-layout-corrupt', async () => {
+  const started = await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  const workspaceId = await addOfficeWorkspace(client);
+  started['db']!.raw().prepare('INSERT INTO office_layouts VALUES (?, ?, ?)').run(workspaceId, '{', 1);
+  client.send({ type: 'ctlOfficeGet', requestId: 1, workspaceId });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: false, error: 'office-layout-corrupt' });
+  // Only an explicit Save replaces it.
+  client.send({ type: 'ctlOfficeSave', requestId: 2, workspaceId, layout: officeDoc() });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: true });
+  client.send({ type: 'ctlOfficeGet', requestId: 3, workspaceId });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 3, ok: true, officeLayout: officeDoc() });
+});
+
+test('invalid ctlOffice message with a request id gets invalid-input', async () => {
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  const workspaceId = await addOfficeWorkspace(client);
+  const bad = [
+    { type: 'ctlOfficeGet', workspaceId: '' },
+    { type: 'ctlOfficeGet', workspaceId: 5 },
+    { type: 'ctlOfficeSave', workspaceId, layout: { ...officeDoc(), tiles: 'f' } },
+    { type: 'ctlOfficeSave', workspaceId, layout: { ...officeDoc(), extra: true } },
+    { type: 'ctlOfficeSave', workspaceId },
+    { type: 'ctlOfficeReset' },
+  ];
+  for (const [index, message] of bad.entries()) {
+    const requestId = 10 + index;
+    client.send({ ...message, requestId } as unknown as ClientMsg);
+    expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId, ok: false, error: 'invalid-input' });
+  }
+  client.send({ type: 'ctlOfficeGet', requestId: 40, workspaceId });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 40, ok: true, officeLayout: null });
+});

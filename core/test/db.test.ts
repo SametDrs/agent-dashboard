@@ -34,11 +34,11 @@ function createV3Schema(db: DatabaseSync): void {
 const v5SessionColumns = `id, provider, native_id, cwd, model, effort, permission_mode, parent_id, title,
   created_at, updated_at, ended_at, runtime_json, workspace_id, handoff_source_session_id`;
 
-test('openAppDb creates app.db and user_version is 8', () => {
+test('openAppDb creates app.db and user_version is 9', () => {
   const nested = join(dir, 'a', 'b');
   openAppDb(nested).close();
   expect(existsSync(join(nested, 'app.db'))).toBe(true);
-  expect(userVersion(join(nested, 'app.db'))).toBe(8);
+  expect(userVersion(join(nested, 'app.db'))).toBe(9);
 });
 
 test('workspace path_key is the only unique path column', () => {
@@ -77,7 +77,7 @@ test('opening twice on the same dir runs migrations once', () => {
   const second = openAppDb(dir);
   first.setSetting('k', '1');
   expect(second.getSetting('k')).toBe('1');
-  expect(userVersion(join(dir, 'app.db'))).toBe(8);
+  expect(userVersion(join(dir, 'app.db'))).toBe(9);
   first.close();
   second.close();
 });
@@ -112,7 +112,7 @@ test('v3 attaches open and ended rows by cwd', () => {
   const db = openAppDb(dir);
   try {
     const version = userVersion(file);
-    expect(version).toBe(8);
+    expect(version).toBe(9);
     const rows = db.raw().prepare(`SELECT id, native_id AS nativeId, cwd, title, ended_at AS endedAt,
       runtime_json AS runtime, workspace_id AS workspaceId, handoff_source_session_id AS handoffSourceSessionId
       FROM controlled_sessions WHERE id IN ('open', 'ended') ORDER BY id DESC`).all();
@@ -168,7 +168,7 @@ test('v4 migration seeds roles once and preserves existing data', () => {
   const names = (handle: DatabaseSync) => handle.prepare('SELECT name FROM roles ORDER BY name').all().map(row => row.name);
   const starters = ['coder', 'coder-critical', 'researcher', 'reviewer', 'reviewer-critical', 'scout'];
   try {
-    expect(userVersion(file)).toBe(8);
+    expect(userVersion(file)).toBe(9);
     expect(readRows(db.raw())).toEqual(legacyRows);
     expect(names(db.raw())).toEqual(starters);
     db.raw().prepare('DELETE FROM roles WHERE name = ?').run('scout');
@@ -269,7 +269,7 @@ test('v6 upgrades a populated v5 database without changing existing rows', () =>
   }
   const upgraded = openAppDb(dir);
   try {
-    expect(userVersion(file)).toBe(8);
+    expect(userVersion(file)).toBe(9);
     expect(rows(upgraded.raw())).toEqual(before);
     expect(upgraded.raw().prepare('SELECT agent_id FROM controlled_sessions').all()).toEqual([{ agent_id: null }, { agent_id: null }]);
     expect(upgraded.raw().prepare('SELECT * FROM agent_runs').all()).toEqual([]);
@@ -292,7 +292,7 @@ test.each([false, true])('v7 preserves populated v6 rows and cascades agent dele
     const raw = legacy.raw();
     legacy.setSetting('server', '{"language":"tr"}');
     raw.exec(`DROP TABLE agent_worktree_details;
-      DROP TABLE layouts;
+      DROP TABLE layouts; DROP TABLE office_layouts;
       PRAGMA user_version = 6;
       INSERT INTO agent_runs (id, parent_id, workspace_id, role_json, task, state, created_at, updated_at)
         VALUES ('first', 'parent', 'workspace', '{}', 'First task', 'running', 1, 2),
@@ -313,7 +313,7 @@ test.each([false, true])('v7 preserves populated v6 rows and cascades agent dele
   const upgraded = openAppDb(dir);
   try {
     const raw = upgraded.raw();
-    expect(userVersion(file)).toBe(8);
+    expect(userVersion(file)).toBe(9);
     expect(upgraded.getSetting('server')).toBe('{"language":"tr"}');
     expect(readRuns(raw)).toEqual(runs);
     expect(readWorktrees(raw)).toEqual(worktrees);
@@ -336,7 +336,7 @@ test.each([false, true])('v7 preserves populated v6 rows and cascades agent dele
 test('migration 8 creates layouts and keeps existing data', () => {
   const legacy = openAppDb(dir);
   try {
-    legacy.raw().exec('DROP TABLE IF EXISTS layouts; PRAGMA user_version = 7;');
+    legacy.raw().exec('DROP TABLE IF EXISTS layouts; DROP TABLE IF EXISTS office_layouts; PRAGMA user_version = 7;');
     legacy.setSetting('server', '{"language":"tr"}');
   } finally {
     legacy.close();
@@ -344,13 +344,38 @@ test('migration 8 creates layouts and keeps existing data', () => {
 
   const upgraded = openAppDb(dir);
   try {
-    expect(userVersion(join(dir, 'app.db'))).toBe(8);
+    expect(userVersion(join(dir, 'app.db'))).toBe(9);
     expect(upgraded.getSetting('server')).toBe('{"language":"tr"}');
     const raw = upgraded.raw();
     expect(raw.prepare('SELECT id, name, json, created_at, updated_at FROM layouts').all()).toEqual([]);
     const insert = raw.prepare('INSERT INTO layouts VALUES (?, ?, ?, ?, ?)');
     insert.run('first', 'Office', '{}', 1, 1);
     expect(() => insert.run('second', 'OFFICE', '{}', 2, 2)).toThrow(/UNIQUE/);
+  } finally {
+    upgraded.close();
+  }
+});
+
+test('migration 9 adds office_layouts and keeps earlier data', () => {
+  const legacy = openAppDb(dir);
+  try {
+    legacy.raw().exec('DROP TABLE IF EXISTS office_layouts; PRAGMA user_version = 8;');
+    legacy.setSetting('server', '{"language":"tr"}');
+    legacy.raw().prepare('INSERT INTO layouts VALUES (?, ?, ?, ?, ?)').run('first', 'Office', '{}', 1, 1);
+  } finally {
+    legacy.close();
+  }
+
+  const upgraded = openAppDb(dir);
+  try {
+    expect(userVersion(join(dir, 'app.db'))).toBe(9);
+    expect(upgraded.getSetting('server')).toBe('{"language":"tr"}');
+    const raw = upgraded.raw();
+    expect(raw.prepare('SELECT id, name FROM layouts').all()).toEqual([{ id: 'first', name: 'Office' }]);
+    expect(raw.prepare('SELECT workspace_id, json, updated_at FROM office_layouts').all()).toEqual([]);
+    const insert = raw.prepare('INSERT INTO office_layouts VALUES (?, ?, ?)');
+    insert.run('ws1', '{}', 1);
+    expect(() => insert.run('ws1', '{}', 2)).toThrow(/UNIQUE|PRIMARY/);
   } finally {
     upgraded.close();
   }

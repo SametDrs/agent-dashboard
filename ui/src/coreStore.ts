@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { DEFAULT_SETTINGS, migrateProjectsRoot, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type {
   Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, ExternalSessionReplyMsg, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
-  AgentRunView, CurrentLayout, HandoffDoneMsg, LayoutReplyMsg, LayoutStorageError, LayoutView, RoleView, Workspace, WorktreeReplyMsg,
+  AgentRunView, CurrentLayout, HandoffDoneMsg, LayoutReplyMsg, LayoutStorageError, LayoutView, OfficeReplyMsg, RoleView, Workspace, WorktreeReplyMsg,
 } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
@@ -21,6 +21,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 export type CtlRequest = DistributiveOmit<Extract<ClientMsg, { type: RequestType }>, 'requestId'>;
 type WorktreeRequest = DistributiveOmit<Extract<ClientMsg, { type: WorktreeRequestType }>, 'requestId'>;
 type LayoutRequest = DistributiveOmit<Extract<ClientMsg, { type: `ctlLayout${string}` }>, 'requestId'>;
+type OfficeRequest = DistributiveOmit<Extract<ClientMsg, { type: `ctlOffice${string}` }>, 'requestId'>;
 const requestTimeoutMs = 15_000;
 
 export interface DashState {
@@ -306,8 +307,9 @@ export function createCoreStore(transport: Transport) {
       transport.send(message);
     },
     /** Sends a session command and resolves with its ctlReply (ok or not). Rejects with timeout or disconnected. */
-    request<T extends CtlRequest | WorktreeRequest | LayoutRequest>(message: T):
-      Promise<T extends LayoutRequest ? LayoutReplyMsg<LayoutStorageError> : T extends WorktreeRequest ? WorktreeReplyMsg : CtlReply> {
+    request<T extends CtlRequest | WorktreeRequest | LayoutRequest | OfficeRequest>(message: T):
+      Promise<T extends OfficeRequest ? OfficeReplyMsg : T extends LayoutRequest ? LayoutReplyMsg<LayoutStorageError>
+        : T extends WorktreeRequest ? WorktreeReplyMsg : CtlReply> {
       if (!state.connected) return Promise.reject(new Error('disconnected'));
       const requestId = ++lastRequestId;
       const timeout = message.type === 'ctlAgentWorktreeResolve' ? 600_000

@@ -68,7 +68,7 @@ beforeEach(() => {
   } as unknown as CanvasRenderingContext2D);
   vi.stubGlobal('Image', class extends EventTarget {
     naturalWidth = 240;
-    naturalHeight = 368;
+    naturalHeight = 416;
     constructor() { super(); atlasImage = this; }
   });
   vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => {
