@@ -148,6 +148,7 @@ v1 kaynakları: Claude statusline köprüsü (v1 kuralları aynen), Codex rate l
 - **Varlıklar:** önce Samet telifsiz paketlere bakacak; lisans **değiştirme ve dağıtım** izni vermeli (ör. CC0). Bulunamayan kısımlar kendimiz üretilir. Varlıklar tek bir sprite atlası + JSON tanım biçiminde yüklenir, böylece paket değiştirmek kod değiştirmez.
 - Pencere gizli/simge durumunda veya Ofis paneli kapalıyken çizim döngüsü durur.
 - **Faz 7 notu:** katlar şablondan türetilir (`floorTemplate`); her katın kendi kayıtlı düzeni ve düzenleyici faz 8'de gelir.
+- **Faz 8 notu:** her katın düzeni `office_layouts` tablosunda çalışma alanı başına bir satırdır; satır yoksa kat şablondan gelir (şablona eşit kaydetmek satırı siler, kat yeni rolleri izlemeye devam eder). Varlık paketi biçimi v2: mobilya, boya ve oturma kareleri atlas JSON'unda veri olarak tanımlıdır. Varsayılan şablon henüz kullanıcı tarafından düzenlenemez.
 
 ### 6.9 Layout system
 

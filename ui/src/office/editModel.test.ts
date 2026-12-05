@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import type { OfficeLayout } from '@shared/types';
 import { bundledCatalog as catalog } from './floor';
-import { canPlace, createEditState, isDirty, makeEditReducer, type EditAction, type EditState } from './editModel';
+import { canPlace, canReplace, createEditState, isDirty, makeEditReducer, type EditAction, type EditState } from './editModel';
 import { templateLayout, validateLayout } from './layout';
 
 const reduce = makeEditReducer(catalog);
@@ -300,6 +300,24 @@ describe('history', () => {
     }
     const bad = { ...base(), furniture: base().furniture.map(item => item.id === 'spare:0' ? { ...item, use: 'role:a b' as never } : item) };
     expect(reduce(state, { type: 'replace', layout: bad })).toBe(state);
+  });
+
+  test('appearance refuses an invalid key or character', () => {
+    const state = start();
+    for (const key of ['bogus', 'main:other', 'role:', 'role:a b']) {
+      expect(reduce(state, { type: 'appearance', key, character: 'a1' })).toBe(state);
+    }
+    for (const character of ['', 'has space', 'x'.repeat(65), 'a/b']) {
+      expect(reduce(state, { type: 'appearance', key: 'main:claude', character })).toBe(state);
+    }
+    expect(reduce(state, { type: 'appearance', key: 'role:coder', character: 'p-claude.v2' }).layout.appearances)
+      .toEqual({ 'role:coder': 'p-claude.v2' });
+  });
+
+  test('canReplace tells whether replace would accept the layout', () => {
+    expect(canReplace(base())).toBe(true);
+    const bad = { ...base(), furniture: base().furniture.map(item => item.id === 'spare:0' ? { ...item, use: 'role:a b' as never } : item) };
+    expect(canReplace(bad)).toBe(false);
   });
 
   test('refused action returns the same state', () => {

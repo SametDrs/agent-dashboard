@@ -150,6 +150,22 @@ describe('OfficeSim', () => {
     expect(sim.view()[0].frame).toBe('type1');
   });
 
+  it('a desk reassigned by setDesks sends its role actor to the new role desk', () => {
+    const roleFloor = floorTemplate({ providers: ['claude'], roleIds: ['coder'], spares: 1 });
+    const sim = new OfficeSim(roleFloor, 1);
+    const child = actor('child', { kind: 'role', roleId: 'coder', provider: 'agy' });
+    sim.update([child]);
+    runFor(sim, 30_000);
+    expect(sim.view()[0].deskId).toBe('role:coder');
+
+    // The editor turns the role desk into a spare and gives the role spare:0 instead (same geometry).
+    sim.setDesks(roleFloor.desks.map(entry => entry.id === 'role:coder' ? { ...entry, kind: 'spare' as const, roleId: undefined }
+      : entry.id === 'spare:0' ? { ...entry, kind: 'role' as const, roleId: 'coder' } : entry));
+    sim.update([child]);
+    runFor(sim, 30_000);
+    expect(sim.view()[0].deskId).toBe('spare:0');
+  });
+
   it('idle actor goes to the lounge after 3 s', () => {
     const sim = new OfficeSim(floor, 1);
     sim.update([actor('root')]);

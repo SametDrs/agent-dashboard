@@ -54,6 +54,15 @@ function validUse(use: unknown): boolean {
   return use === undefined || use === 'spare' || (typeof use === 'string' && useFormat.test(use));
 }
 
+/** Same formats core accepts for an appearance override key and character id. */
+const appearanceKeyFormat = /^(main:(claude|codex|agy)|role:[^\s\0]{1,128})$/u;
+const characterFormat = /^[A-Za-z0-9:_.-]{1,64}$/u;
+
+/** Whether `replace` would accept the layout (every desk use well formed). */
+export function canReplace(layout: OfficeLayout): boolean {
+  return layout.furniture.every(entry => validUse(entry.use));
+}
+
 /** Structural equality that ignores object key order. */
 function deepEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -300,6 +309,8 @@ export function makeEditReducer(catalog: FurnitureCatalog): (state: EditState, a
         return changed ? commit(state, withFurniture(layout, next)) : state;
       }
       case 'appearance': {
+        if (!appearanceKeyFormat.test(action.key)) return state;
+        if (action.character !== null && !characterFormat.test(action.character)) return state;
         const has = Object.hasOwn(layout.appearances, action.key);
         if (action.character === null) {
           if (!has) return state;
@@ -323,7 +334,7 @@ export function makeEditReducer(catalog: FurnitureCatalog): (state: EditState, a
           : { ...state, layout: target, past: [...state.past, layout].slice(-historyLimit), future: rest, selectedId };
       }
       case 'replace': {
-        if (sameLayout(layout, action.layout) || !action.layout.furniture.every(entry => validUse(entry.use))) return state;
+        if (sameLayout(layout, action.layout) || !canReplace(action.layout)) return state;
         const selectedId = state.selectedId !== null && action.layout.furniture.some(entry => entry.id === state.selectedId)
           ? state.selectedId : null;
         return commit(state, action.layout, { selectedId });

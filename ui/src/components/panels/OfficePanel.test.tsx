@@ -134,6 +134,8 @@ test('clicking an actor opens the drawer with Chat, Terminal (disabled) and Diff
   expect(within(drawer).getByRole('button', { name: 'Chat' })).toBeDefined();
   expect((within(drawer).getByRole('button', { name: 'Terminal' }) as HTMLButtonElement).disabled).toBe(true);
   expect(within(drawer).getByRole('button', { name: 'Diff' })).toBeDefined();
+  // The actor's own desk, numbered like the editor inspector.
+  expect(within(drawer).getByText('Desk 1')).toBeDefined();
   fireEvent.keyDown(drawer, { key: 'Escape' });
   expect(screen.queryByRole('dialog')).toBeNull();
 });

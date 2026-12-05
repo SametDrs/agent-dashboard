@@ -25,11 +25,13 @@ export function fixtureHome(page: Page): string {
   return home;
 }
 
-export async function launchApp(opts?: { lang?: 'en' | 'tr'; fixture?: 'office' }): Promise<{
-  app: ElectronApplication; page: Page; home: string; close(): Promise<void>;
+/** `home` and `userData` reuse existing folders (a relaunch); the caller then owns and removes them. */
+export async function launchApp(opts?: { lang?: 'en' | 'tr'; fixture?: 'office'; home?: string; userData?: string }): Promise<{
+  app: ElectronApplication; page: Page; home: string; userData: string; close(): Promise<void>;
 }> {
-  const home = await makeFixtureHome();
-  let userData: string | undefined;
+  const home = opts?.home ?? await makeFixtureHome();
+  let userData: string | undefined = opts?.userData;
+  const owned = (dir: string | undefined) => dir !== opts?.home && dir !== opts?.userData ? dir : undefined;
   let app: ElectronApplication | undefined;
   let closing: Promise<void> | undefined;
   function close() {
@@ -37,13 +39,13 @@ export async function launchApp(opts?: { lang?: 'en' | 'tr'; fixture?: 'office' 
       try {
         await app?.close();
       } finally {
-        await Promise.all([home, userData].map(dir => dir && rm(dir, { recursive: true, force: true, maxRetries: 5 })));
+        await Promise.all([home, userData].map(owned).map(dir => dir && rm(dir, { recursive: true, force: true, maxRetries: 5 })));
       }
     })();
   }
 
   try {
-    userData = await makeUserData();
+    userData ??= await makeUserData();
     const gitConfig = path.join(home, 'gitconfig');
     await writeFile(gitConfig, '');
     const env: Record<string, string> = {};
@@ -75,7 +77,7 @@ export async function launchApp(opts?: { lang?: 'en' | 'tr'; fixture?: 'office' 
     await expect(page.locator('html')).toHaveAttribute('lang', lang);
     await settings.getByRole('button', { name: /^(Close|Kapat)$/ }).click();
     await expect(settings).toHaveCount(0);
-    return { app, page, home, close };
+    return { app, page, home, userData, close };
   } catch (error) {
     await close().catch(() => {});
     throw error;

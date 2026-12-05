@@ -107,6 +107,12 @@ function deskKind(use: OfficeFurniture['use'], ctx: { providers: Provider[]; rol
   return { kind: 'spare' };
 }
 
+/** Whether buildFloor keeps the item: a known kind whose footprint is fully inside the grid. */
+export function placedInside(layout: OfficeLayout, catalog: FurnitureCatalog, item: OfficeFurniture): boolean {
+  const found = place(catalog, item);
+  return !!found && found.placed.tiles.every(tile => inside(layout, tile));
+}
+
 export function buildFloor(layout: OfficeLayout, catalog: FurnitureCatalog,
   ctx: { providers: Provider[]; roleIds: string[] }): FloorMap {
   const { cols, rows } = layout;
@@ -127,10 +133,9 @@ export function buildFloor(layout: OfficeLayout, catalog: FurnitureCatalog,
   let door: Point | undefined;
   const solids: Point[] = [];
   for (const item of layout.furniture) {
-    const found = place(catalog, item);
     // Unknown kinds and footprints past the edge are skipped; validateLayout reports them.
-    if (!found || !found.placed.tiles.every(tile => inside(layout, tile))) continue;
-    const { def, placed } = found;
+    if (!placedInside(layout, catalog, item)) continue;
+    const { def, placed } = place(catalog, item)!;
     furniture.push({ id: item.id, sprite: placed.sprite, x: item.x, y: item.y, layer: def.layer });
     solids.push(...placed.solid);
     if (def.door && !door) door = { x: item.x, y: item.y };

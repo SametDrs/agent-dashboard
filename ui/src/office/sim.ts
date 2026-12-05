@@ -177,6 +177,16 @@ export class OfficeSim {
 
   /** Swaps desk metadata (kind, provider, role) on the same geometry; actors keep their places until the next update. */
   setDesks(desks: FloorMap['desks']): void {
+    // A desk whose use changed (editor reassignment) frees its seat, so the next update seats that actor by the new uses.
+    const next = new Map(desks.map(desk => [desk.id, desk]));
+    const changed = (id: string) => {
+      const before = this.desks.get(id);
+      const after = next.get(id);
+      return !before || !after || before.kind !== after.kind || before.provider !== after.provider || before.roleId !== after.roleId;
+    };
+    for (const [id, seat] of this.seats) {
+      if (seat.kind === 'desk' && changed(seat.deskId)) this.seats.delete(id);
+    }
     this.floor = { ...this.floor, desks };
     this.desks = new Map(desks.map(desk => [desk.id, desk]));
   }

@@ -1,6 +1,6 @@
 import type { Provider } from '@shared/types';
 import { furnitureCatalog } from './atlas';
-import atlasJson from './assets/atlas.json';
+import atlasJson from './assets/atlas.json' with { type: 'json' };
 import type { Facing, Point } from './furniture';
 import { buildFloor, templateLayout } from './layout';
 

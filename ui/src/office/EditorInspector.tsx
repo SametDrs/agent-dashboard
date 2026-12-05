@@ -5,7 +5,7 @@ import { LanguageContext, useT } from '../i18n';
 import type { FurnitureCatalog, FurnitureDef, Rect } from './atlas';
 import atlasJson from './assets/atlas.json';
 import type { EditAction, EditState } from './editModel';
-import type { LayoutIssue } from './layout';
+import { placedInside, type LayoutIssue } from './layout';
 import { providerName } from '../components/SessionGrid';
 
 const atlasUrl = new URL('./assets/atlas.png', import.meta.url).href;
@@ -22,9 +22,9 @@ function defOf(catalog: FurnitureCatalog, kind: string): FurnitureDef | undefine
   return Object.hasOwn(catalog.furniture, kind) ? catalog.furniture[kind] : undefined;
 }
 
-/** Desks in layout order; the 1-based index is the desk number shown to the user. */
+/** Desks in layout order, skipping those buildFloor skips; the 1-based index is the desk number shown to the user. */
 function desksOf(layout: OfficeLayout, catalog: FurnitureCatalog): OfficeFurniture[] {
-  return layout.furniture.filter(item => defOf(catalog, item.kind)?.seat);
+  return layout.furniture.filter(item => defOf(catalog, item.kind)?.seat && placedInside(layout, catalog, item));
 }
 
 function CharacterPreview({ character }: { character: string | null }) {
@@ -75,6 +75,8 @@ export function EditorInspector({ state, dispatch, catalog, roles, providers, ch
     ...roles.map(role => ({ key: `role:${role.id}`, label: role.name,
       fallback: role.appearanceId && characters.includes(role.appearanceId) ? role.appearanceId : null, fromRole: true })),
   ];
+  // Overrides for a deleted role or a disabled provider: invisible above, yet they count toward the cap.
+  const unused = Object.keys(layout.appearances).filter(key => !characterRows.some(row => row.key === key));
 
   return <div className="office-inspector">
     <h3>{t('office.inspector')}</h3>
@@ -108,7 +110,11 @@ export function EditorInspector({ state, dispatch, catalog, roles, providers, ch
       <button type="button" className="btn" onClick={() => dispatch({ type: 'delete', id: selected.id })}>
         {t('office.inspector.delete')}</button>
     </div>}
-    {selected && !selectedDef && <p className="office-inspector-hint">{selected.kind}</p>}
+    {selected && !selectedDef && <div className="office-inspector-item">
+      <p className="office-inspector-hint">{selected.kind}</p>
+      <button type="button" className="btn" onClick={() => dispatch({ type: 'delete', id: selected.id })}>
+        {t('office.inspector.delete')}</button>
+    </div>}
 
     <h3>{t('office.characters')}</h3>
     <ul className="office-characters" aria-label={t('office.characters')}>
@@ -126,12 +132,24 @@ export function EditorInspector({ state, dispatch, catalog, roles, providers, ch
             <select value={override ?? ''} aria-label={t('office.character.for', { name: row.label })}
               onChange={event => dispatch({ type: 'appearance', key: row.key, character: event.currentTarget.value || null })}>
               <option value="">{defaultLabel}</option>
+              {override !== null && !characters.includes(override)
+                && <option value={override}>{t('office.character.unknown', { id: override })}</option>}
               {characters.map(key => <option key={key} value={key}>{key}</option>)}
             </select>
           </label>
         </li>;
       })}
     </ul>
+    {unused.length > 0 && <>
+      <h4>{t('office.character.unused')}</h4>
+      <ul className="office-characters" aria-label={t('office.character.unused')}>
+        {unused.map(key => <li key={key}>
+          <span>{key} · {layout.appearances[key]}</span>
+          <button type="button" className="btn" aria-label={t('office.character.removeFor', { key })}
+            onClick={() => dispatch({ type: 'appearance', key, character: null })}>{t('office.character.remove')}</button>
+        </li>)}
+      </ul>
+    </>}
 
     <h3>{t('office.issues')}</h3>
     {issues.length === 0 ? <p className="office-inspector-hint">{t('office.issues.none')}</p>

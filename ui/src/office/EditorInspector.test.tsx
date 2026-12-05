@@ -114,3 +114,34 @@ test('hidden list has one button per furniture item', () => {
   fireEvent.click(button);
   expect(onSelect).toHaveBeenCalledWith('spare:0');
 });
+
+test('a saved override missing from the atlas shows as unknown', () => {
+  render(<Harness initial={{ ...layout, appearances: { 'main:claude': 'gone-1' } }} />);
+  const select = screen.getByLabelText('Character for Main – Claude') as HTMLSelectElement;
+  expect(select.value).toBe('gone-1');
+  expect(select.selectedOptions[0].textContent).toBe('Unknown (gone-1)');
+});
+
+test('unused overrides are listed and can be removed', () => {
+  render(<Harness initial={{ ...layout, appearances: { 'role:old': 'a1', 'main:agy': 'a2', 'main:claude': 'a1' } }} />);
+  const list = screen.getByRole('list', { name: 'Unused overrides' });
+  expect(within(list).getAllByRole('listitem')).toHaveLength(2);
+  fireEvent.click(within(list).getByRole('button', { name: 'Remove override for role:old' }));
+  expect(latest.layout.appearances).toEqual({ 'main:agy': 'a2', 'main:claude': 'a1' });
+});
+
+test('desk numbers skip desks out of bounds like the floor', () => {
+  const desk = layout.furniture.find(item => item.id === 'spare:0')!;
+  render(<Harness select="spare:0" />);
+  const plain = screen.getByText(/^Desk \d+$/).textContent;
+  cleanup();
+  render(<Harness initial={{ ...layout, furniture: [{ ...desk, id: 'f-9', x: layout.cols + 2, use: undefined }, ...layout.furniture] }} select="spare:0" />);
+  expect(screen.getByText(/^Desk \d+$/).textContent).toBe(plain);
+});
+
+test('an unknown kind can be deleted from the inspector', () => {
+  render(<Harness initial={{ ...layout, furniture: [...layout.furniture, { id: 'f-9', kind: 'ghost', x: 3, y: 8, rot: 0 }] }} select="f-9" />);
+  expect(screen.getByText('ghost')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Delete this item' }));
+  expect(latest.layout.furniture.some(item => item.id === 'f-9')).toBe(false);
+});

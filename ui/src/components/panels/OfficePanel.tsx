@@ -11,7 +11,7 @@ import { buildFloor, templateLayout, validateLayout, type LayoutIssue } from '..
 import { FloorStrip, type OfficeFloor } from '../../office/FloorStrip';
 import { drawScene, furnitureAt, hitTest, tileAt, type EditOverlay } from '../../office/render';
 import { OfficeSim, type ActorView } from '../../office/sim';
-import { canPlace, createEditState, isDirty, makeEditReducer, type EditAction } from '../../office/editModel';
+import { canPlace, canReplace, createEditState, isDirty, makeEditReducer, type EditAction } from '../../office/editModel';
 import { clearDraft, getDraft, getDraftBase, pruneDrafts, setDraft } from '../../office/editorState';
 import { OfficeEditor } from '../../office/OfficeEditor';
 import { FurnitureList } from '../../office/EditorInspector';
@@ -758,6 +758,9 @@ export function OfficePanel() {
 
   const floorName = workspace?.name ?? t('panel.office');
   const roleName = (id?: string | null) => office.roles.find(role => role.id === id)?.name;
+  // The actor's assigned desk (even while it is in the lounge), numbered like the editor inspector.
+  const actorDeskId = actor ? scene.drawnActors.current.find(item => item.id === actor.id)?.deskId : undefined;
+  const actorDesk = actorDeskId ? floor.desks.findIndex(entry => entry.id === actorDeskId) + 1 : 0;
   const deskLabel = desk?.provider ? providerName[desk.provider] : roleName(desk?.roleId) ?? t('office.spareDesk');
   const canDiff = actor?.kind === 'native' || office.sessions.some(session => session.id === actor?.sessionId && session.nativeId);
   return <div className={`office-panel${compact ? ' office-compact' : ''}${edit ? ' office-editing' : ''}`} ref={panel}
@@ -823,6 +826,7 @@ export function OfficePanel() {
             <dt>{t('new.provider')}</dt><dd className={actor.provider}>{providerName[actor.provider]}</dd>
             <dt>{t('office.role')}</dt><dd>{roleName(actor.roleId) ?? t(`office.kind.${actor.kind}`)}</dd>
             <dt>{t('office.state')}</dt><dd>{t(`office.mood.${actor.mood}`)}</dd>
+            {actorDesk > 0 && <><dt>{t('office.desk')}</dt><dd>{t('office.inspector.desk', { n: actorDesk })}</dd></>}
           </dl>
           <div className="office-actions">
             <button className="btn" type="button" onClick={() => actorAction(actor, 'conv')}>{t('panel.chat')}</button>
@@ -837,7 +841,10 @@ export function OfficePanel() {
       </section>}
     </div>
     {edit && <OfficeEditor state={edit} dispatch={dispatch} catalog={bundledCatalog} onSave={() => { void saveEdit(); }}
-      onCancel={cancelEdit} onReset={() => dispatch({ type: 'replace', layout: template })} saving={saving} error={saveError}
+      onCancel={cancelEdit} onReset={() => {
+        if (canReplace(template)) { setSaveError(null); dispatch({ type: 'replace', layout: template }); }
+        else setSaveError(t('office.resetInvalid'));
+      }} saving={saving} error={saveError}
       canSave={storedKnown && (isDirty(edit) || !!stored?.corrupt)} saveUnavailable={!storedKnown} roles={office.roles} providers={enabled} characters={appearances}
       onPickIssue={issue => { if (issue.furnitureId === undefined && issue.x !== undefined && issue.y !== undefined) setFlash({ x: issue.x, y: issue.y }); }} />}
   </div>;
