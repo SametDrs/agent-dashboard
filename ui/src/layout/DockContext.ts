@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
 import type { ComponentProps } from 'react';
 import type { DockviewApi } from 'dockview';
-import type { Agent, AgentRunView, ControlledSession, DailyTokens, Session, Workspace } from '@shared/types';
+import type { Agent, AgentRunView, ControlledSession, DailyTokens, RoleView, Session, Workspace } from '@shared/types';
 import type { ExternalActions } from '../components/composerState';
 import type { LimitCards } from '../components/LimitCards';
 import type { ControlledLinks, SessionEntry } from '../components/SessionGrid';
@@ -21,6 +21,7 @@ export interface DockView {
   chatRoot: ControlledSession | undefined;
   approvalToShow: ApprovalReveal | null;
   approvalShown: (reveal: ApprovalReveal) => void;
+  openApproval: (reveal: ApprovalReveal) => void;
   setChatPanelMounted: (mounted: boolean) => void;
   selected: SessionEntry | undefined;
   active: SessionEntry[];
@@ -28,6 +29,9 @@ export interface DockView {
   readerActions: ExternalActions | undefined;
   today: number | null;
   workspaces: Workspace[];
+  office: { sessions: ControlledSession[]; runs: AgentRunView[]; native: { agent: Agent; parentSessionId: string }[]; roles: RoleView[] };
+  officeFloorId: string | null;
+  pickFloor: (id: string) => void;
   visibleSessions: ControlledSession[];
   nativeChildren: Agent[];
   worktreeReaders: Session[];

@@ -1,8 +1,10 @@
 import { expect, type Page } from '@playwright/test';
+import type { ClientMsg, ServerMsg } from '../../shared/types';
 import { fixtureHome, openSettings } from './launch';
 
 export interface Scene {
   name: string;
+  fixture?: 'office';
   run(page: Page): Promise<void>;
 }
 
@@ -35,6 +37,39 @@ async function pickProvider(page: Page, provider: 'Claude' | 'Codex' | 'agy') {
   await expect(button).toHaveAttribute('aria-pressed', 'true');
   await expect(dialog.getByRole('status').filter({ hasNotText: /^(Loading model list…|Model listesi yükleniyor…)$/ })).toBeVisible();
   return dialog;
+}
+
+async function seedOffice(page: Page) {
+  await page.evaluate(async cwd => {
+    const core = window.core!;
+    let requestId = 10_000;
+    function request(message: ClientMsg & { requestId: number }): Promise<Extract<ServerMsg, { type: 'ctlReply' }>> {
+      return new Promise((resolve, reject) => {
+        const unsubscribe = core.onMessage(reply => {
+          if (reply.type !== 'ctlReply' || reply.requestId !== message.requestId) return;
+          clearTimeout(timeout);
+          unsubscribe();
+          if (reply.ok) resolve(reply);
+          else reject(new Error(`${message.type} failed: ${reply.error}`));
+        });
+        const timeout = setTimeout(() => { unsubscribe(); reject(new Error(`${message.type} timed out`)); }, 10_000);
+        core.send(message);
+      });
+    }
+    const create = (provider: 'claude' | 'codex') => request({ type: 'ctlCreate', requestId: ++requestId,
+      provider, cwd, model: null, effort: null, permissionMode: 'ask' });
+
+    const claude = await create('claude');
+    const codex = await create('codex');
+    await request({ type: 'ctlSend', requestId: ++requestId, sessionId: claude.sessionId!, text: 'Check the build' });
+    await request({ type: 'ctlSend', requestId: ++requestId, sessionId: codex.sessionId!, text: 'Review workspace files' });
+    await request({ type: 'ctlRoleSave', requestId: ++requestId, id: null, role: {
+      name: 'Summarizer', provider: 'agy', model: 'gemini-3.8-flash-low', effort: null, instructions: '',
+      allowedTools: null, permissionMode: 'ask', workingFolder: 'shared', appearanceId: 'a2',
+    } });
+    await request({ type: 'ctlRoleSpawn', requestId: ++requestId, sessionId: claude.sessionId!,
+      role: 'Summarizer', task: 'Summarize the notes' });
+  }, fixtureHome(page));
 }
 
 export const SCENES: Scene[] = [
@@ -103,6 +138,31 @@ export const SCENES: Scene[] = [
       await message.fill('Create a sample file.');
       await message.press('Enter');
       await expect(page.getByRole('group', { name: /^(Approval needed|Onay gerekli):/ })).toBeVisible();
+    },
+  },
+  {
+    name: 'office', fixture: 'office',
+    async run(page) {
+      await seedOffice(page);
+      await layoutButton(page).click();
+      await page.getByRole('button', { name: /^(Office|Ofis)$/ }).click();
+      const office = page.locator('[data-panel="office"]');
+      const list = office.getByRole('list', { name: /^(Office actors|Ofisteki ajanlar)$/ });
+      await expect(list.getByRole('button')).toHaveCount(3);
+      await expect(page.getByRole('button', { name: /^(1 pending approval|1 bekleyen onay)$/ })).toBeVisible();
+      for (const [name, state] of [[/ · Claude$/, /^(Working|Çalışıyor)$/],
+        [/ · Codex$/, /^(Waiting for approval|Onay bekliyor)$/], [/^Summarizer · agy$/, /^(Idle|Boşta)$/]]) {
+        const actor = list.getByRole('button', { name });
+        await actor.focus();
+        await actor.press('Enter');
+        const drawer = office.getByRole('dialog');
+        await expect(drawer.getByText(state)).toBeVisible();
+        await drawer.getByRole('button', { name: /^(Close|Kapat)$/ }).click();
+      }
+      const canvas = office.getByRole('img');
+      await canvas.focus();
+      await expect(canvas).toBeVisible();
+      await expect.poll(async () => Number(await canvas.getAttribute('data-frames')), { timeout: 15_000 }).toBeGreaterThan(250);
     },
   },
 ];

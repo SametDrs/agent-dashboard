@@ -25,7 +25,7 @@ export function fixtureHome(page: Page): string {
   return home;
 }
 
-export async function launchApp(opts?: { lang?: 'en' | 'tr' }): Promise<{
+export async function launchApp(opts?: { lang?: 'en' | 'tr'; fixture?: 'office' }): Promise<{
   app: ElectronApplication; page: Page; home: string; close(): Promise<void>;
 }> {
   const home = await makeFixtureHome();
@@ -51,6 +51,7 @@ export async function launchApp(opts?: { lang?: 'en' | 'tr' }): Promise<{
       if (value === undefined || /^(?:GIT_.*|AD_E2E_.*_COMMAND|ELECTRON_RENDERER_URL|ELECTRON_RUN_AS_NODE|PATH|HOME|USERPROFILE|CODEX_HOME|CLAUDE_CONFIG_DIR|GEMINI_CLI_HOME)$/i.test(key)) continue;
       env[key] = value;
     }
+    const office = opts?.fixture === 'office';
     app = await electron.launch({
       args: [path.join(root, 'out', 'main', 'index.js')],
       env: {
@@ -58,9 +59,10 @@ export async function launchApp(opts?: { lang?: 'en' | 'tr' }): Promise<{
         HOME: home, USERPROFILE: home, PATH: home,
         GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: gitConfig,
         AD_E2E: '1', AD_E2E_HOME: home, AGENT_DASHBOARD_USER_DATA: userData,
-        AD_E2E_CLAUDE_COMMAND: fakeCommand('fakeClaude.mjs', path.join(root, 'core', 'test', 'fixtures', 'claude-stream', 'approval-allow.ndjson')),
-        AD_E2E_CODEX_COMMAND: fakeCommand('fakeJsonRpc.mjs', path.join(replays, 'codex-model-list.ndjson')),
-        AD_E2E_AGY_COMMAND: fakeCommand('fakeJsonRpc.mjs', path.join(replays, 'agy-stop.ndjson')),
+        AD_E2E_CLAUDE_COMMAND: fakeCommand('fakeClaude.mjs', office ? path.join(replays, 'office-claude.ndjson')
+          : path.join(root, 'core', 'test', 'fixtures', 'claude-stream', 'approval-allow.ndjson')),
+        AD_E2E_CODEX_COMMAND: fakeCommand('fakeJsonRpc.mjs', path.join(replays, office ? 'codex-stop.ndjson' : 'codex-model-list.ndjson')),
+        AD_E2E_AGY_COMMAND: fakeCommand('fakeJsonRpc.mjs', path.join(replays, office ? 'agy-mcp.ndjson' : 'agy-stop.ndjson')),
       },
     });
     const page = await app.firstWindow();

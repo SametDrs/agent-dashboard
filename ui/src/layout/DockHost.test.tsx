@@ -97,6 +97,27 @@ test('pending badge reopens a closed chat panel', async () => {
   });
 });
 
+test('office Chat selects its actor session and reopens the chat panel', () => {
+  render(<App />);
+  act(() => dock().getPanel('chat')!.api.close());
+
+  fireEvent.click(screen.getByRole('button', { name: /Second session · Claude/ }));
+  fireEvent.click(within(screen.getByRole('dialog', { name: second.title })).getByRole('button', { name: 'Chat' }));
+
+  expect(dock().activePanel?.id).toBe('chat');
+  expect(screen.getByRole('region', { name: second.title })).toBeDefined();
+});
+
+test('office Diff opens a controlled session without waiting for the reader to discover it', () => {
+  render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: /Second session · Claude/ }));
+  fireEvent.click(within(screen.getByRole('dialog', { name: second.title })).getByRole('button', { name: 'Diff' }));
+
+  const terminal = screen.getByRole('dialog');
+  expect(within(terminal).getByRole('button', { name: 'Changes (0)', pressed: true })).toBeDefined();
+  expect(send).toHaveBeenCalledWith({ type: 'subscribe', targetId: `claude:${second.nativeId}` });
+});
+
 test('pending badge activates a background chat tab', () => {
   const { rerender } = render(<App />);
   const chat = dock().getPanel('chat')!;

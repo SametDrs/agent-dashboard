@@ -79,11 +79,18 @@ test('writes every scene at every size and language', async () => {
   await emptyOutput();
   const rows = [];
   for (const lang of SHOT_LANGS) {
-    const { page, close } = await launchApp({ lang });
+    let shared: Awaited<ReturnType<typeof launchApp>> | undefined;
     try {
-      for (const scene of scenes) rows.push(...await runScene(page, scene, SHOT_SIZES, lang, out));
+      for (const scene of scenes) {
+        const app = scene.fixture ? await launchApp({ lang, fixture: scene.fixture }) : (shared ??= await launchApp({ lang }));
+        try {
+          rows.push(...await runScene(app.page, scene, SHOT_SIZES, lang, out));
+        } finally {
+          if (scene.fixture) await app.close();
+        }
+      }
     } finally {
-      await close();
+      await shared?.close();
     }
   }
   const index = path.join(out, 'index.json');

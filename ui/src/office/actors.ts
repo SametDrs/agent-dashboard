@@ -38,33 +38,36 @@ function oldestApproval(session: ControlledSession): ApprovalReveal | null {
   return oldest ? { id: oldest.id, sessionId: session.id } : null;
 }
 
-function fallbackAppearance(id: string): string {
+function fallbackAppearance(id: string, keys: string[]): string {
   let hash = 0;
   for (let i = 0; i < id.length; i++) {
     hash = (Math.imul(hash, 31) + id.charCodeAt(i)) >>> 0;
   }
-  return `a${1 + hash % 6}`;
+  return keys[hash % keys.length];
 }
 
-export function deriveActors({ sessions, runs, native, roles, appearances }: {
+export function deriveActors({ sessions, runs, native, roles, appearances, enabledProviders }: {
   sessions: ControlledSession[];
   runs: AgentRunView[];
   native: { agent: Agent; parentSessionId: string }[];
   roles: RoleView[];
   appearances: string[];
+  enabledProviders: ReadonlySet<Provider>;
 }): OfficeActor[] {
+  if (appearances.length === 0) return [];
   const sessionsById = new Map(sessions.map(session => [session.id, session]));
   const runsById = new Map(runs.map(run => [run.id, run]));
   const runsBySession = new Map(runs.map(run => [run.sessionId, run]));
   const rolesById = new Map(roles.map(role => [role.id, role]));
-  const disabledProviders = new Set(roles.filter(role => role.inactiveReason === 'provider-disabled').map(role => role.provider));
   const atlasKeys = new Set(appearances);
+  const sortedKeys = [...atlasKeys].sort(compareIds);
+  const variants = sortedKeys.filter(key => key.startsWith('a'));
+  const fallbackKeys = variants.length ? variants : sortedKeys;
   const actors: { actor: OfficeActor; createdAt: number }[] = [];
   const sessionActors = new Map<string, OfficeActor>();
 
-  // The caller filters disabled providers even when they have no roles in the snapshot.
   for (const session of sessions) {
-    if (session.status === 'ended' || session.endedAt !== null || disabledProviders.has(session.provider)) continue;
+    if (session.status === 'ended' || session.endedAt !== null || !enabledProviders.has(session.provider)) continue;
     const run = runsBySession.get(session.id) ?? (session.agentId ? runsById.get(session.agentId) : undefined);
     const parentId = run?.parentId ?? session.parentId ?? null;
     const parent = parentId === null ? undefined : sessionsById.get(parentId);
@@ -75,7 +78,9 @@ export function deriveActors({ sessions, runs, native, roles, appearances }: {
     const kind = parentId !== null || agentId !== null ? 'role' : 'main';
     const roleId = run?.roleId ?? null;
     const customAppearance = roleId === null ? null : rolesById.get(roleId)?.appearanceId;
-    const defaultAppearance = kind === 'main' ? `p-${session.provider}` : fallbackAppearance(session.id);
+    const providerAppearance = `p-${session.provider}`;
+    const defaultAppearance = kind === 'main' && atlasKeys.has(providerAppearance)
+      ? providerAppearance : fallbackAppearance(session.id, fallbackKeys);
     const approval = oldestApproval(session);
     const actor: OfficeActor = {
       id: session.id, kind, provider: session.provider, workspaceId, roleId, parentId,
@@ -89,14 +94,14 @@ export function deriveActors({ sessions, runs, native, roles, appearances }: {
   }
 
   for (const { agent, parentSessionId } of native) {
-    if (agent.status === 'done' || disabledProviders.has(agent.provider)) continue;
+    if (agent.status === 'done' || !enabledProviders.has(agent.provider)) continue;
     const parent = sessionActors.get(parentSessionId);
     if (!parent) continue;
     const actor: OfficeActor = {
       id: agent.id, kind: 'native', provider: agent.provider, workspaceId: parent.workspaceId,
       roleId: null, parentId: parent.id, label: agent.task || agent.provider,
       mood: agent.status === 'err' ? 'error' : 'work',
-      sessionId: null, agentId: agent.id, approval: null, appearance: fallbackAppearance(agent.id),
+      sessionId: null, agentId: agent.id, approval: null, appearance: fallbackAppearance(agent.id, fallbackKeys),
     };
     actors.push({ actor, createdAt: agent.startedAt });
   }

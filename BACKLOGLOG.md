@@ -2,6 +2,14 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 7 Task 4: office panel (+ Task 2 review fixes)
+
+- Writer Codex Sol high; review Codex Astra medium in parallel with the fix round. Manager fixed the `office` shots scene (role name `Reviewer` clashed with the default `reviewer` role → `Summarizer`).
+- Codex implemented the office canvas, actor drawer, chat/diff/approval actions and accessibility in English and Turkish. The draw loop pauses when hidden, sleeps when still, and publishes `data-frames` for e2e. Task 2 now uses explicit provider enablement and chooses appearances from the supplied atlas keys. Approval priority and desk turnover have regression tests.
+- Focused Vitest run passed all 231 tests. `npx tsc -b` passed. Shots `office` (3 sizes x 2 languages) checked: scene, bubble, lounge idle actor and drawer work; the floor renders at scale 1 (too small) and the 760x500 stacked layout hides the dock below the fold.
+
+- Task 3 review (Astra medium): 2 high (tick replays the whole elapsed interval; no wake-up for scheduled idle moves once the loop sleeps), 4 medium, 1 low. Fixed in the next round.
+
 ## 2026-12-05 — Phase 7 Task 3: pathfinding + sim (+ Task 1 review fixes)
 
 - `ui/src/office/sim.ts`: `findPath` (BFS), `OfficeSim` (fixed 50 ms step, seeded RNG, door entry/exit, idle → lounge, standing overflow placed on distinct free tiles). Task 1 fixes: `parseAtlas` checks rects against the image size, more waiting spots, furniture-footprint and duplicate-roleId tests. Writer Codex Sol high; review Codex Astra medium in parallel with Task 4.

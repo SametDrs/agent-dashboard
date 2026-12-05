@@ -8,6 +8,7 @@ import { AgentsPanel } from '../components/panels/AgentsPanel';
 import { ChatPanel } from '../components/panels/ChatPanel';
 import { DiffPanel } from '../components/panels/DiffPanel';
 import { LimitsPanel } from '../components/panels/LimitsPanel';
+import { OfficePanel } from '../components/panels/OfficePanel';
 import { PlaceholderPanel } from '../components/panels/PlaceholderPanel';
 import { DockApiContext } from './DockContext';
 import { PANEL_IDS, panelTitleKey, type PanelId } from './panels';
@@ -39,7 +40,7 @@ interface PanelMount {
 
 const components = {
   chat: ChatPanel,
-  office: PlaceholderPanel,
+  office: OfficePanel,
   diff: DiffPanel,
   agents: AgentsPanel,
   limits: LimitsPanel,

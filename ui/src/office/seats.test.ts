@@ -69,6 +69,17 @@ describe('assignSeats', () => {
     expect([...previous]).toEqual([['first', desk('main:claude')], ['second', desk('spare:0')]]);
   });
 
+  it('a departing actor frees its desk for a standing root', () => {
+    const occupants = ['s0', 's1', 's2', 'waiting'].map(id => actor(id));
+    const previous = assignSeats(floor, [actor('departing'), ...occupants]);
+    expect(previous.get('waiting')).toEqual({ kind: 'standing', index: 0 });
+
+    const seats = assignSeats(floor, occupants, previous);
+    expect(seats.has('departing')).toBe(false);
+    expect(seats.get('waiting')).toEqual(desk('main:claude'));
+    for (const { id } of occupants.slice(0, 3)) expect(seats.get(id)).toEqual(previous.get(id));
+  });
+
   it('reassigns a desk that no longer matches the actor', () => {
     const previous = assignSeats(floor, [actor('root')]);
     const seats = assignSeats(floor, [actor('root', { provider: 'codex' }), actor('claude')], previous);

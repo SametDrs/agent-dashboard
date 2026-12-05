@@ -1,0 +1,5 @@
+{"dir":"note","text":"Synthetic Claude turn that keeps streaming until the screenshot window closes."}
+{"dir":"in","msg":{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}}
+{"dir":"out","msg":{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}}
+{"dir":"in","msg":{"type":"user"}}
+{"dir":"out","msg":{"type":"assistant","session_id":"00000000-0000-4000-8000-000000000031","message":{"id":"office-work","role":"assistant","content":[{"type":"text","text":"Checking the build."}]}}}

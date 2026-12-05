@@ -18,7 +18,7 @@ import { UsageModal } from './components/UsageModal';
 import { WorkspaceBar } from './components/WorkspaceBar';
 import { WorkspaceHistory } from './components/WorkspaceHistory';
 import { canReviewWorktree, WorktreeReview } from './components/WorktreeReview';
-import { DockContext, type Dialog, type DockView } from './layout/DockContext';
+import { DockContext, type ApprovalReveal, type Dialog, type DockView } from './layout/DockContext';
 import { DockHost, type DockHandle } from './layout/DockHost';
 import { createLayoutPersister } from './layout/persist';
 import { layoutOrigin, sameLayout, withLayoutOrigin } from './layout/persistable';
@@ -458,6 +458,19 @@ function AppBody() {
   const openSessions = useMemo(() => controlled.filter(item => item.endedAt === null), [controlled]);
   const visibleSessions = useMemo(() => openSessions.filter(item => enabledProviders[item.provider] !== false), [openSessions, enabledProviders]);
   const rootSessions = useMemo(() => visibleSessions.filter(item => !item.parentId), [visibleSessions]);
+  const officeRoles = useMemo(() => roles.filter(role => enabledProviders[role.provider] !== false), [roles, enabledProviders]);
+  const office = useMemo<DockView['office']>(() => {
+    const rootIds = new Set(rootSessions.map(session => session.id));
+    const native = nativeChildren.flatMap(agent => {
+      const parentSessionId = agent.sessionId && links.get(agent.sessionId);
+      return parentSessionId && rootIds.has(parentSessionId) ? [{ agent, parentSessionId }] : [];
+    });
+    return {
+      sessions: visibleSessions, native,
+      runs: agentRuns.filter(run => enabledProviders[run.provider] !== false),
+      roles: officeRoles,
+    };
+  }, [rootSessions, nativeChildren, links, visibleSessions, agentRuns, officeRoles, enabledProviders]);
   const activeWorkspaces = useMemo(() => workspaces.filter(item => !item.archived), [workspaces]);
   const historyWorkspace = dialog?.type === 'history' ? activeWorkspaces.find(item => item.id === dialog.workspaceId) : undefined;
   const requestedSession = requestedTab?.type === 'session' ? controlled.find(item => item.id === requestedTab.id) : undefined;
@@ -483,8 +496,9 @@ function AppBody() {
   const activeSessionId = chatId && (!requestedOpenSession || requestedWorkspace) ? sessionId : null;
   const chatSession = visibleSessions.find(item => item.id === chatId);
   const chatRoot = chatSession?.parentId ? rootSessions.find(item => item.id === chatSession.parentId) : chatSession;
-  const diffSession = dialog?.type === 'childDiff' ? visibleSessions.find(item => item.id === dialog.id && item.nativeId &&
-    rootSessions.some(root => root.id === item.parentId)) : undefined;
+  const diffSession = (dialog?.type === 'childDiff' || dialog?.type === 'session') && dialog.tab === 'diff'
+    ? visibleSessions.find(item => item.id === dialog.id && item.nativeId &&
+      (dialog.type === 'session' || rootSessions.some(root => root.id === item.parentId))) : undefined;
   const readerTarget = terminalTarget(dialog, visibleAgents, sessions, now, t);
   const target = diffSession ? {
     id: `${diffSession.provider}:${diffSession.nativeId}`, provider: diffSession.provider,
@@ -565,10 +579,11 @@ function AppBody() {
   const openSettings = () => changeDialog({ type: 'settings' });
   function openPendingApproval() {
     const oldest = pendingAll[0];
-    if (!oldest) return;
+    if (oldest) openApproval({ id: oldest.id, sessionId: oldest.sessionId });
+  }
+  function openApproval(reveal: ApprovalReveal) {
     dock.current?.reveal('chat');
-    selectSession(oldest.sessionId);
-    const reveal = { id: oldest.id, sessionId: oldest.sessionId };
+    selectSession(reveal.sessionId);
     requestedApproval.current = reveal;
     setApprovalToShow(reveal);
     closeDialog();
@@ -804,7 +819,8 @@ function AppBody() {
     connected, claudeActive, codexActive, enabledProviders: settings ? enabledProviders : null };
   const dockView: DockView = {
     chatId, activeSessionId, chatSession, chatRoot, approvalToShow: restored || !snapshotEpoch ? approvalToShow : null,
-    approvalShown, setChatPanelMounted, selected, active, links, today, workspaces,
+    approvalShown, openApproval, setChatPanelMounted, selected, active, links, today, workspaces,
+    office, officeFloorId: workspaceId, pickFloor: pickWorkspace,
     visibleSessions, nativeChildren, worktreeReaders, agentRuns, orphanedRuns, limitCards, daily, snapshotEpoch,
     readerActions: readerActions(dialog || selected?.virtual ? undefined : selected?.session),
     terminalTargetId: !staleDialog && dialog && 'tab' in dialog ? target?.id : undefined,

@@ -6,6 +6,7 @@ import { deriveActors } from './actors';
 const variants = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
 const input: Parameters<typeof deriveActors>[0] = {
   sessions: [], runs: [], native: [], roles: [], appearances: ['p-claude', 'p-codex', 'p-agy', ...variants],
+  enabledProviders: new Set(['claude', 'codex', 'agy']),
 };
 const root = controlledSession({ id: 'root', title: 'Root chat', workspaceId: 'parent-floor' });
 const run: AgentRunView = {
@@ -78,6 +79,14 @@ describe('deriveActors', () => {
     }
   });
 
+  it('shows the oldest pending approval even while a session is running', () => {
+    const [actor] = deriveActors({ ...input, sessions: [
+      { ...root, status: 'running', pending: [approval('z', 1), approval('a', 2)] },
+    ] });
+
+    expect(actor).toMatchObject({ mood: 'approval', approval: { id: 'z', sessionId: root.id } });
+  });
+
   it('appearance uses role.appearanceId when the atlas has it, else provider key for main, else a stable hash of the id into a1..a6', () => {
     const scene = { ...input, sessions: [root, child], runs: [run], roles: [role], native: [native('run')] };
     const custom = deriveActors({ ...scene, appearances: [...input.appearances, role.appearanceId!] });
@@ -93,10 +102,23 @@ describe('deriveActors', () => {
     const actors = deriveActors({
       ...input,
       sessions: [root, child, { ...root, id: 'codex-root', provider: 'codex' }], runs: [run],
-      native: [native('run', 'codex')], roles: [{ ...role, inactiveReason: 'provider-disabled' }],
+      native: [native('run', 'codex')], enabledProviders: new Set(['claude']),
     });
 
     expect(actors.map(actor => actor.id)).toEqual([root.id]);
+  });
+
+  it('uses supplied atlas keys and assigns different fallback appearances across ids', () => {
+    const appearances = ['a2', 'a5'];
+    const sessions = [{ ...root, id: 'root-a' }, { ...root, id: 'root-b' }];
+    const observers = [native('run'), native('err')].map(entry => ({ ...entry, parentSessionId: sessions[0].id }));
+    const scene = { ...input, sessions, native: observers, appearances };
+    const actors = deriveActors(scene);
+
+    expect(actors).toHaveLength(4);
+    expect(actors.every(actor => appearances.includes(actor.appearance))).toBe(true);
+    expect(new Set(actors.filter(actor => actor.kind === 'main').map(actor => actor.appearance)).size).toBe(2);
+    expect(deriveActors({ ...scene, appearances: [...appearances].reverse() })).toEqual(actors);
   });
 
   it('orders actors by creation time and then id', () => {
