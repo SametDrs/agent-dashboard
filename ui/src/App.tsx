@@ -786,7 +786,7 @@ function AppBody() {
   const emitNotifications = useCallback((intents: NotifyIntent[]) => {
     const notify = window.core?.notify;
     if (!notify) return;
-    const clean = (text: string, max: number) => text.replace(/ /g, '').slice(0, max);
+    const clean = (text: string, max: number) => text.replace(/\u0000/g, '').slice(0, max);
     for (const intent of intents) {
       const title = clean(tRef.current(intent.title.key, intent.title.vars), NOTIFY_TITLE_MAX);
       if (!title) continue;
@@ -803,7 +803,7 @@ function AppBody() {
     if (!connected) { notifyPrev.current = null; return; }
     const input: NotifyInput = {
       pending: pendingAll.map(({ id, sessionId, summary }) => ({ id, sessionId, summary })),
-      runs: agentRuns.map(({ id, state, role, provider }) => ({ id, state, role, provider })),
+      runs: agentRuns.map(({ id, state, role, provider, sessionId }) => ({ id, state, role, provider, sessionId })),
     };
     const prev = notifyPrev.current?.epoch === snapshotEpoch ? notifyPrev.current.input : null;
     notifyPrev.current = { epoch: snapshotEpoch, input };
@@ -811,9 +811,19 @@ function AppBody() {
   }, [pendingAll, agentRuns, connected, snapshotEpoch, emitNotifications]);
   const onNotifyTarget = useRef<(target: NotifyTarget) => void>(() => {});
   onNotifyTarget.current = target => {
-    if (target.type === 'approval') { openApproval({ id: target.approvalId, sessionId: target.sessionId }); return; }
-    if (target.type === 'agent') { if (target.id) changeDialog({ type: 'agent', id: target.id, tab: 'conv' }); return; }
+    if (target.type === 'approval') {
+      const reveal = { id: target.approvalId, sessionId: target.sessionId };
+      if (pendingApprovalExists.current(reveal)) openApproval(reveal);
+      else if (controlled.some(item => item.id === target.sessionId)) selectSessionFromDialog(target.sessionId);
+      return;
+    }
+    if (target.type === 'agent') {
+      if (target.id && visibleAgents.some(agent => agent.id === target.id)) changeDialog({ type: 'agent', id: target.id, tab: 'conv' });
+      return;
+    }
     const run = agentRuns.find(item => item.id === target.id);
+    const agent = run && visibleAgents.find(item => item.id === run.id || (run.sessionId !== null && item.id === run.sessionId));
+    if (agent) { changeDialog({ type: 'agent', id: agent.id, tab: 'conv' }); return; }
     const sessionId = run?.sessionId ?? run?.parentId;
     if (sessionId && controlled.some(item => item.id === sessionId)) selectSessionFromDialog(sessionId);
   };

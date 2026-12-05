@@ -71,3 +71,13 @@ test('foreign sender is ignored', () => {
   expect(handleTrayState({ senderFrame: top } as never, win, state(1), deps)).toBe(true);
   expect(tray.update).toHaveBeenCalledWith(state(1));
 });
+
+test('a sender with another routing id is ignored', () => {
+  const win = { isDestroyed: () => false, webContents: { mainFrame: main } } as unknown as BrowserWindow;
+  const tray = { update: vi.fn() };
+  const deps = { isAppUrl: () => true, tray };
+  const frame = { parent: null, processId: main.processId, routingId: 99, url: 'file:///index.html' };
+  expect(handleTrayState({ senderFrame: frame } as never, win, state(1), deps)).toBe(false);
+  expect(handleTrayState({ senderFrame: { ...frame, routingId: main.routingId, processId: 7 } } as never, win, state(1), deps)).toBe(false);
+  expect(tray.update).not.toHaveBeenCalled();
+});

@@ -68,3 +68,21 @@ test('tray state counts pending approvals', () => {
   expect(trayState(0, t)).toEqual({ pending: 0, tooltip: 'tray.tooltip', showLabel: 'tray.show', quitLabel: 'tray.quit' });
   expect(trayState(3, t)).toEqual({ pending: 3, tooltip: 'tray.tooltipPending {"n":3}', showLabel: 'tray.show', quitLabel: 'tray.quit' });
 });
+
+test('done and err events of a known agent run are skipped, stuck is kept', () => {
+  const withRun = { ...empty, runs: [{ ...run('running'), sessionId: 'claude:child' }] };
+  const events = (agentId: string) => (['done', 'err', 'stuck'] as const).map(kind => ({ kind, msg: 'x', agentId }));
+  expect(planNotifications(withRun, withRun, events('claude:child'), prefs).map(i => i.kind)).toEqual(['stuck']);
+  expect(planNotifications(withRun, withRun, events('r1'), prefs).map(i => i.kind)).toEqual(['stuck']);
+  expect(planNotifications(withRun, withRun, events('claude:other'), prefs)).toHaveLength(3);
+});
+
+test('long agent ids keep a valid, unique, bounded id with the counter suffix', () => {
+  const agentId = `claude:${'a'.repeat(300)}`;
+  const [one, two] = planNotifications(empty, empty, [{ kind: 'done', msg: 'x', agentId }, { kind: 'done', msg: 'x', agentId }], prefs);
+  for (const intent of [one, two]) expect(intent.id).toMatch(/^[A-Za-z0-9:_.-]{1,128}$/);
+  expect(one.id).not.toBe(two.id);
+  expect(one.id).toMatch(/:done:\d+$/);
+  const [other] = planNotifications(empty, empty, [{ kind: 'done', msg: 'x', agentId: `claude:${'a'.repeat(299)}b` }], prefs);
+  expect(other.id.replace(/:\d+$/, '')).not.toBe(one.id.replace(/:\d+$/, ''));
+});

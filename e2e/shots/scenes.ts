@@ -207,6 +207,9 @@ export const SCENES: Scene[] = [
     name: 'settings-notifications',
     async run(page) {
       const dialog = await openSettings(page);
+      const heading = dialog.getByRole('heading', { name: /^(Notifications|Bildirimler)$/ });
+      await heading.scrollIntoViewIfNeeded();
+      await expect(heading).toBeInViewport();
       const approvals = dialog.getByRole('checkbox', { name: /^(Approvals|Onaylar)$/ });
       await approvals.scrollIntoViewIfNeeded();
       await expect(approvals).toBeInViewport();

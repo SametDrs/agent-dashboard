@@ -4,7 +4,7 @@ import type { MessageKey, T } from './i18n';
 
 export interface NotifyInput {
   pending: { id: string; sessionId: string; summary: string }[];
-  runs: { id: string; state: AgentState; role: string; provider: Provider }[];
+  runs: { id: string; state: AgentState; role: string; provider: Provider; sessionId?: string | null }[];
 }
 export type NotifyTarget = { type: 'approval'; sessionId: string; approvalId: string } | { type: 'agentRun'; id: string } | { type: 'agent'; id: string };
 type Text = { key: MessageKey; vars?: Record<string, string | number> };
@@ -21,6 +21,15 @@ let eventSeq = 0;
 /** Notification ids travel over IPC with a strict charset and length cap. */
 function safeId(id: string): string {
   return id.replace(/[^A-Za-z0-9:_.-]/g, '_').slice(0, 128);
+}
+
+/** A bounded, charset-safe id part; long values keep a hash so distinct ids stay distinct and suffixes survive. */
+function idPart(value: string): string {
+  const clean = value.replace(/[^A-Za-z0-9:_.-]/g, '_');
+  if (clean.length <= 40) return clean;
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619) >>> 0;
+  return `${clean.slice(0, 24)}_${hash.toString(36)}`;
 }
 
 function eventBody(msg: string): Text {
@@ -48,7 +57,7 @@ export function planNotifications(
   const known = new Set(prev.pending.map(item => item.id));
   for (const item of next.pending) {
     if (known.has(item.id)) continue;
-    add({ id: safeId(`approval:${item.id}`), kind: 'approval', title: { key: titles.approval },
+    add({ id: safeId(`approval:${idPart(item.id)}`), kind: 'approval', title: { key: titles.approval },
       body: { key: 'notify.approval.body', vars: { summary: item.summary } },
       target: { type: 'approval', sessionId: item.sessionId, approvalId: item.id } });
   }
@@ -57,15 +66,17 @@ export function planNotifications(
     if (run.state !== 'completed' && run.state !== 'failed') continue;
     if (before.get(run.id) === run.state) continue;
     const kind: NotifyKind = run.state === 'completed' ? 'agentDone' : 'agentError';
-    add({ id: safeId(`run:${run.id}:${run.state}`), kind, title: { key: titles[kind] },
+    add({ id: safeId(`run:${idPart(run.id)}:${run.state}`), kind, title: { key: titles[kind] },
       body: { key: 'notify.run.body', vars: { role: run.role, provider: providerName[run.provider] } },
       target: { type: 'agentRun', id: run.id } });
   }
   for (const event of events) {
     const kind = eventKinds[event.kind];
     if (!kind) continue; // limit warnings stay in-app
+    // A controlled subagent already notifies through its run state change.
+    if (event.agentId && event.kind !== 'stuck' && next.runs.some(run => run.id === event.agentId || run.sessionId === event.agentId)) continue;
     const n = ++eventSeq;
-    add({ id: safeId(`event:${event.agentId ?? 'none'}:${event.kind}:${n}`), kind, title: { key: titles[kind] },
+    add({ id: safeId(`event:${idPart(event.agentId ?? 'none')}:${event.kind}:${n}`), kind, title: { key: titles[kind] },
       body: eventBody(event.msg), target: { type: 'agent', id: event.agentId ?? '' } });
   }
   return intents;

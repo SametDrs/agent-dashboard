@@ -2229,3 +2229,32 @@ test('notification click opens the approval chat', () => {
   expect(screen.getByRole('region', { name: 'Older' })).toBeTruthy();
   expect(screen.getByText('run p1')).toBeTruthy();
 });
+
+test('a notification click for a resolved approval opens the session without the approval', () => {
+  const bridge = withNotifyBridge();
+  const base = { ...initialDashState, settings, connected: true, workspaces: [firstWorkspace] };
+  const sessions = (approvals: { id: string; createdAt: number }[]) => [controlledWith('c1', 'Newer', []), controlledWith('c2', 'Older', approvals)];
+  vi.mocked(useCore).mockReturnValue({ ...base, controlled: sessions([]) });
+  const view = render(<App />);
+  vi.mocked(useCore).mockReturnValue({ ...base, controlled: sessions([{ id: 'p1', createdAt: 10 }]) });
+  view.rerender(<App />);
+  vi.mocked(useCore).mockReturnValue({ ...base, controlled: sessions([]) });
+  view.rerender(<App />);
+  act(() => bridge.click('approval:p1'));
+  expect(screen.getByRole('region', { name: 'Older' })).toBeTruthy();
+  expect(screen.queryByText('run p1')).toBeNull();
+});
+
+test('a notification click for an ended session or a missing agent does nothing', () => {
+  const bridge = withNotifyBridge();
+  const base = { ...initialDashState, settings, connected: true, workspaces: [firstWorkspace] };
+  vi.mocked(useCore).mockReturnValue({ ...base, controlled: [controlledWith('c1', 'Newer', [])] });
+  const view = render(<App />);
+  vi.mocked(useCore).mockReturnValue({ ...base, controlled: [controlledWith('c1', 'Newer', []), controlledWith('c2', 'Older', [{ id: 'p1', createdAt: 10 }])] });
+  view.rerender(<App />);
+  vi.mocked(useCore).mockReturnValue({ ...base, controlled: [controlledWith('c1', 'Newer', [])] });
+  view.rerender(<App />);
+  act(() => bridge.click('approval:p1'));
+  expect(screen.queryByRole('region', { name: 'Older' })).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});

@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import type { BrowserWindow } from 'electron';
 import { NOTIFY_CLICK_CHANNEL, type NotifyPayload } from '../../shared/notifyIpc';
-import { createNotifier, handleNotify } from './notify';
+import { createNotifier, handleNotify, isForeground } from './notify';
 
 const main = { processId: 1, routingId: 2 };
 function fakeWin() {
@@ -84,4 +84,27 @@ test('invalid payload is ignored', () => {
   const top = { parent: null, ...main, url: 'file:///index.html' };
   expect(handleNotify({ senderFrame: top } as never, win, { ...payload(), id: 'bad id' }, { isAppUrl: () => true, notifier })).toBe(false);
   expect(notifier.show).not.toHaveBeenCalled();
+});
+
+test('isForeground needs a visible, restored and focused window', () => {
+  const win = (visible: boolean, minimized: boolean, focused: boolean) => ({
+    isDestroyed: () => false, isVisible: () => visible, isMinimized: () => minimized, isFocused: () => focused,
+  }) as unknown as BrowserWindow;
+  expect(isForeground(win(true, false, true), false)).toBe(true);
+  expect(isForeground(win(false, false, true), false)).toBe(false);
+  expect(isForeground(win(true, true, true), false)).toBe(false);
+  expect(isForeground(win(true, false, false), false)).toBe(false);
+  expect(isForeground(undefined, false)).toBe(false);
+});
+
+test('__adForceBackground is ignored unless test hooks are on', () => {
+  const globals = globalThis as { __adForceBackground?: boolean };
+  const focused = { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, isFocused: () => true } as unknown as BrowserWindow;
+  try {
+    globals.__adForceBackground = true;
+    expect(isForeground(focused, false)).toBe(true);
+    expect(isForeground(focused, true)).toBe(false);
+    globals.__adForceBackground = false;
+    expect(isForeground(undefined, true)).toBe(true);
+  } finally { delete globals.__adForceBackground; }
 });
