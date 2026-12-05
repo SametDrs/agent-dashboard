@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 7 Task 2: actors + seat rules
+
+- `ui/src/office/actors.ts` (`deriveActors`: mood from approval/status, finished sessions and done native agents dropped) and `seats.ts` (`assignSeats`: main/spare/role desks, beside-parent for native agents, standing overflow indices past the template's waiting spots, keeps valid previous seats). Writer Codex Sol high; review Codex Astra medium in parallel with Task 3.
+- Tests: `npx vitest run ui/src/office` 20 passed; `npx tsc -b` clean.
+- Task 1 review (Astra medium): parseAtlas lacks PNG bounds check, only 4 waiting spots, test gaps (furniture footprint, duplicate roleIds, malformed atlas cases). Fixed together with Task 3.
+
 ## 2026-12-05 — Phase 7 Task 1: atlas + floor template
 
 - `scripts/gen-office-atlas.mjs` (`npm run office:atlas`, Node built-ins, deterministic bytes) writes `ui/src/office/assets/atlas.png` (240x368) + `atlas.json`; `atlas.ts` (`parseAtlas`), `floor.ts` (`floorTemplate`), `CREDITS`. Writer Codex Sol high; review Codex Astra medium runs in parallel with Task 2.
