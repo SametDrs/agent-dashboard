@@ -34,17 +34,18 @@ interface SwitchProps {
   label: string;
   value: boolean;
   disabled?: boolean;
+  busy?: boolean;
   eventKind?: EventKind;
   onChange: (value: boolean) => void;
 }
 
 const notifyKinds: readonly NotifyKind[] = ['approval', 'agentDone', 'agentError', 'stuck'];
 
-function Switch({ id, label, value, disabled, eventKind, onChange }: SwitchProps) {
+function Switch({ id, label, value, disabled, busy, eventKind, onChange }: SwitchProps) {
   return (
     <label className="sw">
       <input id={id} aria-label={label} type="checkbox" data-ev={eventKind}
-        checked={value} disabled={disabled} onChange={event => onChange(event.currentTarget.checked)} />
+        checked={value} disabled={disabled} aria-busy={busy || undefined} onChange={event => onChange(event.currentTarget.checked)} />
       <span />
     </label>
   );
@@ -93,6 +94,9 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
   const echoTimer = useRef<ReturnType<typeof setTimeout>>();
   const [current, setCurrent] = useState(settings);
   const [confirmBridge, setConfirmBridge] = useState(false);
+  // From the confirm click until core reports the bridge installed (or a failed install re-broadcasts it off).
+  const [bridgePending, setBridgePending] = useState(false);
+  const bridgeWait = useRef<{ acks: number } | null>(null);
   const [folderDraft, setFolderDraft] = useState('');
   const [folderError, setFolderError] = useState<MessageKey | null>(null);
   const [pickingFolder, setPickingFolder] = useState(false);
@@ -101,6 +105,14 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
 
   useLayoutEffect(() => {
     latestSettings.current = connected ? settings : null;
+    const wait = bridgeWait.current;
+    // Core answers the request at once with the bridge still off; a second "off" snapshot means the install failed.
+    if (wait && (!connected || !settings || settings.statuslineBridge || ++wait.acks >= 2)) {
+      bridgeWait.current = null;
+      setBridgePending(false);
+      // A failed install never echoes the optimistic "on": drop it so the switch shows off right away.
+      if (connected && settings && !settings.statuslineBridge) pending.current = pending.current.map(sent => ({ ...sent, statuslineBridge: false }));
+    }
     if (!connected || !settings) pending.current = [];
     else {
       // Settings are broadcast back by the server in the order they are applied.
@@ -287,7 +299,8 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
           <button type="button" className="btn" data-open-setup disabled={serverDisabled} onClick={onSetup}>{t('setup.again')}</button>
           <div className="opt">
             <label htmlFor="bridge">{t('settings.bridge')}<small>{t('settings.bridgeHint')}</small></label>
-            <Switch id="bridge" label={t('settings.bridge')} value={fields.statuslineBridge} disabled={serverDisabled}
+            {bridgePending && <small className="sw-busy" role="status">{t('settings.bridgeInstalling')}</small>}
+            <Switch id="bridge" label={t('settings.bridge')} value={fields.statuslineBridge || bridgePending} disabled={serverDisabled || bridgePending} busy={bridgePending}
               onChange={enabled => { if (enabled) setConfirmBridge(true); else update({ statuslineBridge: false }); }} />
           </div>
           <div className="opt">
@@ -377,7 +390,12 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
                 <p id="bridge-body">{t('bridge.body')}</p>
                 <div className="opt">
                   <button type="button" className="btn" autoFocus onClick={() => setConfirmBridge(false)}>{t('bridge.cancel')}</button>
-                  <button type="button" className="btn" onClick={() => { setConfirmBridge(false); update({ statuslineBridge: true }); }}>{t('bridge.enable')}</button>
+                  <button type="button" className="btn" onClick={() => {
+                    setConfirmBridge(false);
+                    bridgeWait.current = { acks: 0 };
+                    setBridgePending(true);
+                    update({ statuslineBridge: true });
+                  }}>{t('bridge.enable')}</button>
                 </div>
               </div>
             </div>

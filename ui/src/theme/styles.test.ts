@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { fontDeclarations, hexLiterals, rawColorLiterals, legacyVars, monoSelectors, outlineRemovals, rawColors, rawRadii } from './cssAudit';
+import { fontDeclarations, hexLiterals, rawColorLiterals, legacyVars, monoSelectors, outlineRemovals, rawColors, rawDurations, rawRadii } from './cssAudit';
 
 const UI = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel: string) => readFileSync(join(UI, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -84,6 +84,11 @@ describe('cssAudit', () => {
     expect(rawRadii(css)).toEqual([{ line: 3, value: '8px' }, { line: 4, value: '0' }, { line: 4, value: '0' }]);
   });
 
+  it('rawDurations flags transition and animation times that are not motion tokens or 0s', () => {
+    const css = 'a{transition:.15s}\nb{transition:opacity var(--motion-fast) var(--ease),color 0s}\nc{animation:p 1.4s infinite}\nd{animation:bob var(--motion-bob) steps(2) infinite;animation-duration:0s}\ne{transition-delay:200ms;--dv-x:.3s}\nf{animation:none;transition:none}';
+    expect(rawDurations(css)).toEqual([{ line: 1, value: '.15s' }, { line: 3, value: '1.4s' }, { line: 5, value: '200ms' }]);
+  });
+
   it('rawColors flags every CSS named color and color function', () => {
     const css = 'a{color:gray;background:orange}\nb{color:hwb(1 2% 3%);border-color:oklch(1 2 3)}\nc{color:lab(1 2 3);fill:lch(1 2 3)}\nd{color:color(srgb 1 0 0);stroke:oklab(1 2 3)}\ne{color:rebeccapurple;outline-color:CornflowerBlue}\nf{color:transparent;fill:currentColor;stroke:inherit;background:var(--color-bg)}';
     expect(rawColors(css).map((f) => `${f.line}:${f.value.toLowerCase()}`)).toEqual([
@@ -161,6 +166,22 @@ describe('styles.css', () => {
 
   it('no outline removal without a focus-visible replacement', () => {
     expect(outlineRemovals(STYLES)).toEqual([]);
+  });
+
+  it('no raw transition or animation durations', () => {
+    expect(rawDurations(STYLES)).toEqual([]);
+  });
+
+  it('reduced motion zeroes transitions', () => {
+    const block = STYLES.match(/@media \(prefers-reduced-motion: ?reduce\)\{([\s\S]*?)\}\s*\}/);
+    expect(block, 'reduced-motion block').not.toBeNull();
+    expect(block![1]).toMatch(/\*,\s*\*::before,\s*\*::after\{[^}]*transition-duration:0s!important/);
+    expect(block![1]).toMatch(/animation-duration:0s!important/);
+  });
+
+  it('micro-interactions use motion tokens', () => {
+    for (const re of [/(^|\n)\s*\.btn\{[^}]*transition:[^};]*var\(--motion-fast\) var\(--ease\)/, /\.shade\{[^}]*transition:[^};]*var\(--motion-normal\)/,
+      /\.toast\{[^}]*transition:[^};]*var\(--motion-normal\)/]) expect(STYLES).toMatch(re);
   });
 
   it('border radii come from tokens', () => {

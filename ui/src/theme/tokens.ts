@@ -169,7 +169,7 @@ export const SCALE = {
   space: { 0: '0', 1: '2px', 2: '4px', 3: '6px', 4: '8px', 5: '12px', 6: '16px', 7: '20px', 8: '24px' },
   radius: { sm: '4px', md: '6px', lg: '8px', xl: '12px', pill: '999px' },
   control: { h: '32px', hCompact: '28px' },
-  motion: { fast: '120ms', normal: '200ms', ease: 'cubic-bezier(.2,0,0,1)' },
+  motion: { fast: '120ms', normal: '200ms', ease: 'cubic-bezier(.2,0,0,1)', pulse: '1.4s', blink: '1s', bob: '1.2s', float: '2.4s' },
   z: { dock: 10, popover: 20, toast: 30, modal: 35 },
 } as const;
 
@@ -270,6 +270,10 @@ export function tokensCss(): string {
     ['motion-fast', s.motion.fast],
     ['motion-normal', s.motion.normal],
     ['ease', s.motion.ease],
+    ['motion-pulse', s.motion.pulse],
+    ['motion-blink', s.motion.blink],
+    ['motion-bob', s.motion.bob],
+    ['motion-float', s.motion.float],
     ...Object.entries(s.z).map(([k, v]): [string, number] => [`z-${k}`, v]),
   ];
   return [

@@ -34,6 +34,10 @@
   --motion-fast:120ms;
   --motion-normal:200ms;
   --ease:cubic-bezier(.2,0,0,1);
+  --motion-pulse:1.4s;
+  --motion-blink:1s;
+  --motion-bob:1.2s;
+  --motion-float:2.4s;
   --z-dock:10;
   --z-popover:20;
   --z-toast:30;

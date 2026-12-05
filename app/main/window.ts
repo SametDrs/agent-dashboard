@@ -1,6 +1,7 @@
 import { app, BrowserWindow, MessageChannelMain, session } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { APP_DISPLAY_NAME } from '../../shared/appInfo';
 import type { CoreHandle } from './coreProcess';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -51,6 +52,7 @@ export function createWindow(core: () => CoreHandle | undefined, options: { back
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   const win = new BrowserWindow({
+    title: APP_DISPLAY_NAME,
     width: 1280,
     height: 820,
     // Matches the first paint of the cached theme, so there is no white flash.

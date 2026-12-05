@@ -2,6 +2,7 @@
 
 ## Now
 
+- Phase 9 Task 7 implemented (uncommitted): `APP_DISPLAY_NAME` (window title, `document.title`, tray tooltip), English `runUnbridge` messages, bridge switch stays on with "Installing…" until core confirms (a second off snapshot = failed install), motion only through `--motion-*` tokens (new `pulse`/`blink`/`bob`/`float`, audit `rawDurations`), `prefers-reduced-motion` zeroes transitions/animations and the office elevator defaults off, sticky Allow/Deny bar in approval cards (reachable without scrolling at 760x500, shots assertion), small tr terminal copy fix. Pending: review. Next is Task 8 (e2e, shots, docs, phase end).
 - Phase 9 Task 6 implemented (uncommitted): background OS notifications (approval, subagent done/failed, stuck) with per-kind toggles in Settings > Notifications, tray icon with badge + Show/Quit menu, taskbar overlay dot, `APP_ID`. Pending: review, `settings-notifications` shots (en-dark/tr-dark/en-light), and the manual built-app check (minimize, approval with a fake CLI, notification + tray badge, click opens the chat). Task 5 visual checks and review, the two Task 4 reviews and Task 3 visual and clipboard checks are still pending. Next is Task 7 (polish).
 
 - Phase 1 done: Tasks 1-10, phase-end review and its fixes are committed; `v2` is fast-forwarded to `main`.
@@ -113,13 +114,10 @@
 
 ## Deferred from the phase 1 review
 
-- Window title is the literal "Agent Dashboard" (`ui/index.html`); `APP_NAME` is `agent-dashboard`. Add a display-name constant.
 - Bridge consent is enforced only in the renderer; a native confirmation in main was suggested.
 - Untested branches (no unit harness for main/preload): fail-closed on `job.assign` failure, abort during first start, shutdown kill path, recovery ordering. The e2e suite covers only the happy paths and core crash/reconnect.
 - More e2e flows: Terminal paging, settings/language switch, bridge toggle, descendant CLI process kill check.
 - Bridge recovery after a crash is skipped if the core PID is reused before it runs, or if core dies before writing its lock.
-- Turning the bridge on broadcasts `false` first, then `true` after install (switch flickers).
-- `runUnbridge` messages in `core/src/bridge/statusline.ts` are still Turkish.
 - `npm run dev` with the dev-only CSP plugin (`electron.vite.config.ts`) is untested.
 - tsconfig split per target, vitest `environmentMatchGlobs` deprecation, Turkish plural handling.
 

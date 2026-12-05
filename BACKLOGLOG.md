@@ -906,3 +906,7 @@ The first regression run failed 17 new cases covering all 12 findings and passed
 ### 2026-12-05 — Phase 9 Task 6 review fixes
 
 - Fixed the 8 review findings of 6cf12f3 (uncommitted): App.tsx NUL byte and CRLF removed (new `shared/sourceBytes.test.ts` scans ui/app/core/shared), stale approval / missing agent / agentRun click rules, no double toast for controlled subagents, hashed long agent ids in notification ids, isForeground and tray routingId tests, `settings-notifications` shot scrolls the Notifications heading into view. Full `npx vitest run` 2143 passed (4 skipped), `npx tsc -b` clean. Shots not run.
+
+### 2026-12-05 — Phase 9 Task 7 (polish)
+
+- `APP_DISPLAY_NAME` (window title test in `app/main/window.test.ts`), English unbridge messages, bridge `bridgePending` ("Installing…", `aria-busy`; cleared by an on snapshot, the second off snapshot, or disconnect), motion tokens + `rawDurations` audit + reduced-motion block, elevator off under reduced motion, approval action bar `position: sticky` and `.chat-approvals` min-height fits two control rows so Allow/Deny show without scrolling at 760x500 (shots assert every `.cbar .btn` lies inside the approvals area). Results: `npx vitest run` 2152 passed, 4 skipped; `npx tsc -b` clean; build ok; shots 180 PNGs, all scenes pass line below.

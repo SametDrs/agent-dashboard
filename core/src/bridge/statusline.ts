@@ -370,25 +370,25 @@ async function removeBlock(ps1: string, backup: string): Promise<'restored' | 'r
   return restored ? 'restored' : 'removed-block';
 }
 
-/** `npm run unbridge`: never throws; returns the exit code and a Turkish message. */
+/** `npm run unbridge`: never throws; returns the exit code and an English message. */
 export async function runUnbridge(ps1: string, backup: string): Promise<{ code: 0 | 1; message: string }> {
   try {
     switch (await uninstallBridge(ps1, backup)) {
-      case 'restored': return { code: 0, message: `Statusline köprüsü kaldırıldı; ${ps1} yedekten birebir geri yüklendi.` };
-      case 'removed-block': return { code: 0, message: `Statusline köprüsü kaldırıldı; ${ps1} içinden yalnızca işaretli blok silindi.` };
-      case 'absent': return { code: 0, message: `Statusline köprüsü kurulu değil; ${ps1} değiştirilmedi.` };
+      case 'restored': return { code: 0, message: `The statusline bridge was removed; ${ps1} was restored byte for byte from the backup.` };
+      case 'removed-block': return { code: 0, message: `The statusline bridge was removed; only the marked block was deleted from ${ps1}.` };
+      case 'absent': return { code: 0, message: `The statusline bridge is not installed; ${ps1} was not changed.` };
       case 'not-owner': return {
         code: 1,
-        message: `Köprü hâlâ çalışan bir dashboard işlemine ait; ${ps1} değiştirilmedi. ` +
-          `Önce dashboard'u kapatın. Dashboard çalışmıyorsa ${backup}.lock dosyasını silip tekrar deneyin.`,
+        message: `The bridge belongs to a dashboard process that is still running; ${ps1} was not changed. ` +
+          `Close the dashboard first. If it is not running, delete ${backup}.lock and try again.`,
       };
     }
   } catch (error) {
     return {
       code: 1,
-      message: `Statusline köprüsü kaldırılamadı: ${error instanceof Error ? error.message : String(error)}\n` +
-        `${ps1} başka bir işlem (PowerShell, antivirüs) tarafından kullanılıyor olabilir. ` +
-        'Birkaç saniye bekleyip "npm run unbridge" komutunu tekrar çalıştırın.',
+      message: `The statusline bridge could not be removed: ${error instanceof Error ? error.message : String(error)}\n` +
+        `${ps1} may be in use by another process (PowerShell, antivirus). ` +
+        'Wait a few seconds and run "npm run unbridge" again.',
     };
   }
 }

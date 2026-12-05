@@ -360,3 +360,33 @@ test('notification switches save settings', () => {
   expect(send).toHaveBeenLastCalledWith({ type: 'settings', settings: { ...snapshot, notifications: { ...snapshot.notifications, approval: false, stuck: false } } });
   for (const name of ['Subagent finished', 'Subagent failed']) expect(screen.getByRole('checkbox', { name })).toBeTruthy();
 });
+
+test('bridge switch does not flicker off while installing', () => {
+  const view = render(<Settings {...props} settings={snapshot} />);
+  const bridge = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Claude statusline bridge' });
+  fireEvent.click(bridge());
+  fireEvent.click(screen.getByRole('button', { name: 'Enable bridge' }));
+  // Core answers at once with the bridge still off; it turns on only after the install.
+  view.rerender(<Settings {...props} settings={{ ...snapshot }} />);
+  expect(bridge().checked).toBe(true);
+  expect(bridge().getAttribute('aria-busy')).toBe('true');
+  expect(screen.getByText('Installing…')).toBeTruthy();
+  view.rerender(<Settings {...props} settings={{ ...snapshot, statuslineBridge: true }} />);
+  expect(bridge().checked).toBe(true);
+  expect(bridge().hasAttribute('aria-busy')).toBe(false);
+  expect(screen.queryByText('Installing…')).toBeNull();
+});
+
+test('bridge error clears the pending state', () => {
+  const view = render(<Settings {...props} settings={snapshot} />);
+  const bridge = () => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Claude statusline bridge' });
+  fireEvent.click(bridge());
+  fireEvent.click(screen.getByRole('button', { name: 'Enable bridge' }));
+  view.rerender(<Settings {...props} settings={{ ...snapshot }} />);
+  expect(bridge().checked).toBe(true);
+  // A failed install is re-broadcast with the bridge off.
+  view.rerender(<Settings {...props} settings={{ ...snapshot }} />);
+  expect(bridge().checked).toBe(false);
+  expect(bridge().hasAttribute('aria-busy')).toBe(false);
+  expect(screen.queryByText('Installing…')).toBeNull();
+});

@@ -38,3 +38,10 @@ test('storage errors keep the defaults and do not throw on save', () => {
   expect(loadOfficePrefs()).toEqual(DEFAULT_OFFICE_PREFS);
   expect(() => saveOfficePrefs({ elevator: false })).not.toThrow();
 });
+
+test('elevator defaults off under reduced motion unless set', () => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }));
+  expect(loadOfficePrefs()).toEqual({ elevator: false });
+  saveOfficePrefs({ elevator: true });
+  expect(loadOfficePrefs()).toEqual({ elevator: true });
+});

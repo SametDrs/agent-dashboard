@@ -98,6 +98,22 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
         await expect(canvas, fileName(scene.name, size, lang, theme)).toHaveAttribute('data-settled', 'true', { timeout: 15_000 });
       }
       const file = fileName(scene.name, size, lang, theme);
+      // Allow and Deny of the pending approval are reachable without scrolling (760x500 hid the Allow row).
+      if (scene.name === 'chat-approval') {
+        const hidden = await page.evaluate(() => {
+          const box = document.querySelector('.chat-approvals');
+          const card = box?.querySelector('.approval');
+          if (!box || !card) return ['missing approval'];
+          const area = box.getBoundingClientRect();
+          return [...card.querySelectorAll<HTMLButtonElement>('.cbar .btn')].flatMap(button => {
+            const r = button.getBoundingClientRect();
+            const inside = r.height > 0 && r.top >= area.top - 0.5 && r.bottom <= area.bottom + 0.5 && r.bottom <= window.innerHeight;
+            return inside ? [] : [`${button.textContent}: ${Math.round(r.top)}-${Math.round(r.bottom)} outside ${Math.round(area.top)}-${Math.round(area.bottom)}`];
+          });
+        });
+        expect(hidden, file).toEqual([]);
+        await expect(page.locator('.chat-approvals .approval .cbar .btn-danger'), file).toBeVisible();
+      }
       if (scene.name === 'start' && width <= 760) {
         expect(metrics.overflowY, file).toBe(false);
         expect(await page.locator('.dock-host').evaluate(dock => dock.clientHeight), file).toBeGreaterThan(0);

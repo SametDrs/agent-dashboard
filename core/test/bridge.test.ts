@@ -252,17 +252,17 @@ test('a retry re-checks the script and aborts if it changed while waiting', asyn
   expect(await fs.readFile(ps1, 'utf8')).toBe(original.toString() + '# user edit\r\n');
 });
 
-test('unbridge reports exhausted retries in Turkish with exit code 1 and keeps the bridge', async () => {
+test('unbridge reports exhausted retries with exit code 1 and keeps the bridge', async () => {
   await install();
   const bridged = await fs.readFile(ps1);
   failRenames('EPERM', Infinity);
   const result = await runUnbridge(ps1, backup);
   expect(result.code).toBe(1);
-  expect(result.message).toMatch(/kaldırılamadı/);
+  expect(result.message).toMatch(/could not be removed/);
   expect(result.message).toMatch(/npm run unbridge/);
   expect(await fs.readFile(ps1)).toEqual(bridged);
   vi.restoreAllMocks();
-  expect(await runUnbridge(ps1, backup)).toEqual({ code: 0, message: expect.stringMatching(/geri yüklendi/) });
+  expect(await runUnbridge(ps1, backup)).toEqual({ code: 0, message: expect.stringMatching(/restored byte for byte from the backup/) });
   expect(await fs.readFile(ps1)).toEqual(original);
 }, 10000);
 
@@ -497,4 +497,13 @@ test('unbridge holds the lock while removing an orphaned block, so a starting da
   expect(await fs.readFile(ps1)).toEqual(original);
   expect(await claimsIn(path.dirname(backup))).toEqual([]);
   await expect(fs.stat(lock())).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+test('unbridge messages are English', async () => {
+  const absent = await runUnbridge(ps1, backup);
+  expect(absent).toEqual({ code: 0, message: expect.stringMatching(/^The statusline bridge is not installed;/) });
+  await install();
+  const removed = await runUnbridge(ps1, backup);
+  expect(removed.code).toBe(0);
+  for (const { message } of [absent, removed]) expect(message).not.toMatch(/[çğıöşüÇĞİÖŞÜ]|köprü/i);
 });

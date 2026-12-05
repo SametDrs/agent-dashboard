@@ -4,6 +4,9 @@ import '@xterm/xterm/css/xterm.css';
 import './theme/tokens.css';
 import './styles.css';
 import { applyTheme, cachedTheme } from './theme/applyTheme';
+import { APP_DISPLAY_NAME } from '@shared/appInfo';
+
+document.title = APP_DISPLAY_NAME;
 
 applyTheme(cachedTheme());
 

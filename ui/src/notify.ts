@@ -1,5 +1,6 @@
 import type { AgentState, EventKind, NotifyKind, Provider } from '@shared/types';
 import type { TrayState } from '@shared/notifyIpc';
+import { APP_DISPLAY_NAME } from '@shared/appInfo';
 import type { MessageKey, T } from './i18n';
 
 export interface NotifyInput {
@@ -86,7 +87,7 @@ export function trayState(pendingCount: number, t: T): TrayState {
   const pending = Math.max(0, Math.min(9999, Math.trunc(pendingCount)));
   return {
     pending,
-    tooltip: (pending ? t('tray.tooltipPending', { n: pending }) : t('tray.tooltip')).slice(0, 120),
+    tooltip: (pending ? t('tray.tooltipPending', { app: APP_DISPLAY_NAME, n: pending }) : t('tray.tooltip', { app: APP_DISPLAY_NAME })).slice(0, 120),
     showLabel: t('tray.show').slice(0, 40), quitLabel: t('tray.quit').slice(0, 40),
   };
 }

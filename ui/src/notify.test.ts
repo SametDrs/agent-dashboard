@@ -65,8 +65,8 @@ test('disabled kind is skipped', () => {
 
 test('tray state counts pending approvals', () => {
   const t: T = (key, vars) => vars ? `${key} ${JSON.stringify(vars)}` : key;
-  expect(trayState(0, t)).toEqual({ pending: 0, tooltip: 'tray.tooltip', showLabel: 'tray.show', quitLabel: 'tray.quit' });
-  expect(trayState(3, t)).toEqual({ pending: 3, tooltip: 'tray.tooltipPending {"n":3}', showLabel: 'tray.show', quitLabel: 'tray.quit' });
+  expect(trayState(0, t)).toEqual({ pending: 0, tooltip: 'tray.tooltip {"app":"Agent Dashboard"}', showLabel: 'tray.show', quitLabel: 'tray.quit' });
+  expect(trayState(3, t)).toEqual({ pending: 3, tooltip: 'tray.tooltipPending {"app":"Agent Dashboard","n":3}', showLabel: 'tray.show', quitLabel: 'tray.quit' });
 });
 
 test('done and err events of a known agent run are skipped, stuck is kept', () => {

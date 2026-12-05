@@ -238,3 +238,19 @@ export function rawRadii(css: string): { line: number; value: string }[] {
   }
   return out;
 }
+
+const TIME = /^[+-]?(?:\d+\.?\d*|\.\d+)m?s$/i;
+
+/** `transition` / `animation` (and their `-duration` / `-delay` longhands) times other than `var(--motion-*)` or `0s`. */
+export function rawDurations(css: string): { line: number; value: string }[] {
+  const out: { line: number; value: string }[] = [];
+  for (const d of decls(css)) {
+    if (!/^(?:transition|animation)(?:-duration|-delay)?$/.test(d.prop)) continue;
+    for (const layer of splitTop(d.value, ',')) {
+      for (const part of splitTop(layer.trim(), ' ').filter(Boolean)) {
+        if (TIME.test(part) && !/^[+-]?0+(?:\.0+)?m?s$/i.test(part)) out.push({ line: d.line, value: part });
+      }
+    }
+  }
+  return out;
+}
