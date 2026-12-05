@@ -11,7 +11,8 @@ type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
 /** Timeline of one subscribed controlled session. */
 export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string }
 /** A floor's saved office layout; `layout: null` means the template. */
-export interface OfficeLayoutState { layout: OfficeLayout | null; corrupt: boolean }
+/** `failed`: the stored layout is unknown (read failed); the panel offers a retry and never saves over it. */
+export interface OfficeLayoutState { layout: OfficeLayout | null; corrupt: boolean; failed?: boolean }
 export type CtlReply = ExternalSessionReplyMsg;
 type ServerCtlReply = Extract<ServerMsg, { type: 'ctlReply' }>;
 type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlExternalResume' | 'ctlExternalHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
@@ -338,14 +339,15 @@ export function createCoreStore(transport: Transport) {
         transport.send({ ...message, requestId });
       });
     },
-    /** Fetches a floor's layout into `officeLayouts`. Errors other than a corrupt row leave it unloaded. */
+    /** Fetches a floor's layout into `officeLayouts`. Other errors (and timeouts) mark it `failed`. */
     async loadOfficeLayout(workspaceId: string): Promise<void> {
       try {
         const reply = await store.request({ type: 'ctlOfficeGet', workspaceId });
         if (reply.ok) setOfficeLayout(workspaceId, { layout: reply.officeLayout ?? null, corrupt: false });
         else if (reply.error === 'office-layout-corrupt') setOfficeLayout(workspaceId, { layout: null, corrupt: true });
+        else setOfficeLayout(workspaceId, { layout: null, corrupt: false, failed: true });
       } catch {
-        // Disconnected or timed out: the next snapshot clears the cache and the panel asks again.
+        setOfficeLayout(workspaceId, { layout: null, corrupt: false, failed: true });
       }
     },
     async saveOfficeLayout(workspaceId: string, layout: OfficeLayout): Promise<OfficeReplyMsg> {

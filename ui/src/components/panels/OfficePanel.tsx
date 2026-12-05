@@ -1,17 +1,22 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { MouseEvent } from 'react';
-import type { Provider } from '@shared/types';
-import { useT } from '../../i18n';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import type { KeyboardEvent, MouseEvent } from 'react';
+import type { OfficeReplyMsg, Provider } from '@shared/types';
+import { useT, type T } from '../../i18n';
 import { useDockView, usePanelVisible } from '../../layout/DockContext';
 import { deriveActors, type OfficeActor } from '../../office/actors';
 import { parseAtlas, type AtlasDef } from '../../office/atlas';
 import atlasJson from '../../office/assets/atlas.json';
 import { bundledCatalog, type FloorMap } from '../../office/floor';
-import { buildFloor, templateLayout } from '../../office/layout';
+import { buildFloor, templateLayout, validateLayout, type LayoutIssue } from '../../office/layout';
 import { FloorStrip, type OfficeFloor } from '../../office/FloorStrip';
-import { drawScene, hitTest } from '../../office/render';
+import { drawScene, furnitureAt, hitTest, tileAt, type EditOverlay } from '../../office/render';
 import { OfficeSim, type ActorView } from '../../office/sim';
+import { canPlace, createEditState, isDirty, makeEditReducer, type EditAction } from '../../office/editModel';
+import { clearDraft, getDraft, pruneDrafts, setDraft } from '../../office/editorState';
+import { OfficeEditor } from '../../office/OfficeEditor';
+import type { Point } from '../../office/furniture';
 import { providerName } from '../SessionGrid';
+import { requestErrorText } from '../ctlError';
 
 const atlasUrl = new URL('../../office/assets/atlas.png', import.meta.url).href;
 const tile = atlasJson.tile;
@@ -20,6 +25,7 @@ const providers = Object.keys(providerName) as Provider[];
 const stillMs = 2000;
 const maxFrameDeltaMs = 1000;
 const bubbleFrameMs = 250;
+const reduceEdit = makeEditReducer(bundledCatalog);
 
 let image: HTMLImageElement | undefined;
 let loadedAtlas: { image: HTMLImageElement; def: AtlasDef } | undefined;
@@ -56,9 +62,35 @@ function useAtlas() {
   return { atlas, failed };
 }
 
-/** Built floors are plain data; an equal rebuild keeps the running sim and its seated actors. */
-function sameFloor(a: FloorMap, b: FloorMap) {
+/**
+ * What the sim depends on: tiles, door, desk ids and seats, lounge. Desk metadata is left out, and so are the waiting
+ * spots: their count follows desk kinds, and the sim extends its standing spots past them anyway.
+ */
+function geometryKey(floor: FloorMap) {
+  const points = (list: Point[]) => list.map(({ x, y }) => `${x},${y}`).join(';');
+  return [floor.cols, floor.rows, floor.tiles.map(kind => kind[0]).join(''), points([floor.door]),
+    floor.desks.map(desk => `${desk.id}@${desk.seat.x},${desk.seat.y}`).join(';'), points(floor.lounge)].join('|');
+}
+
+function sameLayout(a: unknown, b: unknown) {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+function officeErrorText(reply: OfficeReplyMsg, t: T) {
+  const error = reply.error;
+  if (error === 'office-layout-too-large' || error === 'office-layout-corrupt' || error === 'office-storage-failed') {
+    return t(`office.error.${error}`);
+  }
+  if (error === 'invalid-input' || error === 'unknown-workspace') return t(`ctl.error.${error}`);
+  return t('ctl.error.unknown');
+}
+
+function issuePoints(issues: LayoutIssue[], furniture: { id: string; x: number; y: number }[]): Point[] {
+  return issues.filter(issue => issue.blocking).flatMap(issue => {
+    if (issue.x !== undefined && issue.y !== undefined) return [{ x: issue.x, y: issue.y }];
+    const item = furniture.find(entry => entry.id === issue.furnitureId);
+    return item ? [{ x: item.x, y: item.y }] : [];
+  });
 }
 
 function sameActors(a: OfficeActor[], b: OfficeActor[]) {
@@ -81,7 +113,8 @@ function sameActorViews(a: ActorView[], b: ActorView[]) {
   });
 }
 
-function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: OfficeActor[], visible: boolean) {
+function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: OfficeActor[], visible: boolean,
+  editView: { floor: FloorMap; overlay: EditOverlay } | null) {
   const { atlas, failed } = useAtlas();
   const viewport = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -90,19 +123,26 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
   const wake = useRef((update?: () => void) => update?.());
   const onPaint = useRef<(() => void) | undefined>(undefined);
   const frames = useRef(0);
-  const sim = useMemo(() => new OfficeSim(floor, 1), [floor, floorId]);
-  const applied = useRef<{ sim: OfficeSim; actors: OfficeActor[] }>();
+  const geometry = useMemo(() => geometryKey(floor), [floor]);
+  // Only a geometry change rebuilds the sim; desk metadata (kind, provider, role) is swapped in place.
+  const sim = useMemo(() => new OfficeSim(floor, 1), [geometry, floorId]);
+  const applied = useRef<{ sim: OfficeSim; actors: OfficeActor[]; floor: FloorMap }>();
+  const shown = editView?.floor ?? floor;
+  const editing = editView !== null;
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   const [hasDrawnActors, setHasDrawnActors] = useState(false);
   const [surface, setSurface] = useState({ scale: 1, dpr: 1 });
   const { scale, dpr } = surface;
-  const width = floor.cols * tile * scale;
-  const height = floor.rows * tile * scale;
+  const width = shown.cols * tile * scale;
+  const height = shown.rows * tile * scale;
+  const { cols, rows } = shown;
 
   useLayoutEffect(() => {
     const element = viewport.current!;
     let resolution: MediaQueryList | undefined;
     const measure = () => {
-      const fit = Math.min(element.clientWidth / (floor.cols * tile), element.clientHeight / (floor.rows * tile));
+      const fit = Math.min(element.clientWidth / (cols * tile), element.clientHeight / (rows * tile));
       const scale = fit >= 2 ? Math.floor(fit) : Math.max(1, Math.floor(fit * 4) / 4);
       const dpr = window.devicePixelRatio || 1;
       setSurface(previous => previous.scale === scale && previous.dpr === dpr ? previous : { scale, dpr });
@@ -122,17 +162,26 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
       window.removeEventListener('resize', measure);
       resolution?.removeEventListener('change', watchResolution);
     };
-  }, [floor]);
+  }, [cols, rows]);
 
   useLayoutEffect(() => {
     drawnActors.current = [];
     hover.current = null;
     setHasDrawnActors(false);
-    if (canvas.current) canvas.current.dataset.settled = 'false';
+    if (canvas.current && !editingRef.current) canvas.current.dataset.settled = 'false';
   }, [sim]);
 
   useEffect(() => {
-    if (!visible || !atlas || !canvas.current) return;
+    // Edit mode: one paint per edit change, no animation loop; the sim stays paused.
+    if (!editView || !visible || !atlas || !canvas.current) return;
+    const ctx = canvas.current.getContext('2d');
+    if (!ctx) return;
+    drawScene(ctx, atlas, editView.floor, [], { scale: scale * dpr, frame: 0, hoverId: null, edit: editView.overlay });
+    canvas.current.dataset.frames = String(++frames.current);
+  }, [atlas, editView, scale, dpr, visible]);
+
+  useEffect(() => {
+    if (editing || !visible || !atlas || !canvas.current) return;
     const element = canvas.current;
     const context = element.getContext('2d');
     if (!context) return;
@@ -230,16 +279,20 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
       wake.current = update => update?.();
       document.removeEventListener('visibilitychange', visibilityChanged);
     };
-  }, [atlas, floor, scale, sim, visible, dpr]);
+  }, [atlas, floor, scale, sim, visible, dpr, editing]);
 
   useEffect(() => {
-    if (applied.current?.sim === sim && sameActors(applied.current.actors, actors)) return;
-    applied.current = { sim, actors };
+    const previous = applied.current;
+    if (previous?.sim === sim && previous.floor === floor && sameActors(previous.actors, actors)) return;
+    const desksChanged = previous?.sim === sim && previous.floor !== floor;
+    applied.current = { sim, actors, floor };
     wake.current(() => {
+      if (desksChanged) sim.setDesks(floor.desks);
       sim.update(actors);
-      if (canvas.current && !sim.isSettled()) canvas.current.dataset.settled = 'false';
+      // The static edit scene stays settled; actors move again after edit mode.
+      if (canvas.current && !editingRef.current && !sim.isSettled()) canvas.current.dataset.settled = 'false';
     });
-  }, [actors, sim]);
+  }, [actors, sim, floor]);
 
   return { viewport, canvas, drawnActors, hover, wake, onPaint, scale, dpr, width, height, failed, hasDrawnActors };
 }
@@ -255,10 +308,19 @@ export function OfficePanel() {
   const floorId = workspaces.some(workspace => workspace.id === officeFloorId && !workspace.archived) ? officeFloorId : null;
   const stored = floorId === null ? undefined : office.layouts[floorId];
   const template = useMemo(() => templateLayout({ providers: enabled, roleIds }, bundledCatalog), [enabled, roleIds]);
-  const layout = stored?.layout ?? template;
-  const built = useMemo(() => buildFloor(layout, bundledCatalog, { providers: enabled, roleIds }), [layout, enabled, roleIds]);
-  const [floor, setFloor] = useState(built);
-  if (!sameFloor(floor, built)) setFloor(built);
+  const savedLayout = stored?.layout ?? null;
+  // A saved layout with a blocking issue (pack swap, another client) never reaches the sim.
+  const savedInvalid = useMemo(() => savedLayout !== null &&
+    validateLayout(savedLayout, bundledCatalog).some(issue => issue.blocking), [savedLayout]);
+  const layout = savedLayout && !savedInvalid ? savedLayout : template;
+  // Save needs the stored row to be known: loaded (empty, saved or corrupt), never pending or failed.
+  const storedKnown = stored !== undefined && !stored.failed;
+  const ctxInput = useMemo(() => ({ providers: enabled, roleIds }), [enabled, roleIds]);
+  const built = useMemo(() => buildFloor(layout, bundledCatalog, ctxInput), [layout, ctxInput]);
+  const builtKey = useMemo(() => JSON.stringify(built), [built]);
+  const [shownFloor, setShownFloor] = useState({ floor: built, key: builtKey });
+  if (shownFloor.key !== builtKey) setShownFloor({ floor: built, key: builtKey });
+  const floor = shownFloor.floor;
   const requested = useRef({ epoch: snapshotEpoch, floors: new Set<string>() });
   const { loadOfficeLayout } = office;
   useEffect(() => {
@@ -288,7 +350,49 @@ export function OfficePanel() {
   const workspace = floors[floorIndex];
   const currentId = workspace?.id ?? null;
   const actors = useMemo(() => allActors.filter(actor => actor.workspaceId === currentId), [allActors, currentId]);
-  const scene = useOfficeCanvas(floor, currentId, actors, visible);
+
+  // Edit mode: the draft lives in editorState so it survives the panel closing.
+  const [, bumpDraft] = useReducer((n: number) => n + 1, 0);
+  const edit = currentId === null ? undefined : getDraft(currentId);
+  const [hoverTile, setHoverTile] = useState<Point | null>(null);
+  const [drag, setDrag] = useState<{ id: string; from: Point } | null>(null);
+  const painting = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const openIds = useMemo(() => floors.map(floor => floor.id), [floors]);
+  useEffect(() => {
+    if (workspaces.length) { pruneDrafts(openIds); bumpDraft(); }
+  }, [openIds, workspaces.length]);
+  const dispatch = useCallback((action: EditAction) => {
+    if (currentId === null) return;
+    const current = getDraft(currentId);
+    if (!current) return;
+    const next = reduceEdit(current, action);
+    if (next !== current) { setDraft(currentId, next); bumpDraft(); }
+  }, [currentId]);
+  const editLayout = edit?.layout;
+  const editFloor = useMemo(() => editLayout ? buildFloor(editLayout, bundledCatalog, ctxInput) : null, [editLayout, ctxInput]);
+  const editIssues = useMemo(() => editLayout ? validateLayout(editLayout, bundledCatalog) : [], [editLayout]);
+  const ghost = useMemo((): EditOverlay['ghost'] => {
+    if (!edit || !hoverTile) return null;
+    const ghostOf = (kind: string, rot: Parameters<typeof canPlace>[2]['rot'], x: number, y: number, ignore?: string) => {
+      const def = Object.hasOwn(bundledCatalog.furniture, kind) ? bundledCatalog.furniture[kind] : undefined;
+      const sprite = def?.sprites[rot];
+      return sprite ? { sprite, x, y, ok: canPlace(edit.layout, bundledCatalog, { kind, x, y, rot }, ignore) } : null;
+    };
+    if (drag) {
+      const item = edit.layout.furniture.find(entry => entry.id === drag.id);
+      return item ? ghostOf(item.kind, item.rot, item.x + hoverTile.x - drag.from.x, item.y + hoverTile.y - drag.from.y, item.id) : null;
+    }
+    if (edit.tool === 'place' && edit.brush.kind) return ghostOf(edit.brush.kind, edit.brush.rot, hoverTile.x, hoverTile.y);
+    return null;
+  }, [edit, hoverTile, drag]);
+  const editView = useMemo(() => edit && editFloor ? {
+    floor: editFloor,
+    overlay: { grid: true, selectedId: edit.selectedId, ghost, issueTiles: issuePoints(editIssues, edit.layout.furniture) },
+  } : null, [edit, editFloor, ghost, editIssues]);
+  const scene = useOfficeCanvas(floor, currentId, actors, visible, editView);
   const [selection, setSelection] = useState<{ actorId?: string; deskId?: string } | null>(null);
   const [compact, setCompact] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
@@ -433,22 +537,168 @@ export function OfficePanel() {
     }
   }
 
+  function startEdit() {
+    if (currentId === null || !storedKnown) return;
+    // A saved layout with problems opens as is so it can be fixed; a corrupt or missing row starts from the template.
+    setDraft(currentId, createEditState(savedLayout ?? template));
+    setSelection(null);
+    setSaveError(null);
+    bumpDraft();
+  }
+
+  function leaveEdit() {
+    if (currentId !== null) clearDraft(currentId);
+    painting.current = false;
+    setDrag(null);
+    setHoverTile(null);
+    setConfirmCancel(false);
+    setSaveError(null);
+    bumpDraft();
+  }
+
+  function cancelEdit() {
+    if (edit && isDirty(edit)) setConfirmCancel(true);
+    else leaveEdit();
+  }
+
+  async function saveEdit() {
+    const id = currentId;
+    const draft = id === null ? undefined : getDraft(id);
+    if (id === null || !draft || !storedKnown || saving) return;
+    if (validateLayout(draft.layout, bundledCatalog).some(issue => issue.blocking)) return;
+    setSaving(true);
+    setSaveError(null);
+    // Saving the current template drops the row instead, so the floor keeps following new roles.
+    const toTemplate = sameLayout(draft.layout, template);
+    let reply: OfficeReplyMsg;
+    try {
+      reply = toTemplate ? await office.resetOfficeLayout(id) : await office.saveOfficeLayout(id, draft.layout);
+    } catch (error) {
+      setSaving(false);
+      setSaveError(requestErrorText(error, t));
+      return;
+    }
+    setSaving(false);
+    if (reply.ok) {
+      clearDraft(id);
+      setConfirmCancel(false);
+      bumpDraft();
+    } else setSaveError(officeErrorText(reply, t));
+  }
+
+  function editTile(event: MouseEvent<HTMLCanvasElement>) {
+    if (!editFloor) return null;
+    const rect = event.currentTarget.getBoundingClientRect();
+    return tileAt(editFloor, (event.clientX - rect.left) * event.currentTarget.width / rect.width,
+      (event.clientY - rect.top) * event.currentTarget.height / rect.height, scene.scale * scene.dpr);
+  }
+
+  function editDown(event: MouseEvent<HTMLCanvasElement>) {
+    if (!edit || !editFloor || event.button !== 0) return;
+    const point = editTile(event);
+    if (!point) return;
+    if (edit.tool === 'paint') {
+      painting.current = true;
+      dispatch({ type: 'strokeStart' });
+      dispatch({ type: 'paint', ...point });
+    } else if (edit.tool === 'select') {
+      const id = furnitureAt(editFloor, edit.layout, bundledCatalog, point);
+      dispatch({ type: 'select', id });
+      setDrag(id ? { id, from: point } : null);
+    }
+  }
+
+  function editMove(event: MouseEvent<HTMLCanvasElement>) {
+    const point = editTile(event);
+    setHoverTile(previous => previous?.x === point?.x && previous?.y === point?.y ? previous : point);
+    if (painting.current && point && (event.buttons & 1)) dispatch({ type: 'paint', ...point });
+  }
+
+  function endStroke() {
+    if (painting.current) dispatch({ type: 'strokeEnd' });
+    painting.current = false;
+  }
+
+  function editUp(event: MouseEvent<HTMLCanvasElement>) {
+    endStroke();
+    if (!drag || !edit) return;
+    const point = editTile(event);
+    const item = edit.layout.furniture.find(entry => entry.id === drag.id);
+    setDrag(null);
+    if (!point || !item || (point.x === drag.from.x && point.y === drag.from.y)) return;
+    // The whole drag is one move, so one history step.
+    dispatch({ type: 'move', id: item.id, x: item.x + point.x - drag.from.x, y: item.y + point.y - drag.from.y });
+  }
+
+  function editClick(event: MouseEvent<HTMLCanvasElement>) {
+    if (edit?.tool !== 'place' || !edit.brush.kind) return;
+    const point = editTile(event);
+    if (point) dispatch({ type: 'place', ...point });
+  }
+
+  function editKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (!edit) return false;
+    const { key } = event;
+    const mod = event.ctrlKey || event.metaKey;
+    const selected = edit.layout.furniture.find(item => item.id === edit.selectedId);
+    const arrows: Record<string, [number, number]> = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
+    if (mod && key.toLowerCase() === 'z') dispatch({ type: event.shiftKey ? 'redo' : 'undo' });
+    else if (mod && key.toLowerCase() === 'y') dispatch({ type: 'redo' });
+    else if (mod || event.altKey) return false;
+    else if (key === 'r' || key === 'R') dispatch(selected ? { type: 'rotate', id: selected.id } : { type: 'rotate' });
+    else if ((key === 'Delete' || key === 'Backspace') && selected) dispatch({ type: 'delete', id: selected.id });
+    else if (Object.hasOwn(arrows, key) && selected) {
+      const [dx, dy] = arrows[key];
+      dispatch({ type: 'move', id: selected.id, x: selected.x + dx, y: selected.y + dy });
+    } else if (key === 'Escape') {
+      // Clears the brush, then the selection; never leaves edit mode.
+      if (confirmCancel) setConfirmCancel(false);
+      else if (edit.brush.kind || edit.brush.paint || edit.tool !== 'select') {
+        dispatch({ type: 'brush', kind: null, paint: null });
+        dispatch({ type: 'tool', tool: 'select' });
+      } else dispatch({ type: 'select', id: null });
+    } else return false;
+    return true;
+  }
+
+  const kindName = (kind: string) => {
+    const def = Object.hasOwn(bundledCatalog.furniture, kind) ? bundledCatalog.furniture[kind] : undefined;
+    return def?.names.en ?? kind;
+  };
   const floorName = workspace?.name ?? t('panel.office');
   const roleName = (id?: string | null) => office.roles.find(role => role.id === id)?.name;
   const deskLabel = desk?.provider ? providerName[desk.provider] : roleName(desk?.roleId) ?? t('office.spareDesk');
   const canDiff = actor?.kind === 'native' || office.sessions.some(session => session.id === actor?.sessionId && session.nativeId);
-  return <div className={`office-panel${compact ? ' office-compact' : ''}`} ref={panel} onKeyDown={event => {
-    if (drawerOpen && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeDrawer(); }
-  }}>
-    {floors.length > 0 && <FloorStrip floors={floors} currentId={currentId} onPick={pickFloor} />}
+  return <div className={`office-panel${compact ? ' office-compact' : ''}${edit ? ' office-editing' : ''}`} ref={panel}
+    onKeyDown={event => {
+      if (editKey(event)) { event.preventDefault(); event.stopPropagation(); return; }
+      if (drawerOpen && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeDrawer(); }
+    }}>
+    {floors.length > 0 && <FloorStrip floors={floors} currentId={currentId} onPick={pickFloor} disabled={!!edit} />}
     <div className="office-stage" ref={stage}>
+      {/* Inside the stage so the floor strip never covers the list or its focus overlay. */}
+      {edit ? <ul className="office-actor-list" aria-label={t('office.editList')}>
+        {edit.layout.furniture.map(item => <li key={item.id}><button type="button" className="btn"
+          aria-pressed={edit.selectedId === item.id} onClick={() => dispatch({ type: 'select', id: item.id })}>
+          {kindName(item.kind)} · {item.id} ({item.x}, {item.y}) {item.rot}°
+        </button></li>)}
+      </ul> : <ul className="office-actor-list" aria-label={t('office.actors')}>
+        {actors.map(actor => <li key={actor.id}><button type="button" className="btn" onClick={event => showActor(actor, event.currentTarget)}>
+          {actor.label} · {providerName[actor.provider]}
+        </button></li>)}
+      </ul>}
       <div className="office-viewport" ref={scene.viewport}>
         <div className="office-scene" style={{ width: scene.width, height: scene.height }}>
-          <canvas ref={scene.canvas} role="img" tabIndex={-1} data-frames="0" data-settled="false"
+          <canvas ref={scene.canvas} role="img" tabIndex={-1} data-frames="0" data-settled={edit ? 'true' : 'false'}
         aria-label={t('office.summary', { floor: floorName, n: actors.length })}
         width={Math.round(scene.width * scene.dpr)} height={Math.round(scene.height * scene.dpr)}
-        onClick={clickCanvas}
+        onClick={edit ? editClick : clickCanvas}
+        onMouseDown={edit ? editDown : undefined}
+        onMouseMove={edit ? editMove : undefined}
+        onMouseUp={edit ? editUp : undefined}
+        onMouseLeave={edit ? () => { endStroke(); setDrag(null); setHoverTile(null); } : undefined}
         onPointerMove={event => {
+          if (edit) return;
           const target = hit(event);
           scene.hover.current = target && 'actorId' in target ? target.actorId : null;
           event.currentTarget.style.cursor = target ? 'pointer' : '';
@@ -457,9 +707,20 @@ export function OfficePanel() {
         onPointerLeave={event => { event.currentTarget.style.cursor = ''; scene.hover.current = null; scene.wake.current(); }} />
         </div>
       </div>
-      {stored?.corrupt && <p className="office-notice" role="status">{t('office.layoutCorrupt')}</p>}
+      {!edit && currentId !== null && <button type="button" className="btn office-edit-button" disabled={!storedKnown}
+        title={storedKnown ? undefined : t('office.editUnavailable')} onClick={startEdit}>{t('office.edit')}</button>}
+      {!edit && stored?.corrupt && <p className="office-notice" role="status">{t('office.layoutCorrupt')}</p>}
+      {!edit && savedInvalid && <p className="office-notice" role="status">{t('office.layoutInvalid')}</p>}
+      {!edit && stored?.failed && <p className="office-notice office-notice-action" role="status">{t('office.layoutLoadFailed')}
+        {' '}<button type="button" className="btn" onClick={() => { if (floorId !== null) void office.loadOfficeLayout(floorId); }}>
+          {t('office.retry')}</button></p>}
+      {confirmCancel && <div className="office-notice office-notice-action office-confirm" role="alertdialog" aria-label={t('office.discardAsk')}>
+        <span>{t('office.discardAsk')}</span>
+        <button type="button" className="btn" onClick={leaveEdit}>{t('office.discard')}</button>
+        <button type="button" className="btn" onClick={() => setConfirmCancel(false)}>{t('office.keepEditing')}</button>
+      </div>}
       {scene.failed ? <p className="office-empty" role="alert">{t('office.atlasError')}</p>
-        : !actors.length && !scene.hasDrawnActors && <p className="office-empty">{t(currentId === null ? 'office.noFloor' : 'office.empty')}</p>}
+        : !edit && !actors.length && !scene.hasDrawnActors && <p className="office-empty">{t(currentId === null ? 'office.noFloor' : 'office.empty')}</p>}
       {selection && drawerOpen && <section className="office-drawer" ref={drawer} role="dialog" aria-labelledby={heading}
         tabIndex={-1}>
         <header><strong id={heading}>{actor?.label ?? deskLabel}</strong>
@@ -482,10 +743,8 @@ export function OfficePanel() {
         </>}
       </section>}
     </div>
-    <ul className="office-actor-list" aria-label={t('office.actors')}>
-      {actors.map(actor => <li key={actor.id}><button type="button" className="btn" onClick={event => showActor(actor, event.currentTarget)}>
-        {actor.label} · {providerName[actor.provider]}
-      </button></li>)}
-    </ul>
+    {edit && <OfficeEditor state={edit} dispatch={dispatch} catalog={bundledCatalog} onSave={() => { void saveEdit(); }}
+      onCancel={cancelEdit} onReset={() => dispatch({ type: 'replace', layout: template })} saving={saving} error={saveError}
+      canSave={storedKnown} />}
   </div>;
 }

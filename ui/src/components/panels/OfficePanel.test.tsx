@@ -6,6 +6,8 @@ import { OfficePanel } from './OfficePanel';
 import { DockContext, type DockView } from '../../layout/DockContext';
 import { controlledSession } from '../testSession';
 import { OfficeSim } from '../../office/sim';
+import { pruneDrafts } from '../../office/editorState';
+import atlasJson from '../../office/assets/atlas.json';
 
 const panel = vi.hoisted(() => ({ visible: true }));
 vi.mock('../../layout/DockContext', async importOriginal => ({
@@ -85,7 +87,7 @@ beforeEach(() => {
   } as unknown as DockView;
 });
 
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); pruneDrafts([]); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 test('shows an atlas error and retries when the panel mounts again', () => {
   const first = render(element());
@@ -470,4 +472,277 @@ test('layout is requested once per floor', () => {
   rerender(element());
   expect(view.office.loadOfficeLayout).toHaveBeenCalledTimes(2);
   expect(view.office.loadOfficeLayout).toHaveBeenLastCalledWith('second');
+});
+
+// Review fixes (Task 3) and the editor (Task 5).
+
+function known(layout: OfficeLayout | null = null) {
+  view.office.layouts = { floor: { layout, corrupt: false } };
+}
+
+/** Client point at the centre of a template tile: the mocked 384 px wide canvas shows 24 tiles of 16 px. */
+function at(x: number, y: number) { return { clientX: x * 16 + 8, clientY: y * 16 + 8 }; }
+function editList() { return screen.queryByRole('list', { name: 'Floor furniture' }); }
+function item(id: string) { return within(editList()!).queryByRole('button', { name: new RegExp(`· ${id} \\(`) }); }
+function startEditing() {
+  mount();
+  advance(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit floor' }));
+}
+function button(name: string) { return screen.getByRole('button', { name }) as HTMLButtonElement; }
+
+test('saved layout with a blocking issue shows the template and a notice', () => {
+  const room = savedRoom();
+  room.furniture.push({ id: 'plant', kind: 'plant', x: 8, y: 10, rot: 0 });
+  known(room);
+  mount();
+  advance(0);
+  expect([canvas().width, canvas().height]).toEqual([480, 280]);
+  expect(screen.getByText(/has problems/)).toBeTruthy();
+});
+
+test('a failed layout read shows a notice with retry and keeps editing off', () => {
+  view.office.layouts = { floor: { layout: null, corrupt: false, failed: true } };
+  mount();
+  expect(button('Edit floor').disabled).toBe(true);
+  expect(screen.getByText(/could not be loaded/)).toBeTruthy();
+  fireEvent.click(button('Retry'));
+  expect(view.office.loadOfficeLayout).toHaveBeenCalledWith('floor');
+});
+
+test('edit stays off while the stored layout is still loading', () => {
+  mount();
+  expect(button('Edit floor').disabled).toBe(true);
+});
+
+test('a layout arriving after mount that matches the template keeps the seated actor', () => {
+  const { rerender } = mount();
+  walkToDesk();
+  expect(canvas().dataset.settled).toBe('true');
+  known();
+  view = { ...view, office: { ...view.office } };
+  rerender(element());
+  expect(canvas().dataset.settled).toBe('true');
+});
+
+test('an officeLayout broadcast replaces the floor', () => {
+  known();
+  const { rerender } = mount();
+  advance(0);
+  view = { ...view, office: { ...view.office, layouts: { floor: { layout: savedRoom(), corrupt: false } } } };
+  rerender(element());
+  expect([canvas().width, canvas().height]).toEqual([384, 288]);
+});
+
+test('switching to a floor with a saved layout shows that layout', () => {
+  view.workspaces.push(secondFloor);
+  known();
+  view.office.layouts.second = { layout: savedRoom(), corrupt: false };
+  const { rerender } = mount();
+  expect([canvas().width, canvas().height]).toEqual([480, 280]);
+  view = { ...view, officeFloorId: secondFloor.id };
+  rerender(element());
+  expect([canvas().width, canvas().height]).toEqual([384, 288]);
+});
+
+test('a provider toggle that only changes desk metadata keeps the seated actor', () => {
+  const room = savedRoom();
+  room.furniture.push({ id: 'main:codex', kind: 'desk', x: 7, y: 3, rot: 0, use: 'main:codex' });
+  known(room);
+  const build = vi.spyOn(OfficeSim.prototype, 'setDesks');
+  const { rerender } = mount();
+  walkToDesk();
+  expect(canvas().dataset.settled).toBe('true');
+  view = { ...view, limitCards: { enabledProviders: { claude: true, codex: false, agy: true } } } as DockView;
+  rerender(element());
+  expect(build).toHaveBeenCalledTimes(1);
+  expect(canvas().dataset.settled).toBe('true');
+});
+
+test('edit button enters edit mode and hides actors', () => {
+  known();
+  mount();
+  walkToDesk();
+  const characterSources = new Set(Object.values(atlasJson.characters['p-claude']).map(({ x, y }) => `${x},${y}`));
+  expect(drawImage.mock.calls.some(([, x, y]) => characterSources.has(`${x},${y}`))).toBe(true);
+  drawImage.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit floor' }));
+  expect(editList()).toBeTruthy();
+  expect(screen.queryByRole('list', { name: 'Office actors' })).toBeNull();
+  expect(screen.getByRole('toolbar', { name: 'Floor editor' })).toBeTruthy();
+  expect(drawImage).toHaveBeenCalled();
+  expect(drawImage.mock.calls.some(([, x, y]) => characterSources.has(`${x},${y}`))).toBe(false);
+  expect(frames.size).toBe(0);
+});
+
+test('floor strip is locked while editing', () => {
+  view.workspaces.push(secondFloor);
+  view.pickFloor = vi.fn();
+  known();
+  startEditing();
+  const other = screen.getByRole('button', { name: /^Quiet Room/ });
+  expect(other.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(other);
+  expect(view.pickFloor).not.toHaveBeenCalled();
+});
+
+test('click with a brush places furniture', () => {
+  known();
+  startEditing();
+  fireEvent.click(within(screen.getByRole('list', { name: 'Furniture' })).getByRole('button', { name: 'Plant' }));
+  fireEvent.mouseMove(canvas(), at(4, 10));
+  fireEvent.click(canvas(), at(4, 10));
+  expect(item('f-1')?.textContent).toMatch(/Plant · f-1 \(4, 10\)/);
+});
+
+test('drag moves the selected item in one step', () => {
+  known();
+  startEditing();
+  fireEvent.mouseDown(canvas(), at(6, 6));
+  fireEvent.mouseMove(canvas(), at(6, 8));
+  fireEvent.mouseMove(canvas(), at(6, 10));
+  fireEvent.mouseUp(canvas(), at(6, 10));
+  expect(item('spare:2')?.textContent).toMatch(/\(6, 10\)/);
+  fireEvent.click(button('Undo'));
+  expect(item('spare:2')?.textContent).toMatch(/\(6, 6\)/);
+  expect(button('Undo').disabled).toBe(true);
+});
+
+test('paint drag is one stroke', () => {
+  known();
+  startEditing();
+  fireEvent.click(screen.getByRole('button', { name: 'Dark wood' }));
+  fireEvent.mouseDown(canvas(), at(3, 10));
+  fireEvent.mouseMove(canvas(), { ...at(4, 10), buttons: 1 });
+  fireEvent.mouseMove(canvas(), { ...at(5, 10), buttons: 1 });
+  fireEvent.mouseUp(canvas(), at(5, 10));
+  expect(button('Undo').disabled).toBe(false);
+  fireEvent.click(button('Undo'));
+  expect(button('Undo').disabled).toBe(true);
+  expect(button('Redo').disabled).toBe(false);
+});
+
+test('keyboard rotate, delete, undo, redo', () => {
+  known();
+  startEditing();
+  const desk = item('spare:2')!;
+  fireEvent.click(desk);
+  fireEvent.keyDown(desk, { key: 'r' });
+  expect(item('spare:2')?.textContent).toMatch(/90°/);
+  fireEvent.keyDown(item('spare:2')!, { key: 'ArrowDown' });
+  expect(item('spare:2')?.textContent).toMatch(/\(6, 7\)/);
+  fireEvent.keyDown(item('spare:2')!, { key: 'Delete' });
+  expect(item('spare:2')).toBeNull();
+  fireEvent.keyDown(editList()!, { key: 'z', ctrlKey: true });
+  expect(item('spare:2')).toBeTruthy();
+  fireEvent.keyDown(editList()!, { key: 'y', ctrlKey: true });
+  expect(item('spare:2')).toBeNull();
+  fireEvent.keyDown(editList()!, { key: 'z', ctrlKey: true });
+  fireEvent.keyDown(editList()!, { key: 'Z', ctrlKey: true, shiftKey: true });
+  expect(item('spare:2')).toBeNull();
+  fireEvent.keyDown(editList()!, { key: 'Escape' });
+  expect(editList()).toBeTruthy();
+});
+
+test('save is disabled while a blocking issue exists', () => {
+  known();
+  startEditing();
+  expect(button('Save').disabled).toBe(false);
+  // The lounge plant dragged onto the tile inside the door walls the room off.
+  fireEvent.mouseDown(canvas(), at(22, 8));
+  fireEvent.mouseUp(canvas(), at(12, 12));
+  expect(item('plant')?.textContent).toMatch(/\(12, 12\)/);
+  expect(button('Save').disabled).toBe(true);
+  expect(screen.getByText(/Fix the marked problems/)).toBeTruthy();
+});
+
+test('save stays off while the stored layout becomes unknown during editing', () => {
+  known();
+  const { rerender } = mount();
+  fireEvent.click(button('Edit floor'));
+  view = { ...view, office: { ...view.office, layouts: {} } };
+  rerender(element());
+  expect(button('Save').disabled).toBe(true);
+});
+
+test('save sends the layout and leaves edit mode', async () => {
+  known();
+  view.office.saveOfficeLayout = vi.fn(() => Promise.resolve({ type: 'ctlReply', requestId: 1, ok: true } as const));
+  startEditing();
+  fireEvent.click(item('plant')!);
+  fireEvent.keyDown(item('plant')!, { key: 'Delete' });
+  await act(async () => { fireEvent.click(button('Save')); });
+  expect(view.office.saveOfficeLayout).toHaveBeenCalledOnce();
+  const [id, layout] = vi.mocked(view.office.saveOfficeLayout).mock.calls[0];
+  expect(id).toBe('floor');
+  expect(layout.furniture.some(entry => entry.id === 'plant')).toBe(false);
+  expect(editList()).toBeNull();
+  expect(screen.getByRole('list', { name: 'Office actors' })).toBeTruthy();
+});
+
+test('failed save keeps edit mode and the draft', async () => {
+  known();
+  view.office.saveOfficeLayout = vi.fn(() => Promise.resolve(
+    { type: 'ctlReply', requestId: 1, ok: false, error: 'office-storage-failed' } as const));
+  startEditing();
+  fireEvent.click(item('plant')!);
+  fireEvent.keyDown(item('plant')!, { key: 'Delete' });
+  await act(async () => { fireEvent.click(button('Save')); });
+  expect(screen.getByRole('alert').textContent).toMatch(/could not be stored/);
+  expect(editList()).toBeTruthy();
+  expect(item('plant')).toBeNull();
+});
+
+test('draft survives closing and reopening the panel', () => {
+  known();
+  startEditing();
+  fireEvent.click(item('plant')!);
+  fireEvent.keyDown(item('plant')!, { key: 'Delete' });
+  cleanup();
+  mount();
+  expect(editList()).toBeTruthy();
+  expect(item('plant')).toBeNull();
+  expect(button('Undo').disabled).toBe(false);
+});
+
+test('cancel with changes asks first', () => {
+  known();
+  startEditing();
+  fireEvent.click(button('Cancel'));
+  expect(editList()).toBeNull();
+  fireEvent.click(button('Edit floor'));
+  fireEvent.click(item('plant')!);
+  fireEvent.keyDown(item('plant')!, { key: 'Delete' });
+  fireEvent.click(button('Cancel'));
+  const confirm = screen.getByRole('alertdialog', { name: /Discard your changes/ });
+  expect(editList()).toBeTruthy();
+  fireEvent.click(within(confirm).getByRole('button', { name: 'Keep editing' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  fireEvent.click(button('Cancel'));
+  fireEvent.click(button('Discard'));
+  expect(editList()).toBeNull();
+  fireEvent.click(button('Edit floor'));
+  expect(item('plant')).toBeTruthy();
+});
+
+test('reset then save sends ctlOfficeReset', async () => {
+  known(savedRoom());
+  view.office.resetOfficeLayout = vi.fn(() => Promise.resolve({ type: 'ctlReply', requestId: 1, ok: true } as const));
+  startEditing();
+  fireEvent.click(button('Reset to template'));
+  expect(item('plant')).toBeTruthy();
+  await act(async () => { fireEvent.click(button('Save')); });
+  expect(view.office.resetOfficeLayout).toHaveBeenCalledExactlyOnceWith('floor');
+  expect(view.office.saveOfficeLayout).not.toHaveBeenCalled();
+  expect(editList()).toBeNull();
+});
+
+test('hidden actor and furniture lists sit inside the stage, clear of the floor strip', () => {
+  view.workspaces.push(secondFloor);
+  known();
+  mount();
+  expect(screen.getByRole('list', { name: 'Office actors' }).closest('.office-stage')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit floor' }));
+  expect(editList()!.closest('.office-stage')).toBeTruthy();
+  expect(editList()!.closest('.office-floors')).toBeNull();
 });

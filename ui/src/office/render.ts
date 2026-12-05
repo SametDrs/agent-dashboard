@@ -1,5 +1,7 @@
-import type { AtlasDef, Rect } from './atlas';
+import type { OfficeLayout } from '@shared/types';
+import type { AtlasDef, FurnitureCatalog, Rect } from './atlas';
 import type { FloorMap } from './floor';
+import { footprint, type Point } from './furniture';
 import type { ActorView } from './sim';
 
 const tile = 16;
@@ -30,9 +32,16 @@ function backingRect({ x, y, w, h }: Rect, scale: number): Rect {
 
 function byDepth(a: ActorView, b: ActorView): number { return a.y - b.y; }
 
+export interface EditOverlay {
+  grid: boolean;
+  selectedId: string | null;
+  ghost: { sprite: string; x: number; y: number; ok: boolean } | null;
+  issueTiles: Point[];
+}
+
 export function drawScene(ctx: CanvasRenderingContext2D, atlas: { image: CanvasImageSource; def: AtlasDef },
-  floor: FloorMap, actors: ActorView[], opts: { scale: number; frame: number; hoverId: string | null }): void {
-  const { scale, frame, hoverId } = opts;
+  floor: FloorMap, actors: ActorView[], opts: { scale: number; frame: number; hoverId: string | null; edit?: EditOverlay }): void {
+  const { scale, frame, hoverId, edit } = opts;
   const { sprites, characters } = atlas.def;
   ctx.imageSmoothingEnabled = false;
   ctx.clearRect(0, 0, Math.round(floor.cols * tile * scale), Math.round(floor.rows * tile * scale));
@@ -57,11 +66,53 @@ export function drawScene(ctx: CanvasRenderingContext2D, atlas: { image: CanvasI
       if (item.layer === layer && Object.hasOwn(sprites, item.sprite)) sprite(sprites[item.sprite], item.x * tile, item.y * tile);
     }
   }
+  if (edit) {
+    // Edit mode: no actors; overlays sit above the furniture.
+    for (const desk of floor.desks) sprite(sprites.monitorOff, monitor(desk).x, monitor(desk).y);
+    drawEdit(edit);
+    return;
+  }
   const activeDesks = new Set(actors.filter(actor => actor.deskId && !actor.leaving &&
     (actor.mood === 'work' || actor.mood === 'approval')).map(actor => actor.deskId));
   for (const desk of floor.desks) {
     const { x, y } = monitor(desk);
     sprite(activeDesks.has(desk.id) ? sprites.monitorOn : sprites.monitorOff, x, y);
+  }
+
+  function fill(rect: Rect, color: string) {
+    const dest = backingRect(rect, scale);
+    ctx.fillStyle = color;
+    ctx.fillRect(dest.x, dest.y, Math.max(1, dest.w), Math.max(1, dest.h));
+  }
+
+  function drawEdit({ grid, selectedId, ghost, issueTiles }: EditOverlay) {
+    const width = floor.cols * tile;
+    const height = floor.rows * tile;
+    const line = 1 / scale;
+    if (grid) {
+      for (let x = 0; x <= floor.cols; x++) fill({ x: Math.min(x * tile, width - line), y: 0, w: line, h: height }, '#fff0cd22');
+      for (let y = 0; y <= floor.rows; y++) fill({ x: 0, y: Math.min(y * tile, height - line), w: width, h: line }, '#fff0cd22');
+    }
+    for (const point of issueTiles) fill(tileRect(point), '#e0483866');
+    const selected = floor.furniture.find(item => item.id === selectedId);
+    const box = selected && Object.hasOwn(sprites, selected.sprite) ? sprites[selected.sprite] : undefined;
+    if (selected && box) {
+      const x = selected.x * tile;
+      const y = selected.y * tile;
+      const edge = 2 / scale;
+      fill({ x, y, w: box.w, h: edge }, '#ffd36b');
+      fill({ x, y: y + box.h - edge, w: box.w, h: edge }, '#ffd36b');
+      fill({ x, y, w: edge, h: box.h }, '#ffd36b');
+      fill({ x: x + box.w - edge, y, w: edge, h: box.h }, '#ffd36b');
+    }
+    if (ghost && Object.hasOwn(sprites, ghost.sprite)) {
+      const rect = sprites[ghost.sprite];
+      ctx.save();
+      ctx.globalAlpha = 0.6;
+      sprite(rect, ghost.x * tile, ghost.y * tile);
+      ctx.restore();
+      if (!ghost.ok) fill({ x: ghost.x * tile, y: ghost.y * tile, w: rect.w, h: rect.h }, '#e0483880');
+    }
   }
 
   const sorted = [...actors].sort(byDepth);
@@ -94,8 +145,30 @@ export function hitTest(floor: FloorMap, actors: ActorView[], px: number, py: nu
   if (approving) return { actorId: approving.id, part: 'bubble' };
   const actor = frontFirst.find(actor => contains(body(actor)));
   if (actor) return { actorId: actor.id, part: 'body' };
-  // The monitor tile, the visible monitor and the seat (the chair is part of the desk sprite).
+  // Every desk tile, the visible monitor and the seat (the chair is part of the desk sprite).
   const desk = floor.desks.find(desk => contains(tileRect(desk.monitor)) || contains(monitor(desk)) ||
-    contains(tileRect(desk.seat)));
+    contains(tileRect(desk.seat)) || (desk.tiles ?? []).some(point => contains(tileRect(point))));
   return desk ? { deskId: desk.id } : null;
+}
+
+/** The tile under a backing-store pixel, or null outside the floor. */
+export function tileAt(floor: FloorMap, px: number, py: number, scale: number): Point | null {
+  const x = Math.floor(px / (tile * scale));
+  const y = Math.floor(py / (tile * scale));
+  return x >= 0 && y >= 0 && x < floor.cols && y < floor.rows ? { x, y } : null;
+}
+
+/** The top-most furniture on a tile: the last object-layer item, else the last floor-layer item. */
+export function furnitureAt(floor: FloorMap, layout: OfficeLayout, catalog: FurnitureCatalog, point: Point): string | null {
+  if (!tileAt(floor, point.x * tile, point.y * tile, 1)) return null;
+  let below: string | null = null;
+  for (let i = layout.furniture.length - 1; i >= 0; i--) {
+    const item = layout.furniture[i];
+    const def = Object.hasOwn(catalog.furniture, item.kind) ? catalog.furniture[item.kind] : undefined;
+    if (!def || def.sprites[item.rot] === undefined) continue;
+    if (!footprint(def, item).tiles.some(({ x, y }) => x === point.x && y === point.y)) continue;
+    if (def.layer === 'object') return item.id;
+    below ??= item.id;
+  }
+  return below;
 }

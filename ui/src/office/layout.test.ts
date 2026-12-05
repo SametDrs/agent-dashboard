@@ -213,3 +213,63 @@ describe('validateLayout', () => {
     expect(validateLayout(layout, catalog)).toEqual([{ code: 'paint-kind', x: 3, y: 0, blocking: true }]);
   });
 });
+
+describe('review fixes', () => {
+  it('template waiting spots follow the phase 7 count and start next to the lounge', () => {
+    const floor = buildFloor(templateLayout(ctx, catalog), catalog, ctx);
+    // Phase 7: max(4, mains * 3 + roles) spots, the first ones touching the lounge, all distinct and reachable.
+    expect(floor.waiting.length).toBeGreaterThanOrEqual(Math.max(4, providers.length * 3 + roleIds.length));
+    const lounge = new Set(floor.lounge.map(({ x, y }) => `${x},${y}`));
+    for (const spot of floor.waiting.slice(0, 4)) {
+      expect([[0, 1], [1, 0], [0, -1], [-1, 0]].some(([dx, dy]) => lounge.has(`${spot.x + dx},${spot.y + dy}`))).toBe(true);
+    }
+    expect(new Set(floor.waiting.map(({ x, y }) => `${x},${y}`)).size).toBe(floor.waiting.length);
+  });
+
+  it('a role or provider added after save stays deskless and keeps the saved desks', () => {
+    const layout = room([{ id: 'main:claude', kind: 'desk', x: 3, y: 3, rot: 0, use: 'main:claude' }]);
+    const floor = buildFloor(layout, catalog, { providers: ['claude', 'codex'], roleIds: ['newRole'] });
+    expect(floor.desks.map(desk => [desk.id, desk.kind])).toEqual([['main:claude', 'main']]);
+    expect(validateLayout(layout, catalog)).toEqual([]);
+  });
+
+  it('a saved rotation the pack lacks is a blocking unsupported-rotation', () => {
+    const layout = room([{ id: 'p', kind: 'plant', x: 3, y: 3, rot: 90 }]);
+    expect(validateLayout(layout, catalog)).toEqual([{ code: 'unsupported-rotation', furnitureId: 'p', blocking: true }]);
+    expect(buildFloor(layout, catalog, ctx).furniture.map(item => item.id)).toEqual(['door']);
+  });
+
+  it('paint-kind is reported once per palette index', () => {
+    const layout = room();
+    layout.paint = layout.paint.map(() => 0);
+    expect(validateLayout(layout, catalog)).toEqual([{ code: 'paint-kind', x: 0, y: 0, blocking: true }]);
+  });
+
+  it('a blocked door inner tile is door-blocked even without desks', () => {
+    const layout = room([{ id: 'p', kind: 'plant', x: 8, y: 10, rot: 0 }]);
+    expect(codes(validateLayout(layout, catalog))).toEqual(['door-blocked']);
+  });
+
+  it('an enclosed lounge is lounge-unreachable', () => {
+    // Plants wall off the top-left corner pocket holding a rug.
+    const layout = room([
+      { id: 'rug', kind: 'rug', x: 1, y: 1, rot: 0 },
+      ...[[1, 5], [2, 5], [3, 5], [4, 5], [5, 5], [6, 1], [6, 2], [6, 3], [6, 4], [6, 5]]
+        .map(([x, y], i): OfficeFurniture => ({ id: `p${i}`, kind: 'plant', x, y, rot: 0 })),
+    ]);
+    expect(validateLayout(layout, catalog)).toContainEqual(expect.objectContaining({ code: 'lounge-unreachable', blocking: true }));
+  });
+
+  it('a pack whose door kind has another name still gets a template door', () => {
+    const json = structuredClone(atlasJson) as unknown as { furniture: Record<string, unknown> };
+    json.furniture.gate = json.furniture.door;
+    delete json.furniture.door;
+    const renamed = furnitureCatalog(json);
+    const layout = templateLayout(ctx, renamed);
+    expect(layout.furniture).toContainEqual({ id: 'door', kind: 'gate', x: 12, y: 13, rot: 0 });
+    expect(validateLayout(layout, renamed)).toEqual([]);
+    const floor = buildFloor(layout, renamed, ctx);
+    expect(floor.door).toEqual({ x: 12, y: 13 });
+    expect(floor.furniture).toContainEqual(expect.objectContaining({ id: 'door', x: 12, y: 13 }));
+  });
+});

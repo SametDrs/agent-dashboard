@@ -137,7 +137,7 @@ function frameFor(state: SimActor, facing: ActorView['facing']): CharFrame {
 
 export class OfficeSim {
   private readonly actors = new Map<string, SimActor>();
-  private readonly desks;
+  private desks;
   private readonly standingTiles: (Point | undefined)[];
   private readonly restingTiles: Set<string>;
   private readonly loungeTiles: Point[];
@@ -147,7 +147,7 @@ export class OfficeSim {
   private now = 0;
   private remainder = 0;
 
-  constructor(private readonly floor: FloorMap, seed: number) {
+  constructor(private floor: FloorMap, seed: number) {
     this.random = mulberry32(seed);
     this.desks = new Map(floor.desks.map(desk => [desk.id, desk]));
 
@@ -173,6 +173,12 @@ export class OfficeSim {
       ...waiting,
       ...search(floor, anchors).points.filter(tile => this.restingTiles.has(key(tile)) && !waitingKeys.has(key(tile))),
     ];
+  }
+
+  /** Swaps desk metadata (kind, provider, role) on the same geometry; actors keep their places until the next update. */
+  setDesks(desks: FloorMap['desks']): void {
+    this.floor = { ...this.floor, desks };
+    this.desks = new Map(desks.map(desk => [desk.id, desk]));
   }
 
   update(actors: OfficeActor[]): void {

@@ -560,7 +560,8 @@ test('office layouts load per floor, follow broadcasts and clear on snapshot', a
   const failed = store.loadOfficeLayout('c');
   reply(2, { ok: false, error: 'office-storage-failed' });
   await failed;
-  expect(store.getSnapshot().officeLayouts).toEqual({ a: { layout, corrupt: false }, b: { layout: null, corrupt: true } });
+  expect(store.getSnapshot().officeLayouts).toEqual({ a: { layout, corrupt: false }, b: { layout: null, corrupt: true },
+    c: { layout: null, corrupt: false, failed: true } });
 
   t.receive({ type: 'officeLayout', workspaceId: 'b', layout });
   expect(store.getSnapshot().officeLayouts.b).toEqual({ layout, corrupt: false });

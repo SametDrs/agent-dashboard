@@ -1,0 +1,100 @@
+import { useContext, useMemo } from 'react';
+import type { CSSProperties } from 'react';
+import { LanguageContext, useT } from '../i18n';
+import type { FurnitureCatalog, Rect } from './atlas';
+import atlasJson from './assets/atlas.json';
+import type { EditAction, EditState } from './editModel';
+import { validateLayout } from './layout';
+
+const atlasUrl = new URL('./assets/atlas.png', import.meta.url).href;
+const spriteRects = atlasJson.sprites as Record<string, Rect>;
+const thumb = 28;
+
+interface OfficeEditorProps {
+  state: EditState;
+  dispatch: (action: EditAction) => void;
+  catalog: FurnitureCatalog;
+  onSave: () => void;
+  onCancel: () => void;
+  onReset: () => void;
+  saving: boolean;
+  error: string | null;
+  /** False while the stored layout is unknown; Save then stays off whatever the draft says. */
+  canSave?: boolean;
+}
+
+function Thumb({ sprite }: { sprite: string | undefined }) {
+  const rect = sprite && Object.hasOwn(spriteRects, sprite) ? spriteRects[sprite] : undefined;
+  if (!rect) return <span className="office-thumb" aria-hidden="true" />;
+  const zoom = Math.min(1, thumb / Math.max(rect.w, rect.h));
+  const style: CSSProperties = {
+    width: rect.w, height: rect.h, backgroundImage: `url("${atlasUrl}")`, backgroundPosition: `-${rect.x}px -${rect.y}px`,
+    transform: `scale(${zoom})`,
+  };
+  return <span className="office-thumb" aria-hidden="true"><span style={style} /></span>;
+}
+
+export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onReset, saving, error, canSave = true }: OfficeEditorProps) {
+  const t = useT();
+  const lang = useContext(LanguageContext);
+  const name = (names: { en: string; tr?: string }) => (lang === 'tr' && names.tr) || names.en;
+  const blocking = useMemo(() => validateLayout(state.layout, catalog).some(issue => issue.blocking), [state.layout, catalog]);
+  const paints = Object.entries(catalog.paints);
+  const { tool, brush, selectedId } = state;
+  const pick = (kind: string) => {
+    dispatch({ type: 'brush', kind, paint: null });
+    dispatch({ type: 'tool', tool: 'place' });
+  };
+  const swatch = (paint: string) => {
+    dispatch({ type: 'brush', kind: null, paint });
+    dispatch({ type: 'tool', tool: 'paint' });
+  };
+  const toolButton = (value: 'select' | 'paint', label: string) =>
+    <button type="button" className={tool === value ? 'btn on' : 'btn'} aria-pressed={tool === value}
+      onClick={() => dispatch({ type: 'tool', tool: value })}>{label}</button>;
+
+  return <section className="office-editor" aria-label={t('office.editor')}>
+    <div className="office-editor-tools" role="toolbar" aria-label={t('office.editor')}>
+      {toolButton('select', t('office.tool.select'))}
+      {toolButton('paint', t('office.tool.paint'))}
+      <button type="button" className="btn" disabled={!selectedId && !brush.kind}
+        onClick={() => dispatch(selectedId ? { type: 'rotate', id: selectedId } : { type: 'rotate' })}>{t('office.rotate')}</button>
+      <button type="button" className="btn" disabled={!selectedId}
+        onClick={() => selectedId && dispatch({ type: 'delete', id: selectedId })}>{t('office.delete')}</button>
+      <button type="button" className="btn" disabled={!state.past.length && !state.stroke}
+        onClick={() => dispatch({ type: 'undo' })}>{t('office.undo')}</button>
+      <button type="button" className="btn" disabled={!state.future.length}
+        onClick={() => dispatch({ type: 'redo' })}>{t('office.redo')}</button>
+      <button type="button" className="btn" onClick={onReset}>{t('office.reset')}</button>
+      <span className="office-editor-gap" />
+      <button type="button" className="btn" onClick={onCancel}>{t('office.cancel')}</button>
+      <button type="button" className="btn primary" disabled={saving || blocking || !canSave} onClick={onSave}>
+        {saving ? t('office.saving') : t('office.save')}</button>
+    </div>
+    {blocking && <p className="office-editor-hint" role="status">{t('office.blocking')}</p>}
+    {error && <p className="office-editor-error" role="alert">{error}</p>}
+    <div className="office-palette">
+      <h3>{t('office.furniture')}</h3>
+      <ul aria-label={t('office.furniture')}>
+        {Object.entries(catalog.furniture).map(([kind, def]) => <li key={kind}>
+          <button type="button" className={brush.kind === kind && tool === 'place' ? 'office-item on' : 'office-item'}
+            aria-pressed={brush.kind === kind && tool === 'place'} title={name(def.names)} onClick={() => pick(kind)}>
+            <Thumb sprite={def.sprites[0]} /><span>{name(def.names)}</span>
+          </button>
+        </li>)}
+      </ul>
+      {(['floor', 'wall'] as const).map(kind => <div key={kind}>
+        <h3>{t(`office.paints.${kind}`)}</h3>
+        <ul aria-label={t(`office.paints.${kind}`)} className="office-swatches">
+          {paints.filter(([, def]) => def.kind === kind).map(([id, def]) => <li key={id}>
+            <button type="button" className={brush.paint === id && tool === 'paint' ? 'office-item on' : 'office-item'}
+              aria-pressed={brush.paint === id && tool === 'paint'} title={name(def.names)} aria-label={name(def.names)}
+              onClick={() => swatch(id)}>
+              <Thumb sprite={def.sprite} />
+            </button>
+          </li>)}
+        </ul>
+      </div>)}
+    </div>
+  </section>;
+}

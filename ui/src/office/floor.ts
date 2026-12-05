@@ -16,6 +16,8 @@ export interface Desk {
   seat: Point;
   facing: Facing;
   monitor: Point;
+  /** Every footprint tile; clicks anywhere on the desk hit it. */
+  tiles?: Point[];
 }
 
 export interface FloorMap {

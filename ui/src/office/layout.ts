@@ -6,7 +6,8 @@ import { reachable } from './sim';
 
 export interface LayoutIssue {
   code: 'no-door' | 'many-doors' | 'door-off-edge' | 'out-of-bounds' | 'overlap' | 'wall-mount' | 'on-wall'
-    | 'seat-unreachable' | 'unknown-kind' | 'unknown-paint' | 'paint-kind';
+    | 'seat-unreachable' | 'door-blocked' | 'lounge-unreachable' | 'unknown-kind' | 'unsupported-rotation' | 'unknown-paint'
+    | 'paint-kind';
   furnitureId?: string;
   x?: number;
   y?: number;
@@ -69,7 +70,9 @@ export function templateLayout({ providers, roleIds, spares = 3 }: {
     if (own(catalog.furniture, item.kind)) furniture.push(item);
   };
   for (let x = 6, n = 0; x < cols - 1; x += 6, n++) add({ id: `window:${n}`, kind: 'window', x, y: 0, rot: 0 });
-  add({ id: 'door', kind: 'door', x: Math.floor(cols / 2), y: rows - 1, rot: 0 });
+  // The pack's door kind, whatever it is called (the atlas has exactly one), so the template never lacks a door.
+  const doorKind = Object.keys(catalog.furniture).find(kind => catalog.furniture[kind].door) ?? 'door';
+  add({ id: 'door', kind: doorKind, x: Math.floor(cols / 2), y: rows - 1, rot: 0 });
   const lounge = { x: cols - 6, y: rows - 6 };
   add({ id: 'rug', kind: 'rug', ...lounge, rot: 0 });
   add({ id: 'sofa', kind: 'sofa', ...lounge, rot: 0 });
@@ -142,7 +145,8 @@ export function buildFloor(layout: OfficeLayout, catalog: FurnitureCatalog,
     if (placed.seat) {
       const facing = placed.facing ?? 'up';
       const monitor = placed.monitor ?? placed.seat;
-      desks.push({ id: item.id, ...deskKind(item.use, ctx, taken), x: item.x, y: item.y, seat: placed.seat, facing, monitor });
+      desks.push({ id: item.id, ...deskKind(item.use, ctx, taken), x: item.x, y: item.y, seat: placed.seat, facing, monitor,
+        tiles: placed.tiles });
     }
   }
   for (const { x, y } of solids) {
@@ -177,7 +181,10 @@ export function validateLayout(layout: OfficeLayout, catalog: FurnitureCatalog):
   for (const item of layout.furniture) {
     const found = place(catalog, item);
     if (!found) {
-      issues.push({ code: 'unknown-kind', furnitureId: item.id, blocking: false });
+      // A known kind without the saved rotation would drop a desk silently; that blocks.
+      const known = own(catalog.furniture, item.kind) !== undefined;
+      issues.push(known ? { code: 'unsupported-rotation', furnitureId: item.id, blocking: true }
+        : { code: 'unknown-kind', furnitureId: item.id, blocking: false });
       continue;
     }
     const { def, placed } = found;
@@ -217,13 +224,19 @@ export function validateLayout(layout: OfficeLayout, catalog: FurnitureCatalog):
       if (!reported.has(index)) issues.push({ code: 'unknown-paint', ...at, blocking: false });
       reported.add(index);
     } else if ((def.kind === 'wall') !== (layout.tiles[i] === 'w')) {
-      issues.push({ code: 'paint-kind', ...at, blocking: true });
+      if (!reported.has(index)) issues.push({ code: 'paint-kind', ...at, blocking: true });
+      reported.add(index);
     }
   }
 
   if (doors > 0) {
     const floor = buildFloor(layout, catalog, { providers: [], roleIds: [] });
     const fromDoor = new Set(reachable(floor, floor.door).map(key));
+    const doorOff = issues.some(issue => issue.code === 'door-off-edge');
+    if (fromDoor.size < 2 && !doorOff) issues.push({ code: 'door-blocked', ...floor.door, blocking: true });
+    else if (floor.lounge.length && !floor.lounge.some(tile => fromDoor.has(key(tile)))) {
+      issues.push({ code: 'lounge-unreachable', ...floor.lounge[0], blocking: true });
+    }
     for (const desk of floor.desks) {
       if (!fromDoor.has(key(desk.seat))) {
         issues.push({ code: 'seat-unreachable', furnitureId: desk.id, ...desk.seat, blocking: true });

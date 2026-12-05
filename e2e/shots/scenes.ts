@@ -196,4 +196,27 @@ export const SCENES: Scene[] = [
       await expect(canvas).toHaveAttribute('data-settled', 'true', { timeout: 15_000 });
     },
   },
+  {
+    name: 'office-editor', fixture: 'office',
+    async run(page) {
+      await seedOffice(page);
+      await layoutButton(page).click();
+      await page.getByRole('button', { name: /^(Office|Ofis)$/ }).click();
+      const office = page.locator('[data-panel="office"]');
+      const edit = office.getByRole('button', { name: /^(Edit floor|Katı düzenle)$/ });
+      await expect(edit).toBeEnabled();
+      await edit.click();
+      const items = office.getByRole('list', { name: /^(Floor furniture|Kattaki mobilyalar)$/ });
+      const desk = items.getByRole('button', { name: /· main:claude \(/ });
+      await desk.focus();
+      await desk.press('Enter');
+      await office.getByRole('list', { name: /^(Furniture|Mobilya)$/ }).getByRole('button', { name: /^(Plant|Bitki)$/ }).click();
+      // Ghost of the plant over a free floor tile (column 4, row 10 of the 24-column template).
+      const canvas = office.getByRole('img');
+      const box = (await canvas.boundingBox())!;
+      const rows = Math.round(24 * box.height / box.width);
+      await page.mouse.move(box.x + 4.5 * box.width / 24, box.y + 10.5 * box.height / rows);
+      await expect(office.getByRole('toolbar', { name: /^(Floor editor|Kat düzenleyici)$/ })).toBeVisible();
+    },
+  },
 ];

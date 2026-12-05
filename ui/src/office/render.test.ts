@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseAtlas } from './atlas';
 import atlasJson from './assets/atlas.json';
 import { floorTemplate } from './floor';
-import { drawScene, hitTest } from './render';
+import { drawScene, furnitureAt, hitTest, tileAt } from './render';
+import { bundledCatalog } from './floor';
+import { templateLayout } from './layout';
 import type { OfficeActor } from './actors';
 import { OfficeSim, type ActorView } from './sim';
 
@@ -122,5 +124,44 @@ describe('office renderer', () => {
     const monitor = record([]).calls.find(([, sx, sy, , , x]) =>
       sx === def.sprites.monitorOff.x && sy === def.sprites.monitorOff.y && x === desk.seat.x * 32)!;
     expect(hitTest(floor, [], monitor[5], monitor[6] + monitor[8] - 1, 2)).toEqual({ deskId: desk.id });
+  });
+
+  it('every desk tile hits the desk, including the second solid tile', () => {
+    const desk = floor.desks[0];
+    for (const { x, y } of [{ x: desk.x + 1, y: desk.y }, { x: desk.x + 1, y: desk.y + 1 }]) {
+      expect(hitTest(floor, [], x * 32 + 8, y * 32 + 8, 2)).toEqual({ deskId: desk.id });
+    }
+  });
+
+  it('edit mode draws grid, ghost and selection after furniture and no actors', () => {
+    const log: string[] = [];
+    const ctx = {
+      drawImage: vi.fn((_image, sx: number, sy: number) => log.push(`img:${sx},${sy}`)),
+      fillRect: vi.fn(() => log.push('rect')), clearRect: vi.fn(), save: vi.fn(), restore: vi.fn(),
+      globalAlpha: 1, fillStyle: '',
+    } as unknown as CanvasRenderingContext2D;
+    const plant = def.sprites.plant;
+    drawScene(ctx, atlas, floor, [actor('hidden')], { scale: 1, frame: 0, hoverId: null,
+      edit: { grid: true, selectedId: 'main:claude', ghost: { sprite: 'plant', x: 5, y: 5, ok: false }, issueTiles: [{ x: 1, y: 1 }] } });
+    const lastFurniture = log.lastIndexOf(`img:${def.sprites.desk0.x},${def.sprites.desk0.y}`);
+    const ghost = log.lastIndexOf(`img:${plant.x},${plant.y}`);
+    expect(lastFurniture).toBeGreaterThan(0);
+    expect(log.indexOf('rect')).toBeGreaterThan(lastFurniture);
+    expect(ghost).toBeGreaterThan(log.indexOf('rect'));
+    // Grid lines (cols + 1 + rows + 1), the issue tile, four selection edges and the red ghost tint.
+    expect(log.filter(entry => entry === 'rect').length).toBe(floor.cols + 1 + floor.rows + 1 + 1 + 4 + 1);
+    expect(log.some(entry => entry === `img:${def.characters['p-claude'].idle.x},${def.characters['p-claude'].idle.y}`)).toBe(false);
+  });
+
+  it('tileAt and furnitureAt pick the top object', () => {
+    expect(tileAt(floor, 3 * 32 + 5, 4 * 32 + 31, 2)).toEqual({ x: 3, y: 4 });
+    expect(tileAt(floor, -1, 0, 2)).toBeNull();
+    expect(tileAt(floor, floor.cols * 32, 0, 2)).toBeNull();
+    const layout = templateLayout({ providers: ['claude', 'codex'], roleIds: [] }, bundledCatalog);
+    const sofa = layout.furniture.find(item => item.kind === 'sofa')!;
+    const rug = layout.furniture.find(item => item.kind === 'rug')!;
+    expect(furnitureAt(floor, layout, bundledCatalog, { x: sofa.x, y: sofa.y })).toBe('sofa');
+    expect(furnitureAt(floor, layout, bundledCatalog, { x: rug.x + 1, y: rug.y + 3 })).toBe('rug');
+    expect(furnitureAt(floor, layout, bundledCatalog, { x: 1, y: 1 })).toBeNull();
   });
 });

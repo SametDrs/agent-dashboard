@@ -11,6 +11,8 @@ interface FloorStripProps {
   floors: OfficeFloor[];
   currentId: string | null;
   onPick: (id: string) => void;
+  /** Locked while a floor is being edited: buttons stay focusable but do nothing. */
+  disabled?: boolean;
 }
 
 export function floorInitials(name: string): string {
@@ -19,7 +21,7 @@ export function floorInitials(name: string): string {
   return letters.join('').toLocaleUpperCase() || '?';
 }
 
-export function FloorStrip({ floors, currentId, onPick }: FloorStripProps) {
+export function FloorStrip({ floors, currentId, onPick, disabled = false }: FloorStripProps) {
   const t = useT();
   return <nav className="office-floors" aria-label={t('office.floors')}>
     <ul>
@@ -30,7 +32,7 @@ export function FloorStrip({ floors, currentId, onPick }: FloorStripProps) {
         return <li key={floor.id}>
           <button type="button" className={current ? 'office-floor on' : 'office-floor'} aria-current={current ? 'true' : undefined}
             aria-label={[floor.name, running, approvals].filter(Boolean).join(', ')} title={floor.name}
-            onClick={() => onPick(floor.id)}>
+            aria-disabled={disabled || undefined} onClick={() => { if (!disabled) onPick(floor.id); }}>
             <span className="office-floor-name">{floor.name}</span>
             <span className="office-floor-initials" aria-hidden="true">{floorInitials(floor.name)}</span>
             {floor.approvals > 0 && <span className="office-floor-badge">
