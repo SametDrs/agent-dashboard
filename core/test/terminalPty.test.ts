@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -62,3 +62,15 @@ test.skipIf(process.platform !== 'win32')('real pty echoes a line', async () => 
   expect(result.out).toContain('ad-pty-ok');
   expect(result.exitCode).toBe(0);
 }, 30_000);
+
+test('the build keeps node-pty external', () => {
+  const root = path.resolve(__dirname, '../..');
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as { dependencies?: Record<string, string> };
+  // electron-vite externalizes runtime dependencies; a devDependency would be bundled with its native loader.
+  expect(pkg.dependencies?.['node-pty']).toMatch(/^\d+\.\d+\.\d+$/);
+  const bundle = path.join(root, 'out', 'main', 'core.js');
+  if (!existsSync(bundle)) return; // checked after `npm run build`
+  const code = readFileSync(bundle, 'utf8');
+  expect(code).toMatch(/\(\s*["']node-pty["']\s*\)/);
+  expect(code).not.toContain('WindowsPtyAgent');
+});

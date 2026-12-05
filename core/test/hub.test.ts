@@ -36,6 +36,33 @@ vi.mock('../src/agyUsage', async importOriginal => ({
   runAgyUsage: vi.fn(async () => ''),
 }));
 
+// Terminals use a fake pty: every fake exits on kill(), so no real tree kill ever targets its pid.
+const ptyMock = vi.hoisted(() => ({ ptys: [] as FakeHubPty[], available: true }));
+vi.mock('../src/terminal/pty', () => ({
+  loadPty: () => (ptyMock.available ? fakeHubSpawn : null),
+  resetPtyForTest: () => {},
+}));
+interface FakeHubPty {
+  pid: number; file: string; args: string[]; opts: { cwd: string; env: Record<string, string>; cols: number; rows: number };
+  written: string[]; sizes: [number, number][]; kills: number; emit(data: string): void; exit(code: number): void;
+  onData(cb: (d: string) => void): { dispose(): void }; onExit(cb: (e: { exitCode: number }) => void): { dispose(): void };
+  write(d: string): void; resize(c: number, r: number): void; kill(): void;
+}
+function fakeHubSpawn(file: string, args: string[], opts: FakeHubPty['opts']): FakeHubPty {
+  let dataCb: ((d: string) => void) | null = null;
+  let exitCb: ((e: { exitCode: number }) => void) | null = null;
+  const pty: FakeHubPty = {
+    pid: 4_000_000 + ptyMock.ptys.length, file, args, opts, written: [], sizes: [], kills: 0,
+    onData: cb => { dataCb = cb; return { dispose: () => { dataCb = null; } }; },
+    onExit: cb => { exitCb = cb; return { dispose: () => { exitCb = null; } }; },
+    write: d => { pty.written.push(d); }, resize: (c, r) => { pty.sizes.push([c, r]); },
+    kill: () => { pty.kills++; pty.exit(1); },
+    emit: d => dataCb?.(d), exit: code => exitCb?.({ exitCode: code }),
+  };
+  ptyMock.ptys.push(pty);
+  return pty;
+}
+
 let home: string;
 let dataDir: string;
 let hub: CoreHub | undefined;
@@ -191,6 +218,8 @@ test('routes real Git preview, conflict, merge and previewless discard through C
   expect(await review({ type: 'ctlAgentWorktreeResolve', requestId: 13, agentId: 'discard', action: 'discard' })).toMatchObject({ ok: true });
 }, 20_000);
 beforeEach(async () => {
+  ptyMock.ptys.length = 0;
+  ptyMock.available = true;
   home = await mkdtemp(join(tmpdir(), 'dashboard-hub-'));
   dataDir = join(home, 'data');
   await put(paths(home).statuslinePs1, original);
@@ -2028,4 +2057,184 @@ test('invalid ctlOffice message with a request id gets invalid-input', async () 
   }
   client.send({ type: 'ctlOfficeGet', requestId: 40, workspaceId });
   expect(await client.next('ctlReply')).toMatchObject({ requestId: 40, ok: true, officeLayout: null });
+});
+
+// ---- terminals (phase 9 Task 2) ----
+
+async function termHub() {
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'ctlWorkspaceAdd', requestId: 900, path: home });
+  const added = await client.next('ctlReply');
+  return { client, workspaceId: added.workspaceId! };
+}
+async function openShell(client: Awaited<ReturnType<typeof connect>>, workspaceId: string, requestId = 901) {
+  client.send({ type: 'ctlTermOpen', requestId, open: { kind: 'shell', workspaceId }, cols: 80, rows: 24 });
+  const reply = await client.next('ctlReply');
+  expect(reply).toMatchObject({ requestId, ok: true, terminalId: expect.stringMatching(/^term-[0-9a-f-]{36}$/) });
+  return reply.terminalId!;
+}
+
+test('open rejects unknown keys and any command field', async () => {
+  const { client, workspaceId } = await termHub();
+  const bad: unknown[] = [
+    { type: 'ctlTermOpen', requestId: 1, open: { kind: 'shell', workspaceId, file: 'x' }, cols: 80, rows: 24 },
+    { type: 'ctlTermOpen', requestId: 2, open: { kind: 'shell', workspaceId }, cols: 80, rows: 24, command: 'calc.exe' },
+    { type: 'ctlTermOpen', requestId: 3, open: { kind: 'install', provider: 'claude', args: ['x'] }, cols: 80, rows: 24 },
+    { type: 'ctlTermOpen', requestId: 4, open: { kind: 'shell', workspaceId, cwd: home }, cols: 80, rows: 24 },
+    { type: 'ctlTermOpen', requestId: 5, open: { kind: 'run', workspaceId }, cols: 80, rows: 24 },
+    { type: 'ctlTermOpen', requestId: 6, open: { kind: 'install', provider: 'bash' }, cols: 80, rows: 24 },
+    { type: 'ctlTermOpen', requestId: 7, open: { kind: 'shell', workspaceId }, cols: 1, rows: 24 },
+    { type: 'ctlTermOpen', requestId: 8, open: { kind: 'shell', workspaceId }, cols: 80, rows: 201 },
+    { type: 'ctlTermClose', requestId: 9, terminalId: '../x' },
+  ];
+  for (const msg of bad) {
+    client.push(msg);
+    expect(await client.next('ctlReply'), JSON.stringify(msg)).toMatchObject({ ok: false, error: 'invalid-input' });
+  }
+  expect(ptyMock.ptys).toHaveLength(0);
+});
+
+test('shell open needs a known non-archived workspace', async () => {
+  const { client, workspaceId } = await termHub();
+  client.send({ type: 'ctlTermOpen', requestId: 1, open: { kind: 'shell', workspaceId: 'missing' }, cols: 80, rows: 24 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: false, error: 'unknown-workspace' });
+  client.send({ type: 'ctlWorkspaceArchive', requestId: 2, workspaceId });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: true });
+  client.send({ type: 'ctlTermOpen', requestId: 3, open: { kind: 'shell', workspaceId }, cols: 80, rows: 24 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 3, ok: false, error: 'unknown-workspace' });
+  expect(ptyMock.ptys).toHaveLength(0);
+});
+
+test('missing folder is invalid-cwd', async () => {
+  await startHub();
+  const client = await connect();
+  await client.next('snapshot');
+  const folder = join(home, 'gone');
+  await mkdir(folder);
+  client.send({ type: 'ctlWorkspaceAdd', requestId: 1, path: folder });
+  const { workspaceId } = await client.next('ctlReply');
+  await rm(folder, { recursive: true });
+  client.send({ type: 'ctlTermOpen', requestId: 2, open: { kind: 'shell', workspaceId: workspaceId! }, cols: 80, rows: 24 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: false, error: 'invalid-cwd' });
+  expect(ptyMock.ptys).toHaveLength(0);
+});
+
+test('an unavailable pty replies terminal-unavailable', async () => {
+  ptyMock.available = false;
+  const { client, workspaceId } = await termHub();
+  client.send({ type: 'ctlTermOpen', requestId: 1, open: { kind: 'shell', workspaceId }, cols: 80, rows: 24 });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 1, ok: false, error: 'terminal-unavailable' });
+});
+
+test('opener is attached and receives replay then data', async () => {
+  const { client, workspaceId } = await termHub();
+  const id = await openShell(client, workspaceId);
+  const pty = ptyMock.ptys[0];
+  expect(pty.opts).toMatchObject({ cwd: existingWorkspacePath(home)!.path, cols: 80, rows: 24 });
+  expect(pty.opts.env['TERM']).toBe('xterm-256color');
+  expect(Object.keys(pty.opts.env).some(k => /^(AD_|ELECTRON_|NODE_OPTIONS$)/i.test(k))).toBe(false);
+  const terminals = await client.next('terminals');
+  expect(terminals.terminals).toEqual([expect.objectContaining({ id, kind: 'shell', workspaceId, exited: false })]);
+  pty.emit('hello');
+  await vi.waitFor(() => expect(client.inbox.some(m => m.type === 'termData')).toBe(true));
+  expect(client.inbox.filter(m => m.type === 'termReplay' || m.type === 'termData')).toEqual([
+    { type: 'termReplay', terminalId: id, data: '', truncated: false }, { type: 'termData', terminalId: id, data: 'hello' },
+  ]);
+  const late = await connect();
+  await late.next('snapshot');
+  late.send({ type: 'termAttach', terminalId: id });
+  expect(await late.next('termReplay')).toEqual({ type: 'termReplay', terminalId: id, data: 'hello', truncated: false });
+  pty.emit(' world');
+  expect(await late.next('termData')).toEqual({ type: 'termData', terminalId: id, data: ' world' });
+  // input and resize are validated and forwarded
+  client.send({ type: 'termInput', terminalId: id, data: 'dir\r' });
+  client.push({ type: 'termInput', terminalId: id, data: 'x'.repeat(65_537) });
+  client.push({ type: 'termInput', terminalId: id, data: 'x', extra: 1 });
+  client.push({ type: 'termInput', terminalId: 'term-00000000-0000-0000-0000-000000000000', data: 'x' });
+  client.send({ type: 'termResize', terminalId: id, cols: 100, rows: 30 });
+  client.push({ type: 'termResize', terminalId: id, cols: 501, rows: 30 });
+  client.push({ type: 'termResize', terminalId: id, cols: 100, rows: 0 });
+  await vi.waitFor(() => expect(pty.sizes).toEqual([[100, 30]]));
+  expect(pty.written).toEqual(['dir\r']);
+  // exit keeps it listed and tells attached clients
+  pty.exit(7);
+  expect(await client.next('termExit')).toEqual({ type: 'termExit', terminalId: id, exitCode: 7 });
+  expect(await late.next('termExit')).toEqual({ type: 'termExit', terminalId: id, exitCode: 7 });
+  await vi.waitFor(() => expect(client.inbox.some(m => m.type === 'terminals' && m.terminals[0]?.exited)).toBe(true));
+  // close removes it
+  client.send({ type: 'ctlTermClose', requestId: 5, terminalId: id });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 5, ok: true, terminalId: id });
+  await vi.waitFor(() => expect(client.inbox.some(m => m.type === 'terminals' && m.terminals.length === 0)).toBe(true));
+  client.send({ type: 'ctlTermClose', requestId: 6, terminalId: id });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 6, ok: false, error: 'unknown-terminal' });
+});
+
+test('unattached client receives no termData', async () => {
+  const { client, workspaceId } = await termHub();
+  const other = await connect();
+  await other.next('snapshot');
+  const id = await openShell(client, workspaceId);
+  ptyMock.ptys[0].emit('one');
+  await client.next('termData');
+  await other.next('terminals');
+  other.send({ type: 'termAttach', terminalId: id });
+  await other.next('termReplay');
+  other.send({ type: 'termDetach', terminalId: id });
+  ptyMock.ptys[0].emit('two');
+  expect(await client.next('termData')).toMatchObject({ data: 'two' });
+  await delay(40);
+  expect(other.inbox.some(m => m.type === 'termData')).toBe(false);
+});
+
+test('the limit is 8 terminals and a client can attach to all of them', async () => {
+  const { client, workspaceId } = await termHub();
+  const ids: string[] = [];
+  for (let i = 0; i < 8; i++) ids.push(await openShell(client, workspaceId, 910 + i));
+  client.send({ type: 'ctlTermOpen', requestId: 999, open: { kind: 'shell', workspaceId }, cols: 80, rows: 24 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 999, ok: false, error: 'terminal-limit' });
+  const other = await connect();
+  await other.next('snapshot');
+  for (const id of ids) other.send({ type: 'termAttach', terminalId: id });
+  await vi.waitFor(() => expect(other.inbox.filter(m => m.type === 'termReplay')).toHaveLength(8));
+});
+
+test('client disconnect keeps the terminal running', async () => {
+  const { client, workspaceId } = await termHub();
+  const id = await openShell(client, workspaceId);
+  client.close();
+  expect(ptyMock.ptys[0].kills).toBe(0);
+  ptyMock.ptys[0].emit('still here');
+  await delay(40); // past the 16 ms coalescing tick: the output is in the replay ring
+  const next = await connect();
+  const snapshot = await next.next('snapshot');
+  expect(snapshot.terminals).toEqual([expect.objectContaining({ id, exited: false })]);
+  next.send({ type: 'termAttach', terminalId: id });
+  await vi.waitFor(() => expect(next.inbox.some(m => m.type === 'termReplay' && m.data === 'still here')).toBe(true));
+});
+
+test('snapshot lists terminals', async () => {
+  const { client, workspaceId } = await termHub();
+  expect((await connect().then(c => c.next('snapshot'))).terminals).toEqual([]);
+  const id = await openShell(client, workspaceId);
+  const snapshot = await connect().then(c => c.next('snapshot'));
+  expect(snapshot.terminals).toEqual([expect.objectContaining({ id, kind: 'shell', provider: null, workspaceId, cols: 80, rows: 24 })]);
+});
+
+test('hub stop closes every terminal', async () => {
+  const { client, workspaceId } = await termHub();
+  await openShell(client, workspaceId, 1);
+  await openShell(client, workspaceId, 2);
+  await hub!.stop();
+  expect(ptyMock.ptys.map(p => p.kills)).toEqual([1, 1]);
+});
+
+test('install and login reply setup-unavailable', async () => {
+  const { client } = await termHub();
+  for (const [i, kind] of (['install', 'login'] as const).entries()) {
+    client.send({ type: 'ctlTermOpen', requestId: i, open: { kind, provider: 'codex' }, cols: 80, rows: 24 });
+    expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: i, ok: false, error: 'setup-unavailable' });
+  }
+  expect(ptyMock.ptys).toHaveLength(0);
 });

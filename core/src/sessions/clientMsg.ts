@@ -8,6 +8,7 @@ import { effortSchema as effort, modelSchema as model, noNul, permissionModeSche
 import { spawnRoleName, spawnTask } from './spawnPolicy';
 
 export type CtlClientMsg = Extract<ClientMsg, { type: `ctl${string}` | `chat${string}` }>;
+export type TermClientMsg = Extract<ClientMsg, { type: `term${string}` }>;
 
 export function isRequestId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -19,6 +20,17 @@ const targetId = sessionId.refine(s => noNul(s) && /^(claude|codex|agy):.+$/u.te
 const workspaceId = z.string().min(1).max(128).refine(s => noNul(s) && !/\s/.test(s));
 const roleId = workspaceId;
 const folderPath = z.string().min(1).max(4096).refine(noNul);
+/** Terminal ids are minted by core (`term-<uuid>`). */
+const terminalId = z.string().regex(/^term-[0-9a-f-]{36}$/u);
+const termCols = z.number().int().min(2).max(500);
+const termRows = z.number().int().min(1).max(200);
+/** Strict: a command, an executable or a path in `open` is rejected, never ignored. */
+const termOpen = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('shell'), workspaceId }),
+  z.strictObject({ kind: z.enum(['install', 'login']), provider }),
+]);
+/** At most 64 KiB (UTF-16 units) of terminal input per message. */
+export const MAX_TERM_INPUT = 65_536;
 /** User messages go to the CLI in full (only the persisted copy is capped). */
 const MAX_SEND = 200_000;
 
@@ -79,12 +91,29 @@ const schemas = {
     type: z.literal('ctlSet'), sessionId, model: model.optional(), effort: effort.optional(),
     permissionMode: permissionMode.optional(), requestId: requestId.optional(),
   }),
+  ctlTermOpen: z.strictObject({ type: z.literal('ctlTermOpen'), requestId, open: termOpen, cols: termCols, rows: termRows }),
+  ctlTermClose: z.strictObject({ type: z.literal('ctlTermClose'), requestId: requestId.optional(), terminalId }),
   chatSubscribe: z.object({ type: z.literal('chatSubscribe'), sessionId }),
   chatUnsubscribe: z.object({ type: z.literal('chatUnsubscribe'), sessionId }),
   chatOlder: z.object({
     type: z.literal('chatOlder'), sessionId, beforeSeq: z.number().int().refine(Number.isSafeInteger), requestId: requestId.optional(),
   }),
 } satisfies Record<CtlClientMsg['type'], z.ZodType>;
+
+const termSchemas = {
+  termInput: z.strictObject({ type: z.literal('termInput'), terminalId, data: z.string().max(MAX_TERM_INPUT) }),
+  termResize: z.strictObject({ type: z.literal('termResize'), terminalId, cols: termCols, rows: termRows }),
+  termAttach: z.strictObject({ type: z.literal('termAttach'), terminalId }),
+  termDetach: z.strictObject({ type: z.literal('termDetach'), terminalId }),
+} satisfies Record<TermClientMsg['type'], z.ZodType>;
+
+/** The validated fire-and-forget terminal message, or null (invalid ones are ignored). */
+export function parseTermMsg(msg: unknown): TermClientMsg | null {
+  if (!msg || typeof msg !== 'object' || !('type' in msg) || typeof msg.type !== 'string'
+    || !Object.prototype.hasOwnProperty.call(termSchemas, msg.type)) return null;
+  const result = termSchemas[msg.type as TermClientMsg['type']].safeParse(msg);
+  return result.success ? result.data as TermClientMsg : null;
+}
 
 export function isCtlType(type: unknown): type is CtlClientMsg['type'] {
   return typeof type === 'string' && Object.prototype.hasOwnProperty.call(schemas, type);

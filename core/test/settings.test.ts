@@ -177,3 +177,19 @@ test('provider and spawn settings round-trip at the concurrency bounds', () => {
   expect(loadSettings(db)).toEqual(settings);
   expect(parseSettings({ ...settings, concurrentAgentLimit: 20 }, 'reject').concurrentAgentLimit).toBe(20);
 });
+
+test('terminalShell defaults to empty and rejects relative paths', () => {
+  expect(DEFAULT_SETTINGS.terminalShell).toBe('');
+  db.setSetting('server', JSON.stringify({ language: 'tr' }));
+  expect(loadSettings(db).terminalShell).toBe('');
+  // an absolute, existing executable (the node binary itself; .exe on Windows)
+  expect(parseSettings({ ...DEFAULT_SETTINGS, terminalShell: process.execPath }, 'reject').terminalShell).toBe(process.execPath);
+  const missing = process.platform === 'win32' ? 'C:\\no-such-dir\\shell.exe' : '/no-such-dir/shell';
+  const bad: unknown[] = [5, 'bash', 'bin/bash', '.\\pwsh.exe', 'C:pwsh.exe', missing, 'x'.repeat(1025),
+    process.execPath + String.fromCharCode(0)];
+  if (process.platform === 'win32') bad.push(process.execPath.replace(/\.exe$/i, '.cmd'), process.execPath.replace(/\.exe$/i, ''));
+  for (const value of bad) {
+    expect(() => parseSettings({ ...DEFAULT_SETTINGS, terminalShell: value }, 'reject'), String(value)).toThrow('Invalid setting: terminalShell');
+    expect(parseSettings({ ...DEFAULT_SETTINGS, terminalShell: value }, 'default').terminalShell).toBe('');
+  }
+});

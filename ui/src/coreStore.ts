@@ -3,7 +3,7 @@ import { DEFAULT_SETTINGS, migrateProjectsRoot, SELF_HANDOFF_REQUEST_ID } from '
 import type {
   Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, ExternalSessionReplyMsg, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
   AgentRunView, CurrentLayout, HandoffDoneMsg, LayoutReplyMsg, LayoutStorageError, LayoutView, OfficeLayout, OfficeReplyMsg, RoleView, Workspace,
-  WorktreeReplyMsg,
+  TerminalReplyMsg, WorktreeReplyMsg,
 } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
@@ -26,6 +26,7 @@ export type CtlRequest = DistributiveOmit<Extract<ClientMsg, { type: RequestType
 type WorktreeRequest = DistributiveOmit<Extract<ClientMsg, { type: WorktreeRequestType }>, 'requestId'>;
 type LayoutRequest = DistributiveOmit<Extract<ClientMsg, { type: `ctlLayout${string}` }>, 'requestId'>;
 type OfficeRequest = DistributiveOmit<Extract<ClientMsg, { type: `ctlOffice${string}` }>, 'requestId'>;
+type TerminalRequest = DistributiveOmit<Extract<ClientMsg, { type: 'ctlTermOpen' | 'ctlTermClose' }>, 'requestId'>;
 const requestTimeoutMs = 15_000;
 
 export interface DashState {
@@ -320,8 +321,8 @@ export function createCoreStore(transport: Transport) {
       transport.send(message);
     },
     /** Sends a session command and resolves with its ctlReply (ok or not). Rejects with timeout or disconnected. */
-    request<T extends CtlRequest | WorktreeRequest | LayoutRequest | OfficeRequest>(message: T):
-      Promise<T extends OfficeRequest ? OfficeReplyMsg : T extends LayoutRequest ? LayoutReplyMsg<LayoutStorageError>
+    request<T extends CtlRequest | WorktreeRequest | LayoutRequest | OfficeRequest | TerminalRequest>(message: T):
+      Promise<T extends TerminalRequest ? TerminalReplyMsg : T extends OfficeRequest ? OfficeReplyMsg : T extends LayoutRequest ? LayoutReplyMsg<LayoutStorageError>
         : T extends WorktreeRequest ? WorktreeReplyMsg : CtlReply> {
       if (!state.connected) return Promise.reject(new Error('disconnected'));
       const requestId = ++lastRequestId;

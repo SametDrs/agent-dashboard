@@ -44,6 +44,21 @@ function taskkillTree(pid: number, done: (error: Error | null) => void): void {
   }
 }
 
+/**
+ * Kills a process tree by pid (terminal shells, which are not ChildProcess objects). Windows: `taskkill /T /F`;
+ * POSIX: the process group, else the pid. Never rejects.
+ */
+export function killPidTree(pid: number): Promise<void> {
+  return new Promise(resolve => {
+    if (!Number.isSafeInteger(pid) || pid <= 0) { resolve(); return; }
+    if (process.platform === 'win32') { taskkillTree(pid, () => resolve()); return; }
+    if (!killProcessGroup(pid)) {
+      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
+    resolve();
+  });
+}
+
 /** Also works after the group leader has exited, if descendants are still running. */
 function killProcessGroup(pid: number): boolean {
   try { return process.kill(-pid, 'SIGKILL') } catch { return false }

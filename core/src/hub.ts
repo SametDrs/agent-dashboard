@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
-import type { AgentRunView, ChatItem, ConvLine, CtlError, LayoutReplyMsg, LayoutStorageError, OfficeReplyMsg, Provider, ProviderInfo, RoleView, ServerMsg, ServerSettings, Workspace } from '../../shared/types';
+import type { AgentRunView, ChatItem, ConvLine, CtlError, LayoutReplyMsg, LayoutStorageError, OfficeReplyMsg, Provider, ProviderInfo, RoleView, ServerMsg, ServerSettings, TerminalReplyMsg, Workspace } from '../../shared/types';
 import { AgyUsagePoller, runAgyUsage } from './agyUsage';
 import { installBridge, uninstallBridge } from './bridge/statusline';
 import { DailyTokens } from './daily';
@@ -23,11 +23,14 @@ import type { ProviderAdapter } from './providers/types';
 import { rolePolicy } from './roles/policy';
 import { createRoleRepo, RoleError, type RoleRepo } from './roles/repo';
 import { createAgentRepo } from './sessions/agentRepo';
-import { isCtlType, isRequestId, parseCtlMsg, type CtlClientMsg } from './sessions/clientMsg';
+import { isCtlType, isRequestId, parseCtlMsg, parseTermMsg, type CtlClientMsg, type TermClientMsg } from './sessions/clientMsg';
 import { SessionManager, type CtlFailure } from './sessions/manager';
 import { createSessionRepo } from './sessions/repo';
 import { loadSettings, parseSettings, saveSettings } from './settings';
 import { Store } from './store';
+import { createTerminalManager, type TerminalManager } from './terminal/manager';
+import { loadPty } from './terminal/pty';
+import { resolveShell, scrubTerminalEnv } from './terminal/shell';
 import { DashboardWatcher, localDay } from './watcher';
 import { existingWorkspacePath, normalizeWorkspacePath } from './workspaces/path';
 import { createWorkspaceRepo, type WorkspaceRepo } from './workspaces/repo';
@@ -60,11 +63,14 @@ const pageSize = 500;
 const maxSubscriptions = 64;
 const recentFolderLimit = 10;
 const worktreePublicationMs = 100;
+/** Terminals one client receives output for at a time. */
+const maxTermAttachments = 8;
 type WorkspaceCommand = Extract<CtlClientMsg, { type: `ctlWorkspace${string}` | 'ctlHistoryResume' }>;
 type ModelListCommand = Extract<CtlClientMsg, { type: 'ctlModelList' }>;
 type RoleCommand = Extract<CtlClientMsg, { type: 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete' }>;
 type LayoutCommand = Extract<CtlClientMsg, { type: `ctlLayout${string}` }>;
 type OfficeCommand = Extract<CtlClientMsg, { type: `ctlOffice${string}` }>;
+type TermOpenCommand = Extract<CtlClientMsg, { type: 'ctlTermOpen' }>;
 type Snapshot = Extract<ServerMsg, { type: 'snapshot' }>;
 
 function lowerBound(lines: ConvLine[], seq: number) {
@@ -90,6 +96,11 @@ export class CoreHub {
   private readonly subscriptions = new Map<CoreClient, Map<string, number>>();
   /** Per client: subscribed controlled session id -> last chat seq sent. */
   private readonly chatCursors = new WeakMap<CoreClient, Map<string, number>>();
+  /** Per client: attached terminal ids (output goes only to these clients). */
+  private readonly termAttachments = new Map<CoreClient, Set<string>>();
+  /** Created on the first terminal open, so node-pty loads only when a terminal is used. */
+  private terminals: TerminalManager | undefined;
+  private terminalsAvailable = false;
   private readonly claudeCommand: string[] | undefined;
   /** Fixed e2e commands of the Codex and agy adapters (`--codex-command`, `--agy-command`). */
   readonly fixedCommands: Readonly<Partial<Record<'codex' | 'agy', readonly string[]>>>;
@@ -168,7 +179,8 @@ export class CoreHub {
     const cursors = new Map<string, number>();
     this.subscriptions.set(client, cursors);
     this.chatCursors.set(client, new Map());
-    client.onClose(() => { this.subscriptions.delete(client); });
+    // Detaching or disconnecting never stops a terminal.
+    client.onClose(() => { this.subscriptions.delete(client); this.termAttachments.delete(client); });
     client.onMessage(msg => {
       if (!this.ready || !this.subscriptions.has(client)) return;
       try { this.receive(client, cursors, msg); }
@@ -184,7 +196,7 @@ export class CoreHub {
   }
 
   private linkSnapshotSessions(snapshot: Snapshot): Snapshot {
-    return { ...snapshot, sessions: snapshot.sessions.map(this.linkWorktreeSession) };
+    return { ...snapshot, sessions: snapshot.sessions.map(this.linkWorktreeSession), terminals: this.terminals?.list() ?? [] };
   }
 
   private rebuildWorktreeSessionLinker(): void {
@@ -222,6 +234,7 @@ export class CoreHub {
     try { client.send(message); }
     catch {
       this.subscriptions.delete(client);
+      this.termAttachments.delete(client);
       this.close(client);
     }
   }
@@ -654,6 +667,74 @@ export class CoreHub {
     return { ...reply, ok: true };
   }
 
+  private terminalManager(): TerminalManager {
+    if (this.terminals) return this.terminals;
+    const spawn = loadPty();
+    this.terminalsAvailable = spawn !== null;
+    const toAttached = (id: string, message: ServerMsg) => {
+      if (!this.ready) return;
+      for (const [client, ids] of [...this.termAttachments]) if (ids.has(id)) this.send(client, message);
+    };
+    return this.terminals = createTerminalManager({
+      spawn,
+      env: () => scrubTerminalEnv(process.env),
+      onData: (terminalId, data) => toAttached(terminalId, { type: 'termData', terminalId, data }),
+      onExit: (terminalId, exitCode) => toAttached(terminalId, { type: 'termExit', terminalId, exitCode }),
+      onChange: terminals => {
+        const live = new Set(terminals.map(t => t.id));
+        for (const ids of this.termAttachments.values()) for (const id of ids) if (!live.has(id)) ids.delete(id);
+        this.broadcast({ type: 'terminals', terminals });
+      },
+    });
+  }
+
+  /** Sends the replay (it replaces what the client shows), then live output to this client only. */
+  private attachTerminal(client: CoreClient, terminalId: string): void {
+    const terminals = this.terminals;
+    const replay = terminals?.replay(terminalId);
+    if (!terminals || !replay || !this.subscriptions.has(client)) return;
+    let ids = this.termAttachments.get(client);
+    if (!ids) this.termAttachments.set(client, ids = new Set());
+    if (!ids.has(terminalId) && ids.size >= maxTermAttachments) return;
+    ids.add(terminalId);
+    this.send(client, { type: 'termReplay', terminalId, data: replay.data, truncated: replay.truncated });
+    const view = terminals.list().find(t => t.id === terminalId);
+    if (view?.exited) this.send(client, { type: 'termExit', terminalId, exitCode: view.exitCode });
+  }
+
+  /** Spawn specs come only from the workspace (shell) or, from Task 4, the static CLI setup table. */
+  private openTerminal(client: CoreClient, msg: TermOpenCommand): void {
+    const reply = { type: 'ctlReply', requestId: msg.requestId } as const;
+    const fail = (error: NonNullable<TerminalReplyMsg['error']>) => { this.send(client, { ...reply, ok: false, error }); };
+    const { open } = msg;
+    if (open.kind !== 'shell') return fail('setup-unavailable');
+    const workspace = this.workspaces!.get(open.workspaceId);
+    if (!workspace || workspace.archived) return fail('unknown-workspace');
+    const folder = existingWorkspacePath(workspace.path);
+    if (!folder) return fail('invalid-cwd');
+    const terminals = this.terminalManager();
+    if (!this.terminalsAvailable) return fail('terminal-unavailable');
+    const shell = resolveShell(this.settings!.terminalShell, process.env);
+    if (!shell) return fail('shell-not-found');
+    const result = terminals.open({ kind: 'shell', provider: null, workspaceId: workspace.id },
+      { file: shell.file, args: shell.args, cwd: folder.path, title: workspace.name }, { cols: msg.cols, rows: msg.rows });
+    if (!result.ok) return fail(result.error);
+    this.send(client, { ...reply, ok: true, terminalId: result.view.id });
+    this.attachTerminal(client, result.view.id);
+  }
+
+  private receiveTerm(client: CoreClient, msg: TermClientMsg): void {
+    const terminals = this.terminals;
+    if (!terminals) return;
+    // Unknown ids, over-cap input and out-of-range sizes are ignored (the schema and the manager both check).
+    switch (msg.type) {
+      case 'termInput': terminals.write(msg.terminalId, msg.data); return;
+      case 'termResize': terminals.resize(msg.terminalId, msg.cols, msg.rows); return;
+      case 'termAttach': this.attachTerminal(client, msg.terminalId); return;
+      case 'termDetach': this.termAttachments.get(client)?.delete(msg.terminalId); return;
+    }
+  }
+
   private receiveCtl(client: CoreClient, msg: CtlClientMsg) {
     const manager = this.manager!;
     // Only ctl requests get a ctlReply; chat messages answer with chat pages.
@@ -785,6 +866,22 @@ export class CoreHub {
           confirmed(msg.requestId, msg.sessionId, manager.setConfirmed(msg.sessionId, { model, effort, permissionMode }));
           return;
         }
+        case 'ctlTermOpen':
+          this.openTerminal(client, msg);
+          return;
+        case 'ctlTermClose': {
+          const { requestId: closeId, terminalId } = msg;
+          const terminals = this.terminals;
+          const unknown = { type: 'ctlReply', requestId: closeId ?? -1, ok: false, error: 'unknown-terminal' } as const;
+          if (!terminals?.list().some(t => t.id === terminalId)) {
+            if (closeId !== undefined) answer(unknown);
+            return;
+          }
+          void terminals.close(terminalId).then(closed => {
+            if (closeId !== undefined) answer(closed ? { type: 'ctlReply', requestId: closeId, ok: true, terminalId } : unknown);
+          });
+          return;
+        }
         case 'chatSubscribe': {
           const chats = this.chatCursors.get(client);
           const id = msg.sessionId;
@@ -816,6 +913,11 @@ export class CoreHub {
 
   private receive(client: CoreClient, cursors: Map<string, number>, msg: unknown) {
     if (!msg || typeof msg !== 'object' || !('type' in msg)) return;
+    if (typeof msg.type === 'string' && msg.type.startsWith('term')) {
+      const term = parseTermMsg(msg);
+      if (term) this.receiveTerm(client, term);
+      return;
+    }
     const isControlRequest = typeof msg.type === 'string' && msg.type.startsWith('ctl');
     if (isControlRequest || isCtlType(msg.type)) {
       const ctl = parseCtlMsg(msg);
@@ -954,6 +1056,8 @@ export class CoreHub {
     // Cancel hand-offs immediately and keep the db open until the provider processes have closed.
     const manager = this.manager;
     const closeManager = attempt(() => manager?.closeAll());
+    // Terminals end with the core: kill() each, then a tree kill after the grace period.
+    const closeTerminals = attempt(() => this.terminals?.closeAll());
     // start() may be assigning its startup promise in the same turn as stop().
     await Promise.resolve();
     await this.starting?.catch(() => {});
@@ -966,13 +1070,14 @@ export class CoreHub {
       this.owner = false;
       await attempt(() => uninstallBridge(this.roots.statuslinePs1, this.backup));
     }
-    await Promise.all([closeMcp, closeManager]);
+    await Promise.all([closeMcp, closeManager, closeTerminals]);
     await attempt(() => this.stopAgyPolling());
     await attempt(() => this.watcher?.close());
     await attempt(() => this.daily?.save());
     await attempt(() => this.db?.close());
     for (const client of [...this.subscriptions.keys()]) this.close(client);
     this.subscriptions.clear();
+    this.termAttachments.clear();
     if (errors.length) throw new AggregateError(errors, 'CoreHub shutdown failed');
   }
 }

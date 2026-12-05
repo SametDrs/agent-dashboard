@@ -1,6 +1,7 @@
 import { DEFAULT_SETTINGS as sharedDefaults, MAX_SIDEBAR_FOLDERS, migrateProjectsRoot, sidebarFolderKey } from '../../shared/types';
 import type { Provider, ServerSettings } from '../../shared/types';
 import type { AppDb } from './db';
+import { isValidShellSetting } from './terminal/shell';
 
 export const DEFAULT_SETTINGS: ServerSettings = { ...sharedDefaults, enabledProviders: { ...sharedDefaults.enabledProviders } };
 const settingsKey = 'server';
@@ -23,7 +24,8 @@ function parseSidebarFolders(value: unknown): string[] | null {
 export function parseSettings(value: unknown, mode: 'default' | 'reject'): ServerSettings {
   const fields = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, sidebarFolders, language, theme, statuslineBridge,
-    claudePath, codexPath, agyPath, enabledProviders, spawnApprovalMode, concurrentAgentLimit, nativeSubagents } = fields;
+    claudePath, codexPath, agyPath, enabledProviders, spawnApprovalMode, concurrentAgentLimit, nativeSubagents,
+    terminalShell } = fields;
   const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
     if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
     return DEFAULT_SETTINGS[key];
@@ -61,6 +63,9 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
     concurrentAgentLimit: typeof concurrentAgentLimit === 'number' && Number.isInteger(concurrentAgentLimit)
       && concurrentAgentLimit >= 1 && concurrentAgentLimit <= 20 ? concurrentAgentLimit : invalid('concurrentAgentLimit'),
     nativeSubagents: typeof nativeSubagents === 'boolean' ? nativeSubagents : invalid('nativeSubagents'),
+    // Settings saved before phase 9 lack it ('' = auto). A path must be absolute and exist (.exe on Windows).
+    terminalShell: terminalShell === undefined && mode === 'default' ? ''
+      : isValidShellSetting(terminalShell) ? terminalShell : invalid('terminalShell'),
   };
 }
 

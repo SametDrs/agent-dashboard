@@ -854,3 +854,11 @@ The first regression run failed 17 new cases covering all 12 findings and passed
 - `core/scripts/probe-pty.ts`: Windows PowerShell `-NoLogo` echoed `ad-pty-probe-ok`; `kill()` then printed `AttachConsole failed` from node-pty's console-list agent (harmless).
 - Build: `out/main/core.js` keeps `require("node-pty")` external. Built app with `AD_E2E=1` and a temporary debug hook in `core/src/main.ts` logged `[core] AD_PTY_DEBUG loadPty=ok`; hook removed.
 - `core/scripts/probe-cli-setup.ts` (execFile, no shell, 5 s; redacts home, user, e-mail and account JSON fields): Claude 2.1.337, Codex 0.172.0, agy 1.5.24; `claude auth status` JSON exit 0, `codex login status` exit 0 (stderr `Logged in using ChatGPT`), agy has no status command. Research doc: `docs/superpowers/research/2026-12-05-cli-setup-probe.md` (install and sign-in from official docs with URLs; vendor minimum versions not documented).
+
+## 2026-12-05 — Phase 9 Task 2 (core terminal manager and protocol)
+
+- Commit: (uncommitted; manager commits). Writer: Claude Opus coder. Reviewers: pending (Astra medium + Claude reviewer-critical).
+- New: `core/src/terminal/shell.ts` (`resolveShell`, `isValidShellSetting`, `scrubTerminalEnv`), `ring.ts` (`OutputRing`), `manager.ts` (`createTerminalManager`, `TERMINAL_LIMITS`); `processTree.ts` exports `killPidTree`. Hub: lazy manager (node-pty loads on the first open), per-client attachments, `closeAll` in `stop()`. Shared types: `TerminalView`, `TermOpen`, `TerminalCtlError` (+ `spawn-failed` beyond the plan, for a throwing pty spawn), `TerminalReplyMsg`, `CtlReplyMsg.terminalId`, snapshot `terminals?` (optional in the type so older fixtures stay valid; the hub always sends it), `ServerSettings.terminalShell`.
+- Closed terminals leave the list at once but count toward the limit of 8 until their process is gone, so open/close loops cannot pile up shells.
+- Hub tests mock `../src/terminal/pty` with fakes that exit on `kill()`, so no real tree kill can target a fake pid. `terminalPty.test.ts` gains `the build keeps node-pty external` (dependency pin; if `out/main/core.js` exists: runtime `("node-pty")` require, no bundled `WindowsPtyAgent`).
+- Tests: Task 2 files + `terminalPty.test.ts` 6 files passed; full `npx vitest run` passed; `npx tsc -b` and `npm run build` clean (`out/main/core.js` keeps `req("node-pty")`).

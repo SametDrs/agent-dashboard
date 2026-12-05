@@ -85,6 +85,7 @@ export interface ServerSettings {
   spawnApprovalMode: SpawnApprovalMode;
   concurrentAgentLimit: number;
   nativeSubagents: boolean;
+  terminalShell: string;         // '' = auto-detect; else an absolute path to an existing shell (.exe on Windows)
 }
 export type EventKind = 'done' | 'err' | 'stuck' | 'limit';
 export type LimitKey = 'claude.fiveHour' | 'claude.weekly' | 'codex.fiveHour' | 'codex.weekly'
@@ -118,7 +119,7 @@ export type OfficeCtlError = 'office-layout-too-large' | 'office-layout-corrupt'
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings;
       controlled: ControlledSession[]; providers: ProviderInfo[]; workspaces: Workspace[]; roles?: RoleView[]; agentRuns: AgentRunView[];
-      layouts: LayoutView[] } & CurrentLayoutState
+      layouts: LayoutView[]; terminals?: TerminalView[] } & CurrentLayoutState
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
   | { type: 'event'; kind: EventKind; msg: string /* JSON of EventText */; agentId: string | null }
@@ -141,11 +142,17 @@ export type ServerMsg =
   | { type: 'chat'; sessionId: string; items: ChatItem[]; reset: boolean; older: boolean; hasMore: boolean; requestId?: number }
   // Accumulated partial text of the current assistant message; '' clears it. Never persisted.
   | { type: 'chatDelta'; sessionId: string; text: string }
+  // Terminals (phase 9). `terminals` is broadcast on open, exit and close; data goes to attached clients only.
+  | { type: 'terminals'; terminals: TerminalView[] }
+  | { type: 'termReplay'; terminalId: string; data: string; truncated: boolean }
+  | { type: 'termData'; terminalId: string; data: string }
+  | { type: 'termExit'; terminalId: string; exitCode: number | null }
   | HandoffDoneMsg
   | LayoutReplyMsg<LayoutStorageError>
   | OfficeReplyMsg
   | ExternalSessionReplyMsg
-  | WorktreeReplyMsg;
+  | WorktreeReplyMsg
+  | TerminalReplyMsg;
 
 export interface CtlReplyMsg<ErrorCode extends string = CtlError> {
   type: 'ctlReply'; requestId: number; sessionId?: string; detail?: string;
@@ -155,6 +162,7 @@ export interface CtlReplyMsg<ErrorCode extends string = CtlError> {
   roleId?: string; roles?: RoleView[]; agentId?: string;
   layoutId?: string; layout?: LayoutDoc; officeLayout?: OfficeLayout | null;
   preview?: WorktreePreview; conflictPaths?: string[];
+  terminalId?: string;
   /** Spawn refusals outside the generic control error vocabulary carry their precise code here. */
   spawnError?: SpawnError;
 }
@@ -164,6 +172,16 @@ export type OfficeReplyMsg = CtlReplyMsg<OfficeCtlError | 'unknown-workspace' | 
 export type ExternalSessionCtlError ='session-owned-by-run';
 export type ExternalSessionReplyMsg = CtlReplyMsg<CtlError | ExternalSessionCtlError>;
 export type RoleCtlError = 'unknown-role' | 'role-name-taken';
+export type TerminalKind = 'shell' | 'install' | 'login';
+/** What to open. The renderer never sends a command, an executable or a path: core maps these to a launch. */
+export type TermOpen = { kind: 'shell'; workspaceId: string } | { kind: 'install' | 'login'; provider: Provider };
+export interface TerminalView {
+  id: string; kind: TerminalKind; provider: Provider | null; workspaceId: string | null; cwd: string; title: string;
+  cols: number; rows: number; exited: boolean; exitCode: number | null; createdAt: number;
+}
+export type TerminalCtlError = 'terminal-unavailable' | 'terminal-limit' | 'unknown-terminal' | 'shell-not-found' | 'setup-unavailable'
+  | 'spawn-failed';
+export type TerminalReplyMsg = CtlReplyMsg<TerminalCtlError | 'unknown-workspace' | 'invalid-cwd' | 'invalid-input' | 'cli-not-found'>;
 /** Server-initiated recovery has no client request ID (client IDs are non-negative). */
 export const SELF_HANDOFF_REQUEST_ID = -1;
 
@@ -207,7 +225,13 @@ export type ClientMsg =
   | { type: 'ctlRestart'; sessionId: string; requestId?: number; confirm?: boolean }
   | { type: 'ctlSet'; sessionId: string; model?: string; effort?: string; permissionMode?: PermissionMode; requestId?: number }
   | { type: 'chatSubscribe' | 'chatUnsubscribe'; sessionId: string }
-  | { type: 'chatOlder'; sessionId: string; beforeSeq: number; requestId?: number };
+  | { type: 'chatOlder'; sessionId: string; beforeSeq: number; requestId?: number }
+  // Terminals: open/close are ctl requests; input, resize, attach and detach are fire-and-forget.
+  | { type: 'ctlTermOpen'; requestId: number; open: TermOpen; cols: number; rows: number }
+  | { type: 'ctlTermClose'; requestId?: number; terminalId: string }
+  | { type: 'termInput'; terminalId: string; data: string }
+  | { type: 'termResize'; terminalId: string; cols: number; rows: number }
+  | { type: 'termAttach' | 'termDetach'; terminalId: string };
 
 export type PermissionMode = 'ask' | 'acceptEdits' | 'plan' | 'bypass';
 export type ApprovalAnswer =
@@ -322,7 +346,7 @@ export const DEFAULT_SETTINGS: ServerSettings = {
   stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,
   sidebarFolders: [], language: 'en', theme: 'system', statuslineBridge: false, claudePath: '', codexPath: '', agyPath: '',
   enabledProviders: { claude: true, codex: true, agy: true },
-  spawnApprovalMode: 'never', concurrentAgentLimit: 5, nativeSubagents: true,
+  spawnApprovalMode: 'never', concurrentAgentLimit: 5, nativeSubagents: true, terminalShell: '',
 };
 
 /** Persisted chat timeline entry of a controlled session. seq is assigned by the caller (previous max + 1). */
