@@ -1,7 +1,7 @@
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
 import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { ThemePref } from '../../shared/types';
+import { DEFAULT_SETTINGS, type ThemePref } from '../../shared/types';
 import { makeFixtureHome, makeUserData } from '../fixtureHome';
 
 const root = path.resolve(import.meta.dirname, '../..');
@@ -27,7 +27,7 @@ export function fixtureHome(page: Page): string {
 }
 
 /** `home` and `userData` reuse existing folders (a relaunch); the caller then owns and removes them. */
-export async function launchApp(opts?: { lang?: 'en' | 'tr'; theme?: ThemePref; fixture?: 'office'; home?: string; userData?: string }): Promise<{
+export async function launchApp(opts?: { lang?: 'en' | 'tr'; theme?: ThemePref; fixture?: 'office'; onboarding?: boolean; home?: string; userData?: string }): Promise<{
   app: ElectronApplication; page: Page; home: string; userData: string; close(): Promise<void>;
 }> {
   const home = opts?.home ?? await makeFixtureHome();
@@ -65,7 +65,8 @@ export async function launchApp(opts?: { lang?: 'en' | 'tr'; theme?: ThemePref; 
         AD_E2E_CLAUDE_COMMAND: fakeCommand('fakeClaude.mjs', office ? path.join(replays, 'office-claude.ndjson')
           : path.join(root, 'core', 'test', 'fixtures', 'claude-stream', 'approval-allow.ndjson')),
         AD_E2E_CODEX_COMMAND: fakeCommand('fakeJsonRpc.mjs', path.join(replays, office ? 'codex-stop.ndjson' : 'codex-model-list.ndjson')),
-        AD_E2E_AGY_COMMAND: fakeCommand('fakeJsonRpc.mjs', path.join(replays, office ? 'agy-mcp.ndjson' : 'agy-stop.ndjson')),
+        AD_E2E_ONBOARDING: opts?.onboarding ? '1' : '0',
+        ...(opts?.onboarding ? {} : { AD_E2E_AGY_COMMAND: fakeCommand('fakeJsonRpc.mjs', path.join(replays, office ? 'agy-mcp.ndjson' : 'agy-stop.ndjson')) }),
       },
     });
     const page = await app.firstWindow();
@@ -73,6 +74,14 @@ export async function launchApp(opts?: { lang?: 'en' | 'tr'; theme?: ThemePref; 
     await expect(page.locator('.ws')).toHaveText('connected');
     await expect(page.locator('[data-panel="office"]')).toBeVisible();
     const lang = opts?.lang ?? 'en';
+    if (opts?.onboarding) {
+      await expect(page.getByRole('dialog', { name: 'Agent Dashboard' })).toBeVisible();
+      const theme = opts.theme ?? 'dark';
+      await page.evaluate(settings => window.core!.send({ type: 'settings', settings }), { ...DEFAULT_SETTINGS, language: lang, theme });
+      await expect(page.locator('html')).toHaveAttribute('lang', lang);
+      if (theme !== 'system') await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      return { app, page, home, userData, close };
+    }
     const settings = await openSettings(page);
     // Theme first: its label is still English before the language changes.
     const theme = opts?.theme ?? 'dark';

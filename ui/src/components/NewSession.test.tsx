@@ -33,6 +33,14 @@ const providers: ProviderInfo[] = [
 
 const props = { connected: true, providers, onClose: () => {}, onSettings: () => {} };
 
+test('no provider shows the setup empty state', () => {
+  const onSetup = vi.fn();
+  render(<NewSession {...props} enabledProviders={{ claude: false, codex: false, agy: false }} onCreated={vi.fn()} onSetup={onSetup} />);
+  expect(screen.getByText('No provider enabled')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Open setup' }));
+  expect(onSetup).toHaveBeenCalledOnce();
+});
+
 test('keeps the initial folder captured when the dialog opens', async () => {
   const onCreated = vi.fn();
   const { rerender } = render(<NewSession {...props} initialCwd="/work/first" onCreated={onCreated} />);

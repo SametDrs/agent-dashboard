@@ -55,7 +55,7 @@ async function emptyOutput() {
 
 async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: Lang, dir: string, theme: Theme = 'dark') {
   try {
-    await resetScene(page);
+    if (!scene.onboarding) await resetScene(page);
     await page.setViewportSize({ width: sizes[0][0], height: sizes[0][1] });
     await scene.run(page);
     const rows = [];
@@ -120,11 +120,12 @@ test('writes every scene at every size, language and theme', async () => {
     let shared: Awaited<ReturnType<typeof launchApp>> | undefined;
     try {
       for (const scene of scenes) {
-        const app = scene.fixture ? await launchApp({ lang, theme, fixture: scene.fixture }) : (shared ??= await launchApp({ lang, theme }));
+        const isolated = scene.fixture || scene.onboarding;
+        const app = isolated ? await launchApp({ lang, theme, fixture: scene.fixture, onboarding: scene.onboarding }) : (shared ??= await launchApp({ lang, theme }));
         try {
           rows.push(...await runScene(app.page, scene, SHOT_SIZES, lang, out, theme));
         } finally {
-          if (scene.fixture) await app.close();
+          if (isolated) await app.close();
         }
       }
     } finally {

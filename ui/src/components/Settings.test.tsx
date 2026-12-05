@@ -16,6 +16,14 @@ const props = { connected: true, sound: DEFAULT_SOUND, onSoundChange: vi.fn(), o
 const activeRole: RoleView = { id: 'r1', name: 'editor', provider: 'claude', model: null, effort: null,
   instructions: '', allowedTools: null, permissionMode: 'ask', workingFolder: 'shared', appearanceId: null, inactiveReason: null };
 
+test('run setup again opens setup without resetting onboardingDone', () => {
+  const onSetup = vi.fn();
+  render(<Settings {...props} settings={{ ...snapshot, onboardingDone: true }} onSetup={onSetup} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Run setup again' }));
+  expect(onSetup).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
+});
+
 function typeFolder(value: string) {
   const input = screen.getByRole<HTMLInputElement>('textbox', { name: 'Folder path' });
   fireEvent.change(input, { target: { value } });

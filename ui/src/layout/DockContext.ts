@@ -10,7 +10,8 @@ import type { ControlledLinks, SessionEntry } from '../components/SessionGrid';
 import type { TerminalTab } from '../components/Terminal';
 import type { PanelId } from './panels';
 
-export type Dialog = { type: 'settings' | 'usage' } | { type: 'new'; initialCwd: string } | { type: 'history'; workspaceId: string } |
+type SetupOrigin = { type: 'settings' } | { type: 'new'; initialCwd: string };
+export type Dialog = SetupOrigin | { type: 'usage' } | { type: 'setup'; origin: SetupOrigin } | { type: 'history'; workspaceId: string } |
   { type: 'agent' | 'session' | 'childDiff'; id: string; tab: TerminalTab; closeOnEnd?: boolean; parentId?: string } |
   { type: 'role'; sessionId: string; name?: string; task?: string; draft?: string } | { type: 'worktree'; id: string };
 

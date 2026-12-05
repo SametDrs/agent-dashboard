@@ -2,7 +2,7 @@
 
 ## Now
 
-- Phase 9 Task 4 implemented. Core detects CLI versions and sign-in, opens install and login PTYs, and migrates onboarding settings for existing users. Two reviews are pending. Next is Task 5, the onboarding wizard. Task 3 visual checks and clipboard smoke are pending.
+- Phase 9 Task 5 implemented. The first-run wizard supports CLI detection, optional provider selection and inline setup terminals. Task 5 visual checks and review are pending, along with the two Task 4 reviews and Task 3 visual and clipboard checks. Next is Task 6, background notifications and the tray badge.
 
 - Phase 1 done: Tasks 1-10, phase-end review and its fixes are committed; `v2` is fast-forwarded to `main`.
 - Phase 2 plan written: `docs/superpowers/plans/2026-11-30-v2-phase2-claude-control.md`.
@@ -24,6 +24,7 @@
 - Phase 9 plan: `docs/superpowers/plans/2026-12-05-v2-phase-9.md` (b50eb08; terminal, wizard, notifications, polish; it reads the design tokens).
 - Phase 9 Task 2 (`6a74423`): both terminal manager reviews completed and findings addressed in `978d848`.
 - Phase 9 Task 4 uses a frozen setup table for all three providers. Detection and setup are available before a provider is enabled.
+- Phase 9 Task 5 adds the English and Turkish wizard, Settings and New session entry points, and three isolated setup screenshot scenes.
 - Phase 9 Task 1 review findings fixed (2026-12-05). Task 3 surfaces `terminal-unavailable` in both terminal views.
 - Phase 9 Task 1 done (1996a89): node-pty 1.1.0 + @xterm/xterm 6.0.0 + @xterm/addon-fit 0.11.0 pinned (MIT, N-API prebuilt, no compiler), `core/src/terminal/pty.ts` (`loadPty`), `probe-pty.ts`, `probe-cli-setup.ts`, research doc with probed version/status outputs. Install and sign-in commands verified from official docs; minimum versions not documented by vendors (app minimums = CONST probe versions). Phase 10: `asarUnpack` node-pty native files. Samet's design phase smoke (both themes, System switch, 760x500 rail, workspace menu, both languages) waits for him. Known: at 760x500 a pending approval card shows its title and path but the Allow row needs a scroll inside the approval list (pre-existing; the panel is too short for header + list + card + composer).
 - Next: Samet's manual smokes (phase 6.5, phase 7, phase 8: edit, paint, desk ↔ role, save, relaunch, reset, both languages); the visual design phase runs without waiting for them, then phase 9, then phase 10. Open: asset pack search (CC0-like license that allows modification and redistribution); our generator art stays until then.

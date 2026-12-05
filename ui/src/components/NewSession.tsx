@@ -9,7 +9,7 @@ import { permissionModes } from './Composer';
 import { runCommand } from './ctlError';
 import type { Failure } from './ctlError';
 import { providerName } from './SessionGrid';
-import { ErrorNote } from './ui/State';
+import { EmptyState, ErrorNote } from './ui/State';
 
 const emptyCatalog = { models: [], source: 'none', at: null } satisfies Catalog;
 const providerOrder: Provider[] = ['claude', 'codex', 'agy'];
@@ -37,9 +37,10 @@ interface NewSessionProps {
   /** Called with the new controlled session id. */
   onCreated: (sessionId: string) => void;
   onSettings: () => void;
+  onSetup?: () => void;
 }
 
-export function NewSession({ connected, providers = [], enabledProviders, initialCwd = '', onClose, onCreated, onSettings }: NewSessionProps) {
+export function NewSession({ connected, providers = [], enabledProviders, initialCwd = '', onClose, onCreated, onSettings, onSetup }: NewSessionProps) {
   const t = useT();
   const entries = providerOrder.map((provider): ProviderInfo =>
     providers.find(info => info.provider === provider) ?? { provider, available: false, efforts: [], capabilities: fallbackCapabilities });
@@ -229,7 +230,9 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
     <div className="shade open" onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
       <form className="settings" role="dialog" aria-modal="true" aria-labelledby="new-title" onSubmit={event => void submit(event)}>
         <div className="sh"><h3 id="new-title">{t('new.title')}</h3><button type="button" className="x" aria-label={t('new.close')} onClick={onClose}>×</button></div>
-        <div className="sb newform">
+        {!choices.length ? <EmptyState title={t('setup.none')} action={
+          <button type="button" className="btn" data-open-setup onClick={onSetup}>{t('setup.open')}</button>
+        } /> : <div className="sb newform">
           <div className="prov-label" id="new-provider-label">{t('new.provider')}</div>
           <div className="prov-picker" role="group" aria-labelledby="new-provider-label">
             {choices.map(item => {
@@ -252,8 +255,7 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
               );
             })}
           </div>
-          {!choices.length && <p className="cmuted">{t('role.noProviders')} <button type="button" className="linkbtn"
-            onClick={onSettings}>{t('ctl.openSettings')}</button></p>}
+
           <label htmlFor="new-cwd">{t('new.cwd')}</label>
           <div className="r">
             <input id="new-cwd" className="num wide" type="text" autoFocus value={cwd} onChange={event => setCwd(event.currentTarget.value)} />
@@ -352,7 +354,7 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
               {busy ? t('new.creating') : t('new.create')}
             </button>
           </div>
-        </div>
+        </div>}
       </form>
       {confirmBypass && (
         <BypassConfirm provider={provider} onCancel={() => setConfirmBypass(false)}

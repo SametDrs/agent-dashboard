@@ -7,6 +7,7 @@ import { fixtureHome, openSettings } from './launch';
 export interface Scene {
   name: string;
   fixture?: 'office';
+  onboarding?: boolean;
   run(page: Page): Promise<void>;
   /** Runs after each viewport resize, before the metrics and the screenshot. */
   beforeShot?(page: Page, size: readonly [number, number]): Promise<void>;
@@ -88,6 +89,24 @@ async function echoInTerminal(page: Page) {
 }
 
 export const SCENES: Scene[] = [
+  ...['setup-welcome', 'setup-providers', 'setup-install-confirm'].map((name): Scene => ({
+    name, onboarding: true,
+    async run(page) {
+      const wizard = page.getByRole('dialog', { name: 'Agent Dashboard' });
+      await expect(wizard).toBeVisible();
+      if (name === 'setup-welcome') {
+        await expect(wizard.getByRole('button', { name: /^(Skip setup|Kurulumu atla)$/ })).toBeEnabled();
+        return;
+      }
+      await wizard.getByRole('button', { name: /^(Next|İleri)$/ }).click();
+      const install = page.getByRole('button', { name: /^(Install|Yükle)$/ });
+      await expect(install).toHaveCount(1);
+      if (name === 'setup-install-confirm') {
+        await install.click();
+        await expect(page.getByRole('alertdialog')).toBeVisible();
+      }
+    },
+  })),
   {
     name: 'terminal', fixture: 'office',
     async run(page) {

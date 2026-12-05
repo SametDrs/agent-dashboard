@@ -8,7 +8,7 @@ import type { CurrentLayout, LayoutDoc } from '@shared/types';
 import type { Agent, AgentRunView, ControlledSession, HandoffDoneMsg, PendingApproval, RoleView, ServerMsg, Session, Workspace } from '@shared/types';
 import { App } from './App';
 import { controlledSession } from './components/testSession';
-import { createCoreStore, initialDashState, onHandoffDone, request, requestLayout, requestWorktree, useCore } from './coreStore';
+import { createCoreStore, detectSetup, initialDashState, onHandoffDone, request, requestLayout, requestWorktree, send, useCore } from './coreStore';
 import type { CtlReply } from './coreStore';
 import { stubDockSize } from './layout/testDock';
 
@@ -23,10 +23,48 @@ vi.mock('./coreStore', async importOriginal => ({
   request: vi.fn(),
   requestLayout: vi.fn(),
   requestWorktree: vi.fn(),
+  detectSetup: vi.fn(async () => []),
+  send: vi.fn(),
   onHandoffDone: vi.fn(),
 }));
 
-const settings = { ...DEFAULT_SETTINGS, sidebarFolders: ['C:/work/projects/'] };
+const settings = { ...DEFAULT_SETTINGS, onboardingDone: true, sidebarFolders: ['C:/work/projects/'] };
+
+test.each([false, true])('first snapshot with onboardingDone=%s gates the setup dialog and background', done => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, snapshotEpoch: 1, connected: true, settings: { ...settings, onboardingDone: done } });
+  const view = render(<App />);
+  expect(!!screen.queryByRole('dialog', { name: 'Agent Dashboard' })).toBe(!done);
+  expect(view.container.querySelector('.app')?.hasAttribute('inert')).toBe(!done);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(!!screen.queryByRole('dialog', { name: 'Agent Dashboard' })).toBe(!done);
+});
+
+test('finish with zero providers sends the current settings and onboardingDone', async () => {
+  const current = { ...settings, onboardingDone: false };
+  vi.mocked(detectSetup).mockResolvedValueOnce([]);
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, snapshotEpoch: 1, connected: true, settings: current });
+  const view = render(<App />);
+  const wizard = within(screen.getByRole('dialog'));
+  fireEvent.click(wizard.getByRole('button', { name: 'Next' }));
+  await waitFor(() => expect(wizard.getByRole('button', { name: 'Next' }).hasAttribute('disabled')).toBe(false));
+  fireEvent.click(wizard.getByRole('button', { name: 'Next' }));
+  fireEvent.click(wizard.getByRole('button', { name: 'Finish' }));
+  const saved = { ...current, onboardingDone: true, enabledProviders: { claude: false, codex: false, agy: false } };
+  expect(send).toHaveBeenCalledWith({ type: 'settings', settings: saved });
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, snapshotEpoch: 1, connected: true, settings: saved });
+  view.rerender(<App />);
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+test('closing setup from Settings returns focus to Run setup again', async () => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, snapshotEpoch: 1, settings });
+  render(<App />);
+  fireEvent.keyDown(document, { key: ',' });
+  fireEvent.click(screen.getByRole('button', { name: 'Run setup again' }));
+  const wizard = screen.getByRole('dialog', { name: 'Agent Dashboard' });
+  fireEvent.keyDown(wizard, { key: 'Escape' });
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Run setup again' })));
+});
 
 function session(project: string, cwd: string, overrides: Partial<Session> = {}): Session {
   return {

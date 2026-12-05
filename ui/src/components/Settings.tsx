@@ -26,6 +26,7 @@ interface SettingsProps {
   onOfficeChange?: (office: OfficePrefs) => void;
   onClose: () => void;
   onUsage: () => void;
+  onSetup?: () => void;
 }
 
 interface SwitchProps {
@@ -83,7 +84,7 @@ function sameSettings(a: ServerSettings, b: ServerSettings) {
 }
 
 export function Settings({ settings, connected, roles = [], sound, onSoundChange, office = DEFAULT_OFFICE_PREFS, onOfficeChange,
-  onClose, onUsage }: SettingsProps) {
+  onClose, onUsage, onSetup }: SettingsProps) {
   const t = useT();
   const pending = useRef<ServerSettings[]>([]);
   const latestSettings = useRef(connected ? settings : null);
@@ -269,6 +270,7 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
             </select>
           </div>
           <h5>{t('settings.integrations')}</h5>
+          <button type="button" className="btn" data-open-setup disabled={serverDisabled} onClick={onSetup}>{t('setup.again')}</button>
           <div className="opt">
             <label htmlFor="bridge">{t('settings.bridge')}<small>{t('settings.bridgeHint')}</small></label>
             <Switch id="bridge" label={t('settings.bridge')} value={fields.statuslineBridge} disabled={serverDisabled}

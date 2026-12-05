@@ -16,7 +16,7 @@ export interface OfficeLayoutState { layout: OfficeLayout | null; corrupt: boole
 export type CtlReply = ExternalSessionReplyMsg;
 type ServerCtlReply = Extract<ServerMsg, { type: 'ctlReply' }>;
 type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlExternalResume' | 'ctlExternalHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
-  | 'ctlModelList'
+  | 'ctlModelList' | 'ctlSetupDetect'
   | 'ctlWorkspaceList' | 'ctlWorkspaceRecent' | 'ctlWorkspaceAdd' | 'ctlWorkspaceRename' | 'ctlWorkspaceArchive'
   | 'ctlWorkspaceHistory' | 'ctlHistoryResume' | 'ctlRoleList' | 'ctlRoleSave' | 'ctlRoleDelete' | 'ctlRoleSpawn';
 type WorktreeRequestType = 'ctlAgentWorktreePreview' | 'ctlAgentWorktreeResolve';
@@ -494,6 +494,11 @@ export const resizeTerminal: CoreStore['resizeTerminal'] = (id, cols, rows) => a
 export const attachTerminal: CoreStore['attachTerminal'] = (id, sink) => appStore().attachTerminal(id, sink);
 export const send = (message: ClientMsg) => appStore().send(message);
 export const request = (message: CtlRequest) => appStore().request(message);
+export async function detectSetup() {
+  const reply = await request({ type: 'ctlSetupDetect' });
+  if (!reply.ok || !reply.setup) throw new Error('setup-unavailable');
+  return reply.setup;
+}
 export const requestWorktree = (message: WorktreeRequest) => appStore().request(message);
 export const requestLayout = (message: LayoutRequest) => appStore().request(message);
 export const loadOfficeLayout = (workspaceId: string) => appStore().loadOfficeLayout(workspaceId);

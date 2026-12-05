@@ -890,3 +890,9 @@ The first regression run failed 17 new cases covering all 12 findings and passed
 
 - Codex implemented CLI detection, fixed PTY setup launches and the onboarding settings migration on `v2` at base `43f65cc`. Changes are uncommitted by request. The Astra and Claude critical reviews are pending.
 - The four targeted test files failed first and then passed all 146 tests. Core and app Vitest passed 1,462 tests with six skipped. TypeScript passed. Tests used synthetic status output and a fake setup PTY. Screenshots do not apply to this core task.
+
+### 2026-12-05 — Phase 9 Task 5
+
+- Codex implemented the first-run wizard on `v2`, including Settings and New session entry points, inline install and login terminals, and three isolated screenshot scenes. Uncommitted by request. Independent review and visual review are pending.
+- The four targeted Vitest files failed before implementation. Screenshots and E2E were not run, as requested.
+- 2026-12-05 — phase 9 Task 4 review fixes (9 findings): fresh-db detection for `onboardingDone`, registry PATH refresh before detection, hard probe timeout + overall deadline, maxBuffer = failed, Codex signed-out needs explicit text, `compareVersions` padding, publish providers after detection, `stop()` aborts probes, restored test names. `npx vitest run core` green.

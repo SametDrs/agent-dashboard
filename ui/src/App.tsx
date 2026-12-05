@@ -19,6 +19,7 @@ import { WorkspaceBar } from './components/WorkspaceBar';
 import { WorkspaceHistory } from './components/WorkspaceHistory';
 import { canReviewWorktree, WorktreeReview } from './components/WorktreeReview';
 import { DockContext, type ApprovalReveal, type Dialog, type DockView } from './layout/DockContext';
+import { SetupWizard } from './components/setup/SetupWizard';
 import { DockHost, type DockHandle } from './layout/DockHost';
 import { createLayoutPersister } from './layout/persist';
 import { layoutOrigin, sameLayout, withLayoutOrigin } from './layout/persistable';
@@ -186,7 +187,9 @@ function AppBody() {
   const [selection, setSelection] = useState(loadSelection);
   const [requestedTab, setRequestedTab] = useState<RequestedTab | null>(null);
   const [now, setNow] = useState(Date.now);
-  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [requestedDialog, setDialog] = useState<Dialog | null>(null);
+  const firstRun = connected && snapshotEpoch > 0 && settings?.onboardingDone === false;
+  const dialog = firstRun ? null : requestedDialog;
   const [approvalToShow, setApprovalToShow] = useState<DockView['approvalToShow']>(null);
   const requestedApproval = useRef<DockView['approvalToShow']>(null);
   const pendingApprovalExists = useRef<(approval: NonNullable<DockView['approvalToShow']>) => boolean>(() => false);
@@ -705,7 +708,12 @@ function AppBody() {
   }
 
   // Settings, new session and usage render outside .app like the other modals, so .app is inert behind every one of them.
-  const appModalOpen = dialog?.type === 'settings' || dialog?.type === 'new' || dialog?.type === 'usage';
+  const setupOpen = firstRun || dialog?.type === 'setup';
+  const openSetup = () => {
+    if (dialog?.type === 'settings' || dialog?.type === 'new') changeDialog({ type: 'setup', origin: dialog });
+  };
+  const closeSetup = () => changeDialog(dialog?.type === 'setup' ? dialog.origin : null);
+  const appModalOpen = setupOpen || dialog?.type === 'settings' || dialog?.type === 'new' || dialog?.type === 'usage';
   useLayoutEffect(() => {
     const app = background.current;
     const history = historyBackground.current;
@@ -792,7 +800,7 @@ function AppBody() {
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (event.isComposing || event.defaultPrevented) return;
+      if (event.isComposing || event.defaultPrevented || setupOpen) return;
       if (confirmingResume) {
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -817,7 +825,7 @@ function AppBody() {
     }
     document.addEventListener('keydown', shortcut);
     return () => document.removeEventListener('keydown', shortcut);
-  }, [dialog, confirmingResume, cancelConfirmation]);
+  }, [dialog, confirmingResume, cancelConfirmation, setupOpen]);
 
   function updateSound(next: SoundSettings) {
     soundRef.current = next;
@@ -880,13 +888,18 @@ function AppBody() {
         onClose={closeDialog} externalActions={readerActions(terminalSession)} />}
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
-    {dialog?.type === 'settings' && <WorkspaceWorktreeContext.Provider value={workspace?.worktreeAvailable}>
+    {setupOpen && settings && <SetupWizard settings={settings} onClose={firstRun ? undefined : closeSetup}
+      onFinish={({ enabledProviders }) => {
+        send({ type: 'settings', settings: { ...settings, enabledProviders, onboardingDone: true } });
+        closeSetup();
+      }} />}
+    {!setupOpen && dialog?.type === 'settings' && <WorkspaceWorktreeContext.Provider value={workspace?.worktreeAvailable}>
       <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
         office={officePrefs} onOfficeChange={updateOfficePrefs}
-        roles={roles} onClose={closeDialog} onUsage={() => changeDialog({ type: 'usage' })} />
+        roles={roles} onClose={closeDialog} onSetup={openSetup} onUsage={() => changeDialog({ type: 'usage' })} />
     </WorkspaceWorktreeContext.Provider>}
     {dialog?.type === 'new' && <NewSession connected={connected} providers={providerInfo} enabledProviders={enabledProviders} initialCwd={dialog.initialCwd}
-      onClose={closeDialog} onSettings={openSettings} onCreated={selectSessionFromDialog} />}
+      onClose={closeDialog} onSettings={openSettings} onSetup={openSetup} onCreated={selectSessionFromDialog} />}
     {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
     {dialog?.type === 'role' && launcherParent && <RoleLauncher sessionId={dialog.sessionId} roles={roles} name={dialog.name} initialTask={dialog.task}
       disabled={!connected || launcherParent.handoffPending}
