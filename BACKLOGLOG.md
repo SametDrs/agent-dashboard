@@ -2,6 +2,11 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 7 Task 1: atlas + floor template
+
+- `scripts/gen-office-atlas.mjs` (`npm run office:atlas`, Node built-ins, deterministic bytes) writes `ui/src/office/assets/atlas.png` (240x368) + `atlas.json`; `atlas.ts` (`parseAtlas`), `floor.ts` (`floorTemplate`), `CREDITS`. Writer Codex Sol high; review Codex Astra medium runs in parallel with Task 2.
+- Tests: `npx vitest run ui/src/office` 7 passed; `npx tsc -b` clean; regeneration byte-identical. Atlas checked visually (4x).
+
 ## 2026-12-05 — Phase 7 plan
 
 - Plan `docs/superpowers/plans/2026-12-05-v2-phase7-office-scene.md` written by Claude (6 tasks: atlas + floor template, actors + seat rules, pathfinding + sim, office panel, floor strip + workspace sync, e2e + docs). Renderer only; no core/DB change in this phase (floor layouts derive from the template; saved layouts are phase 8).
