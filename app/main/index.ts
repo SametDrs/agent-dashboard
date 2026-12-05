@@ -1,11 +1,11 @@
 import { app, dialog, ipcMain, nativeTheme, type BrowserWindow } from 'electron';
-import { handleSetTheme, readThemePref, THEME_CHANNEL, THEME_FILE, windowBackground, writeThemePref } from './theme';
+import { createThemeSaver, handleSetTheme, isAppUrl, readThemePref, watchSystemTheme, THEME_CHANNEL, THEME_FILE, windowBackground } from './theme';
 import path from 'node:path';
 import { APP_NAME } from '../../shared/appInfo';
 import { startCore, type CoreHandle } from './coreProcess';
 import { handlePickFolder, PICK_FOLDER_CHANNEL } from './pickFolder';
 import { closeWindowForQuit } from './quitWindow';
-import { connectWindow, createWindow, notifyDisconnected } from './window';
+import { connectWindow, createWindow, devRendererUrl, notifyDisconnected } from './window';
 
 app.setName(APP_NAME);
 // AGENT_DASHBOARD_USER_DATA lets tests and smoke checks use a throwaway profile (unpackaged builds only).
@@ -18,6 +18,7 @@ let win: BrowserWindow | undefined;
 let quitting = false;
 let closingWindow = false;
 let readyToQuit = false;
+let themeSaver: ReturnType<typeof createThemeSaver> | undefined;
 /** Aborting stops a core that is still starting (before-quit during startup). */
 const startAbort = new AbortController();
 
@@ -41,6 +42,7 @@ if (!app.requestSingleInstanceLock()) {
     if (!core) startAbort.abort();
     void closeWindowForQuit(liveWindow(), { allowClose: () => { closingWindow = true; } })
       .catch(error => console.error('window close failed:', error))
+      .then(() => themeSaver?.flush())
       .then(() => starting ?? core)
       .then(handle => handle?.shutdown())
       .catch(error => console.error('shutdown failed:', error))
@@ -69,13 +71,17 @@ if (!app.requestSingleInstanceLock()) {
     const themeFile = path.join(app.getPath('userData'), THEME_FILE);
     const themePref = readThemePref(themeFile);
     nativeTheme.themeSource = themePref;
+    const saver = createThemeSaver(themeFile, 250);
+    themeSaver = saver;
+    const devUrl = devRendererUrl();
     ipcMain.handle(THEME_CHANNEL, (event, value: unknown) => {
-      handleSetTheme(event, liveWindow(), value, { nativeTheme, save: pref => writeThemePref(themeFile, pref) });
+      handleSetTheme(event, liveWindow(), value, { nativeTheme, save: pref => saver.save(pref), isAppUrl: url => isAppUrl(url, devUrl) });
     });
     core = await starting;
     if (!core || quitting) return;
     console.log('core ready');
     win = createWindow(() => core, { backgroundColor: windowBackground(themePref, nativeTheme.shouldUseDarkColors) });
+    watchSystemTheme(win, nativeTheme);
     win.on('close', event => {
       if (closingWindow) return;
       event.preventDefault();

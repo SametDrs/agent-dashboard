@@ -6,7 +6,7 @@ import type { CoreHandle } from './coreProcess';
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /** The electron-vite dev server URL, honoured only in unpackaged builds and only on loopback http. */
-function devRendererUrl(): string | undefined {
+export function devRendererUrl(): string | undefined {
   if (app.isPackaged) return undefined;
   const raw = process.env['ELECTRON_RENDERER_URL'];
   if (!raw) return undefined;
