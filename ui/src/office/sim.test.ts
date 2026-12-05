@@ -72,7 +72,7 @@ describe('OfficeSim', () => {
 
   it('faces the first route step before ticking', () => {
     const corridor: FloorMap = {
-      cols: 2, rows: 1, tiles: ['floor', 'floor'], desks: [], furniture: [],
+      cols: 2, rows: 1, tiles: ['floor', 'floor'], desks: [], furniture: [], paint: [],
       door: { x: 0, y: 0 }, waiting: [{ x: 1, y: 0 }], lounge: [],
     };
     const sim = new OfficeSim(corridor, 1);
@@ -82,7 +82,7 @@ describe('OfficeSim', () => {
 
   it('reports the next lounge trip and wander while the floor is still', () => {
     const corridor: FloorMap = {
-      cols: 4, rows: 1, tiles: ['floor', 'floor', 'floor', 'floor'], desks: [], furniture: [],
+      cols: 4, rows: 1, tiles: ['floor', 'floor', 'floor', 'floor'], desks: [], furniture: [], paint: [],
       door: { x: 0, y: 0 }, waiting: [{ x: 1, y: 0 }], lounge: [{ x: 2, y: 0 }, { x: 3, y: 0 }],
     };
     const sim = new OfficeSim(corridor, 1);
@@ -104,7 +104,7 @@ describe('OfficeSim', () => {
     const corridor: FloorMap = {
       cols: 5, rows: 2,
       tiles: ['floor', 'floor', 'blocked', 'blocked', 'floor', 'floor', 'floor', 'floor', 'floor', 'floor'],
-      desks: [{ ...desk, x: 2, y: 0, seat: { x: 2, y: 1 } }], furniture: [],
+      desks: [{ ...desk, x: 2, y: 0, seat: { x: 2, y: 1 }, monitor: { x: 2, y: 0 } }], furniture: [], paint: [],
       door: { x: 0, y: 0 }, waiting: [{ x: 3, y: 1 }], lounge: [],
     };
     const sim = new OfficeSim(corridor, 1);
@@ -239,7 +239,7 @@ describe('OfficeSim', () => {
 
   it('assigns a newly available tile to an actor whose index exceeds capacity', () => {
     const corridor: FloorMap = {
-      cols: 4, rows: 1, tiles: ['floor', 'floor', 'floor', 'floor'], desks: [], furniture: [],
+      cols: 4, rows: 1, tiles: ['floor', 'floor', 'floor', 'floor'], desks: [], furniture: [], paint: [],
       door: { x: 0, y: 0 }, waiting: [{ x: 1, y: 0 }], lounge: [],
     };
     const sim = new OfficeSim(corridor, 1);
@@ -281,6 +281,51 @@ describe('OfficeSim', () => {
     sim.update([actor('root', { mood: 'approval' })]);
     expect(sim.tick(50)).toBe(true);
     expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), mood: 'approval', frame: 'type0' });
+  });
+
+  it('seated actor faces the desk and uses matching typing frames', () => {
+    // Row 0: door + corridor; row 1: a seat for each facing with its solid desk tile beside it.
+    const tiles: TileKind[] = [
+      'floor', 'floor', 'floor', 'floor', 'floor', 'floor', 'floor', 'floor',
+      'floor', 'floor', 'floor', 'floor', 'floor', 'floor', 'floor', 'floor',
+      'floor', 'blocked', 'floor', 'blocked', 'blocked', 'floor', 'floor', 'floor',
+    ];
+    const seated = (id: string, seat: { x: number; y: number }, facing: 'up' | 'down' | 'left' | 'right',
+      monitor: { x: number; y: number }) => ({ id, kind: 'spare' as const, x: monitor.x, y: monitor.y, seat, facing, monitor });
+    const room: FloorMap = {
+      cols: 8, rows: 3, tiles, paint: [], furniture: [], lounge: [], waiting: [{ x: 7, y: 0 }], door: { x: 0, y: 0 },
+      desks: [
+        seated('down', { x: 1, y: 1 }, 'down', { x: 1, y: 2 }),
+        seated('right', { x: 2, y: 2 }, 'right', { x: 3, y: 2 }),
+        seated('left', { x: 5, y: 2 }, 'left', { x: 4, y: 2 }),
+        seated('up', { x: 6, y: 1 }, 'up', { x: 6, y: 0 }),
+      ],
+    };
+    const sim = new OfficeSim(room, 1);
+    sim.update(['a', 'b', 'c', 'd'].map(id => actor(id, { kind: 'role', roleId: id })));
+    runFor(sim, 10_000);
+    const byDesk = new Map(sim.view().map(view => [view.deskId, view]));
+    expect(byDesk.get('down')).toMatchObject({ facing: 'down', frame: expect.stringMatching(/^typeDown[01]$/) });
+    expect(byDesk.get('right')).toMatchObject({ facing: 'right', frame: expect.stringMatching(/^typeSide[01]$/) });
+    expect(byDesk.get('left')).toMatchObject({ facing: 'left', frame: expect.stringMatching(/^typeSide[01]$/) });
+    expect(byDesk.get('up')).toMatchObject({ facing: 'up', frame: expect.stringMatching(/^type[01]$/) });
+
+    sim.update(['a', 'b', 'c', 'd'].map(id => actor(id, { kind: 'role', roleId: id, mood: 'error' })));
+    runFor(sim, 1_000);
+    const still = new Map(sim.view().map(view => [view.deskId, view.frame]));
+    expect([still.get('down'), still.get('right'), still.get('left'), still.get('up')])
+      .toEqual(['typeDown0', 'typeSide0', 'typeSide0', 'type0']);
+  });
+
+  it('empty lounge keeps idle actors seated', () => {
+    const noLounge: FloorMap = { ...floor, lounge: [] };
+    const sim = new OfficeSim(noLounge, 1);
+    sim.update([actor('root')]);
+    runFor(sim, 10_000);
+    sim.update([actor('root', { mood: 'idle' })]);
+    runFor(sim, 20_000);
+    expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), facing: 'up', frame: 'type0' });
+    expect(sim.nextEventIn()).toBeNull();
   });
 
   it('same seed gives the same wander path with different tick batches', () => {

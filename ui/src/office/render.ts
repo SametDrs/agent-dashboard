@@ -15,7 +15,11 @@ function bubble(actor: ActorView): Rect {
 }
 
 function monitor(desk: FloorMap['desks'][number]): Rect {
-  return { x: desk.seat.x * tile, y: desk.y * tile + 1, w: tile, h: tile };
+  return { x: desk.monitor.x * tile, y: desk.monitor.y * tile + (desk.facing === 'up' ? 1 : 0), w: tile, h: tile };
+}
+
+function tileRect({ x, y }: { x: number; y: number }): Rect {
+  return { x: x * tile, y: y * tile, w: tile, h: tile };
 }
 
 function backingRect({ x, y, w, h }: Rect, scale: number): Rect {
@@ -44,9 +48,15 @@ export function drawScene(ctx: CanvasRenderingContext2D, atlas: { image: CanvasI
     if (flip) ctx.restore();
   }
 
-  floor.tiles.forEach((kind, i) => sprite(kind === 'wall' ? sprites.wall : sprites.floor,
-    i % floor.cols * tile, Math.floor(i / floor.cols) * tile));
-  for (const item of floor.furniture) sprite(sprites[item.sprite], item.x * tile, item.y * tile);
+  floor.tiles.forEach((kind, i) => {
+    const painted = Object.hasOwn(sprites, floor.paint[i] ?? '') ? sprites[floor.paint[i]] : undefined;
+    sprite(painted ?? (kind === 'wall' ? sprites.wall : sprites.floor), i % floor.cols * tile, Math.floor(i / floor.cols) * tile);
+  });
+  for (const layer of ['floor', 'object'] as const) {
+    for (const item of floor.furniture) {
+      if (item.layer === layer && Object.hasOwn(sprites, item.sprite)) sprite(sprites[item.sprite], item.x * tile, item.y * tile);
+    }
+  }
   const activeDesks = new Set(actors.filter(actor => actor.deskId && !actor.leaving &&
     (actor.mood === 'work' || actor.mood === 'approval')).map(actor => actor.deskId));
   for (const desk of floor.desks) {
@@ -62,7 +72,8 @@ export function drawScene(ctx: CanvasRenderingContext2D, atlas: { image: CanvasI
       const highlight = backingRect({ x, y: y + 2 * tile - 3, w: tile, h: 3 }, scale);
       ctx.fillRect(highlight.x, highlight.y, highlight.w, highlight.h);
     }
-    sprite(characters[actor.appearance][actor.frame], x, y, actor.facing === 'left' && actor.frame.startsWith('walkSide'));
+    const side = actor.frame.startsWith('walkSide') || actor.frame.startsWith('typeSide');
+    sprite(characters[actor.appearance][actor.frame], x, y, actor.facing === 'left' && side);
   }
   for (const actor of sorted) {
     if (actor.leaving) continue;
@@ -83,7 +94,8 @@ export function hitTest(floor: FloorMap, actors: ActorView[], px: number, py: nu
   if (approving) return { actorId: approving.id, part: 'bubble' };
   const actor = frontFirst.find(actor => contains(body(actor)));
   if (actor) return { actorId: actor.id, part: 'body' };
-  const desk = floor.desks.find(desk => contains({ x: desk.x * tile, y: desk.y * tile, w: 2 * tile, h: tile }) ||
-    contains(monitor(desk)));
+  // The monitor tile, the visible monitor and the seat (the chair is part of the desk sprite).
+  const desk = floor.desks.find(desk => contains(tileRect(desk.monitor)) || contains(monitor(desk)) ||
+    contains(tileRect(desk.seat)));
   return desk ? { deskId: desk.id } : null;
 }

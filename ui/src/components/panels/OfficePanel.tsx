@@ -6,7 +6,8 @@ import { useDockView, usePanelVisible } from '../../layout/DockContext';
 import { deriveActors, type OfficeActor } from '../../office/actors';
 import { parseAtlas, type AtlasDef } from '../../office/atlas';
 import atlasJson from '../../office/assets/atlas.json';
-import { floorTemplate, type FloorMap } from '../../office/floor';
+import { bundledCatalog, type FloorMap } from '../../office/floor';
+import { buildFloor, templateLayout } from '../../office/layout';
 import { FloorStrip, type OfficeFloor } from '../../office/FloorStrip';
 import { drawScene, hitTest } from '../../office/render';
 import { OfficeSim, type ActorView } from '../../office/sim';
@@ -55,12 +56,9 @@ function useAtlas() {
   return { atlas, failed };
 }
 
-function sameDesks(a: FloorMap, b: FloorMap) {
-  return a === b || (a.cols === b.cols && a.rows === b.rows && a.desks.length === b.desks.length && a.desks.every((desk, i) => {
-    const next = b.desks[i];
-    return desk.id === next.id && desk.x === next.x && desk.y === next.y &&
-      desk.seat.x === next.seat.x && desk.seat.y === next.seat.y;
-  }));
+/** Built floors are plain data; an equal rebuild keeps the running sim and its seated actors. */
+function sameFloor(a: FloorMap, b: FloorMap) {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
 function sameActors(a: OfficeActor[], b: OfficeActor[]) {
@@ -248,14 +246,31 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
 
 export function OfficePanel() {
   const t = useT();
-  const { office, officeFloorId, officeElevator, pickFloor, workspaces, limitCards, openApproval, pickSession, changeDialog } = useDockView();
+  const { office, officeFloorId, officeElevator, pickFloor, workspaces, limitCards, openApproval, pickSession, changeDialog,
+    snapshotEpoch } = useDockView();
   const visible = usePanelVisible('office');
   const providerSettings = limitCards.enabledProviders;
   const enabled = useMemo(() => providers.filter(provider => providerSettings?.[provider] !== false), [providerSettings]);
-  const template = useMemo(() => floorTemplate({ providers: enabled, roleIds: office.roles.map(role => role.id) }), [enabled, office.roles]);
-  const [floor, setFloor] = useState(template);
-  if (!sameDesks(floor, template)) setFloor(template);
-  const allActors = useMemo(() => deriveActors({ ...office, appearances, enabledProviders: new Set(enabled) }), [office, enabled]);
+  const roleIds = useMemo(() => office.roles.map(role => role.id), [office.roles]);
+  const floorId = workspaces.some(workspace => workspace.id === officeFloorId && !workspace.archived) ? officeFloorId : null;
+  const stored = floorId === null ? undefined : office.layouts[floorId];
+  const template = useMemo(() => templateLayout({ providers: enabled, roleIds }, bundledCatalog), [enabled, roleIds]);
+  const layout = stored?.layout ?? template;
+  const built = useMemo(() => buildFloor(layout, bundledCatalog, { providers: enabled, roleIds }), [layout, enabled, roleIds]);
+  const [floor, setFloor] = useState(built);
+  if (!sameFloor(floor, built)) setFloor(built);
+  const requested = useRef({ epoch: snapshotEpoch, floors: new Set<string>() });
+  const { loadOfficeLayout } = office;
+  useEffect(() => {
+    // A snapshot clears the cache, so each floor is asked once per snapshot.
+    if (requested.current.epoch !== snapshotEpoch) requested.current = { epoch: snapshotEpoch, floors: new Set() };
+    if (floorId === null || stored || requested.current.floors.has(floorId)) return;
+    requested.current.floors.add(floorId);
+    void loadOfficeLayout(floorId);
+  }, [floorId, stored, snapshotEpoch, loadOfficeLayout]);
+  const overrides = layout.appearances;
+  const allActors = useMemo(() => deriveActors({ ...office, appearances, overrides, enabledProviders: new Set(enabled) }),
+    [office, enabled, overrides]);
   const floors = useMemo(() => {
     const open = workspaces.filter(workspace => !workspace.archived).map(({ id, name }): OfficeFloor =>
       ({ id, name, running: 0, approvals: 0 }));
@@ -442,6 +457,7 @@ export function OfficePanel() {
         onPointerLeave={event => { event.currentTarget.style.cursor = ''; scene.hover.current = null; scene.wake.current(); }} />
         </div>
       </div>
+      {stored?.corrupt && <p className="office-notice" role="status">{t('office.layoutCorrupt')}</p>}
       {scene.failed ? <p className="office-empty" role="alert">{t('office.atlasError')}</p>
         : !actors.length && !scene.hasDrawnActors && <p className="office-empty">{t(currentId === null ? 'office.noFloor' : 'office.empty')}</p>}
       {selection && drawerOpen && <section className="office-drawer" ref={drawer} role="dialog" aria-labelledby={heading}

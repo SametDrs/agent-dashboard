@@ -6,7 +6,7 @@ import { deriveActors } from './actors';
 const variants = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6'];
 const input: Parameters<typeof deriveActors>[0] = {
   sessions: [], runs: [], native: [], roles: [], appearances: ['p-claude', 'p-codex', 'p-agy', ...variants],
-  enabledProviders: new Set(['claude', 'codex', 'agy']),
+  enabledProviders: new Set(['claude', 'codex', 'agy']), overrides: {},
 };
 const root = controlledSession({ id: 'root', title: 'Root chat', workspaceId: 'parent-floor' });
 const run: AgentRunView = {
@@ -96,6 +96,18 @@ describe('deriveActors', () => {
     expect(fallback.find(actor => actor.id === root.id)?.appearance).toBe('p-claude');
     for (const actor of fallback.filter(actor => actor.kind !== 'main')) expect(variants).toContain(actor.appearance);
     expect(deriveActors({ ...scene, sessions: [child, root], appearances: [...input.appearances].reverse() })).toEqual(fallback);
+  });
+
+  it('floor appearance override wins over role appearance', () => {
+    const scene = { ...input, sessions: [root, child], runs: [run], roles: [role],
+      appearances: [...input.appearances, role.appearanceId!] };
+    const actors = deriveActors({ ...scene, overrides: { 'role:reviewer': 'a3', 'main:claude': 'a5' } });
+    expect(actors.find(actor => actor.id === child.id)?.appearance).toBe('a3');
+    expect(actors.find(actor => actor.id === root.id)?.appearance).toBe('a5');
+
+    const missing = deriveActors({ ...scene, overrides: { 'role:reviewer': 'not-in-atlas', 'main:claude': 'toString' } });
+    expect(missing.find(actor => actor.id === child.id)?.appearance).toBe(role.appearanceId);
+    expect(missing.find(actor => actor.id === root.id)?.appearance).toBe('p-claude');
   });
 
   it('disabled providers produce no actor', () => {

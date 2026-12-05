@@ -457,6 +457,7 @@ export const en = {
   'office.mood.error': 'Error',
   'office.terminalLater': 'Terminal will be available in a later phase.',
   'office.approval': 'Open approval',
+  'office.layoutCorrupt': 'The saved layout for this floor could not be read. Showing the default floor; saving a new layout replaces it.',
   'office.atlasError': 'The office artwork could not be loaded. Reopen the Office panel to try again.',
   'office.floors': 'Office floors',
   'office.floor.running': '{n} running',

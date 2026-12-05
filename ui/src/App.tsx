@@ -25,7 +25,7 @@ import { layoutOrigin, sameLayout, withLayoutOrigin } from './layout/persistable
 import type { PanelId } from './layout/panels';
 import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
 import { loadOfficePrefs, saveOfficePrefs, type OfficePrefs } from './office/prefs';
-import { onEvent, onHandoffDone, requestLayout, send, useCore } from './coreStore';
+import { loadOfficeLayout, onEvent, onHandoffDone, requestLayout, resetOfficeLayout, saveOfficeLayout, send, useCore } from './coreStore';
 import { LanguageContext, useT } from './i18n';
 import type { MessageKey, T } from './i18n';
 import { eventMessage } from './i18n/eventText';
@@ -177,7 +177,7 @@ function AppBody() {
   const tRef = useRef(t);
   tRef.current = t;
   const { agents, sessions, limits, daily, settings, connected, snapshotEpoch, controlled, providers: providerInfo, workspaces,
-    roles: storedRoles, agentRuns, layouts, currentLayout, currentLayoutCorrupt } = useCore();
+    roles: storedRoles, agentRuns, layouts, currentLayout, currentLayoutCorrupt, officeLayouts } = useCore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [childId, setChildId] = useState<string | null>(null);
   const [showReader, setShowReader] = useState(false);
@@ -471,9 +471,9 @@ function AppBody() {
     return {
       sessions: visibleSessions, native,
       runs: agentRuns.filter(run => enabledProviders[run.provider] !== false),
-      roles: officeRoles,
+      roles: officeRoles, layouts: officeLayouts, loadOfficeLayout, saveOfficeLayout, resetOfficeLayout,
     };
-  }, [nativeChildren, links, visibleSessions, agentRuns, officeRoles, enabledProviders]);
+  }, [nativeChildren, links, visibleSessions, agentRuns, officeRoles, enabledProviders, officeLayouts]);
   const activeWorkspaces = useMemo(() => workspaces.filter(item => !item.archived), [workspaces]);
   const historyWorkspace = dialog?.type === 'history' ? activeWorkspaces.find(item => item.id === dialog.workspaceId) : undefined;
   const requestedSession = requestedTab?.type === 'session' ? controlled.find(item => item.id === requestedTab.id) : undefined;

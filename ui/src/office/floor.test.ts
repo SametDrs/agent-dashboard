@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Provider } from '@shared/types';
-import { floorTemplate, type FloorMap } from './floor';
-import atlasJson from './assets/atlas.json';
+import type { Rotation } from './atlas';
+import { bundledCatalog, floorTemplate, type FloorMap } from './floor';
+import { footprint } from './furniture';
 
 const providers: Provider[] = ['codex', 'claude', 'agy'];
 const roleIds = ['reviewer', 'builder'];
@@ -96,18 +97,18 @@ describe('floorTemplate', () => {
     }
   });
 
-  it.each(['desk', 'sofa', 'table', 'plant'] as const)('blocks every tile in the %s footprint', sprite => {
+  it.each(['desk', 'sofa', 'table', 'plant'] as const)('blocks every solid tile in the %s footprint', kind => {
     const floor = floorTemplate(input);
-    const { w, h } = atlasJson.sprites[sprite];
-    const pieces = floor.furniture.filter(piece => piece.sprite === sprite);
+    const def = bundledCatalog.furniture[kind];
+    const rotations = Object.entries(def.sprites).map(([rot, sprite]) => [sprite, Number(rot) as Rotation] as const);
+    const pieces = floor.furniture.filter(piece => rotations.some(([sprite]) => sprite === piece.sprite));
     expect(pieces.length).toBeGreaterThan(0);
     for (const piece of pieces) {
-      for (let y = piece.y; y < piece.y + Math.ceil(h / atlasJson.tile); y++) {
-        for (let x = piece.x; x < piece.x + Math.ceil(w / atlasJson.tile); x++) {
-          expect(floor.tiles[y * floor.cols + x]).toBe('blocked');
-          expect(floor.lounge).not.toContainEqual({ x, y });
-          expect(floor.waiting).not.toContainEqual({ x, y });
-        }
+      const rot = rotations.find(([sprite]) => sprite === piece.sprite)![1];
+      for (const { x, y } of footprint(def, { x: piece.x, y: piece.y, rot }).solid) {
+        expect(floor.tiles[y * floor.cols + x]).toBe('blocked');
+        expect(floor.lounge).not.toContainEqual({ x, y });
+        expect(floor.waiting).not.toContainEqual({ x, y });
       }
     }
   });

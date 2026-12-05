@@ -459,6 +459,7 @@ export const tr: Record<MessageKey, string> = {
   'office.mood.error': 'Hata',
   'office.terminalLater': 'Terminal daha sonraki bir aşamada kullanılabilir olacak.',
   'office.approval': 'Onayı aç',
+  'office.layoutCorrupt': 'Bu katın kayıtlı yerleşimi okunamadı. Varsayılan kat gösteriliyor; yeni bir yerleşim kaydetmek onu değiştirir.',
   'office.atlasError': 'Ofis görselleri yüklenemedi. Yeniden denemek için Ofis panelini kapatıp açın.',
   'office.floors': 'Ofis katları',
   'office.floor.running': '{n} çalışıyor',

@@ -539,3 +539,33 @@ test('external hand-off tracks the accepted reader target and matches completion
   t.receive(completion);
   expect(done).toHaveBeenCalledExactlyOnceWith(completion);
 });
+
+test('office layouts load per floor, follow broadcasts and clear on snapshot', async () => {
+  const { t, store } = connected();
+  const layout = { v: 1 as const, cols: 16, rows: 12, tiles: 'f'.repeat(192), palette: ['woodWarm'], paint: Array(192).fill(0),
+    furniture: [], appearances: {} };
+  const reply = (index: number, msg: Record<string, unknown>) => {
+    const sent = t.sent[index];
+    if (sent.type !== 'ctlOfficeGet') throw new Error('Expected an office get');
+    t.receive({ type: 'ctlReply', requestId: sent.requestId, ...msg } as ServerMsg);
+  };
+
+  const saved = store.loadOfficeLayout('a');
+  expect(t.sent[0]).toMatchObject({ type: 'ctlOfficeGet', workspaceId: 'a' });
+  reply(0, { ok: true, officeLayout: layout });
+  await saved;
+  const corrupt = store.loadOfficeLayout('b');
+  reply(1, { ok: false, error: 'office-layout-corrupt' });
+  await corrupt;
+  const failed = store.loadOfficeLayout('c');
+  reply(2, { ok: false, error: 'office-storage-failed' });
+  await failed;
+  expect(store.getSnapshot().officeLayouts).toEqual({ a: { layout, corrupt: false }, b: { layout: null, corrupt: true } });
+
+  t.receive({ type: 'officeLayout', workspaceId: 'b', layout });
+  expect(store.getSnapshot().officeLayouts.b).toEqual({ layout, corrupt: false });
+  t.receive({ type: 'officeLayout', workspaceId: 'a', layout: null });
+  expect(store.getSnapshot().officeLayouts.a).toEqual({ layout: null, corrupt: false });
+  t.receive(snapshot);
+  expect(store.getSnapshot().officeLayouts).toEqual({});
+});

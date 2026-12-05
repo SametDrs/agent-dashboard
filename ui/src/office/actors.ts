@@ -46,13 +46,15 @@ function fallbackAppearance(id: string, keys: string[]): string {
   return keys[hash % keys.length];
 }
 
-export function deriveActors({ sessions, runs, native, roles, appearances, enabledProviders }: {
+/** Appearance precedence: floor override (`main:<provider>` / `role:<roleId>`) > role.appearanceId > default. */
+export function deriveActors({ sessions, runs, native, roles, appearances, enabledProviders, overrides }: {
   sessions: ControlledSession[];
   runs: AgentRunView[];
   native: { agent: Agent; parentSessionId: string }[];
   roles: RoleView[];
   appearances: string[];
   enabledProviders: ReadonlySet<Provider>;
+  overrides: Record<string, string>;
 }): OfficeActor[] {
   if (appearances.length === 0) return [];
   const sessionsById = new Map(sessions.map(session => [session.id, session]));
@@ -81,13 +83,16 @@ export function deriveActors({ sessions, runs, native, roles, appearances, enabl
     const providerAppearance = `p-${session.provider}`;
     const defaultAppearance = kind === 'main' && atlasKeys.has(providerAppearance)
       ? providerAppearance : fallbackAppearance(session.id, fallbackKeys);
+    const overrideKey = kind === 'main' ? `main:${session.provider}` : roleId === null ? null : `role:${roleId}`;
+    const override = overrideKey !== null && Object.hasOwn(overrides, overrideKey) ? overrides[overrideKey] : undefined;
     const approval = oldestApproval(session);
     const actor: OfficeActor = {
       id: session.id, kind, provider: session.provider, workspaceId, roleId, parentId,
       label: run?.role || session.title || session.provider,
       mood: approval ? 'approval' : sessionMoods[session.status],
       sessionId: session.id, agentId, approval,
-      appearance: customAppearance && atlasKeys.has(customAppearance) ? customAppearance : defaultAppearance,
+      appearance: override && atlasKeys.has(override) ? override
+        : customAppearance && atlasKeys.has(customAppearance) ? customAppearance : defaultAppearance,
     };
     actors.push({ actor, createdAt: session.createdAt });
     sessionActors.set(session.id, actor);

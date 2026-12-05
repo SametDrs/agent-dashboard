@@ -2,13 +2,16 @@ import { useSyncExternalStore } from 'react';
 import { DEFAULT_SETTINGS, migrateProjectsRoot, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type {
   Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, ExternalSessionReplyMsg, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
-  AgentRunView, CurrentLayout, HandoffDoneMsg, LayoutReplyMsg, LayoutStorageError, LayoutView, OfficeReplyMsg, RoleView, Workspace, WorktreeReplyMsg,
+  AgentRunView, CurrentLayout, HandoffDoneMsg, LayoutReplyMsg, LayoutStorageError, LayoutView, OfficeLayout, OfficeReplyMsg, RoleView, Workspace,
+  WorktreeReplyMsg,
 } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
 type TerminalMessage = Extract<ServerMsg, { type: 'conv' | 'diff' }>;
 /** Timeline of one subscribed controlled session. */
 export interface ChatState { items: ChatItem[]; hasMore: boolean; delta: string }
+/** A floor's saved office layout; `layout: null` means the template. */
+export interface OfficeLayoutState { layout: OfficeLayout | null; corrupt: boolean }
 export type CtlReply = ExternalSessionReplyMsg;
 type ServerCtlReply = Extract<ServerMsg, { type: 'ctlReply' }>;
 type RequestType = 'ctlCreate' | 'ctlHandoff' | 'ctlExternalResume' | 'ctlExternalHandoff' | 'ctlSend' | 'ctlApprove' | 'ctlInterrupt' | 'ctlEnd' | 'ctlRestart' | 'ctlSet'
@@ -38,6 +41,8 @@ export interface DashState {
   layouts: LayoutView[];
   currentLayout: CurrentLayout | null;
   currentLayoutCorrupt: boolean;
+  /** Per workspace id; a missing key means not loaded yet. Cleared on snapshot. */
+  officeLayouts: Record<string, OfficeLayoutState>;
   /** Filled only for sessions the UI subscribed to (chatSubscribe). */
   chat: Record<string, ChatState>;
   connected: boolean;
@@ -64,6 +69,7 @@ export const initialDashState: DashState = {
   layouts: [],
   currentLayout: null,
   currentLayoutCorrupt: false,
+  officeLayouts: {},
   chat: {},
   connected: false,
   snapshotEpoch: 0,
@@ -134,6 +140,8 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
       return { ...state, roles: message.roles };
     case 'layouts':
       return { ...state, layouts: message.layouts };
+    case 'officeLayout':
+      return { ...state, officeLayouts: { ...state.officeLayouts, [message.workspaceId]: { layout: message.layout, corrupt: false } } };
     case 'agentRun':
       return { ...state, agentRuns: upsert(state.agentRuns, message.agent) };
     case 'ctl':
@@ -267,7 +275,11 @@ export function createCoreStore(transport: Transport) {
     if (state.connected) publish({ ...state, connected: false });
   }
 
-  return {
+  function setOfficeLayout(workspaceId: string, entry: OfficeLayoutState) {
+    publish({ ...state, officeLayouts: { ...state.officeLayouts, [workspaceId]: entry } });
+  }
+
+  const store = {
     getSnapshot: () => state,
     subscribe(notify: () => void) {
       subscribers.add(notify);
@@ -326,6 +338,26 @@ export function createCoreStore(transport: Transport) {
         transport.send({ ...message, requestId });
       });
     },
+    /** Fetches a floor's layout into `officeLayouts`. Errors other than a corrupt row leave it unloaded. */
+    async loadOfficeLayout(workspaceId: string): Promise<void> {
+      try {
+        const reply = await store.request({ type: 'ctlOfficeGet', workspaceId });
+        if (reply.ok) setOfficeLayout(workspaceId, { layout: reply.officeLayout ?? null, corrupt: false });
+        else if (reply.error === 'office-layout-corrupt') setOfficeLayout(workspaceId, { layout: null, corrupt: true });
+      } catch {
+        // Disconnected or timed out: the next snapshot clears the cache and the panel asks again.
+      }
+    },
+    async saveOfficeLayout(workspaceId: string, layout: OfficeLayout): Promise<OfficeReplyMsg> {
+      const reply = await store.request({ type: 'ctlOfficeSave', workspaceId, layout });
+      if (reply.ok) setOfficeLayout(workspaceId, { layout, corrupt: false });
+      return reply;
+    },
+    async resetOfficeLayout(workspaceId: string): Promise<OfficeReplyMsg> {
+      const reply = await store.request({ type: 'ctlOfficeReset', workspaceId });
+      if (reply.ok) setOfficeLayout(workspaceId, { layout: null, corrupt: false });
+      return reply;
+    },
     onEvent(notify: (event: DashEvent, state: DashState) => void) {
       events.add(notify);
       return () => { events.delete(notify); };
@@ -340,6 +372,7 @@ export function createCoreStore(transport: Transport) {
       return () => { handoffs.delete(notify); };
     },
   };
+  return store;
 }
 
 // Without the preload bridge the UI stays disconnected instead of crashing.
@@ -354,6 +387,9 @@ export const send = (message: ClientMsg) => appStore().send(message);
 export const request = (message: CtlRequest) => appStore().request(message);
 export const requestWorktree = (message: WorktreeRequest) => appStore().request(message);
 export const requestLayout = (message: LayoutRequest) => appStore().request(message);
+export const loadOfficeLayout = (workspaceId: string) => appStore().loadOfficeLayout(workspaceId);
+export const saveOfficeLayout = (workspaceId: string, layout: OfficeLayout) => appStore().saveOfficeLayout(workspaceId, layout);
+export const resetOfficeLayout = (workspaceId: string) => appStore().resetOfficeLayout(workspaceId);
 export const onEvent: CoreStore['onEvent'] = notify => appStore().onEvent(notify);
 export const onTerminal: CoreStore['onTerminal'] = notify => appStore().onTerminal(notify);
 export const onHandoffDone: CoreStore['onHandoffDone'] = notify => appStore().onHandoffDone(notify);

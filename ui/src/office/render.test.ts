@@ -42,7 +42,7 @@ describe('office renderer', () => {
       const x = desk.seat.x * 16;
       const y = desk.seat.y * 16;
       expect(view).toMatchObject({ x, y, facing: 'up' });
-      expect(draws(def.sprites.chair).some(call => call[5] === x * 2 && call[6] === y * 2)).toBe(true);
+      expect(draws(def.sprites.desk0).some(call => call[5] === desk.x * 32 && call[6] === desk.y * 32)).toBe(true);
       const monitor = draws(def.sprites.monitorOn).find(call => call[5] === x * 2);
       expect(monitor?.[6]).toBeGreaterThanOrEqual(desk.y * 32);
       const frames = def.characters[view.appearance];
@@ -70,12 +70,36 @@ describe('office renderer', () => {
   it('draws floor before furniture before actors, actors sorted by y', () => {
     const { ctx, calls, sources } = record([actor('front', { y: 80 }), actor('back', { y: 64 })]);
     const source = ({ x, y }: { x: number; y: number }) => [x, y];
-    expect(sources.slice(0, floor.cols * floor.rows)).toContainEqual(source(def.sprites.floor));
-    expect(sources.findIndex(rect => rect.toString() === source(def.sprites.desk).toString())).toBeGreaterThanOrEqual(floor.cols * floor.rows);
+    expect(sources.slice(0, floor.cols * floor.rows)).toContainEqual(source(def.sprites['paint:woodWarm']));
+    expect(sources.findIndex(rect => rect.toString() === source(def.sprites.desk0).toString())).toBeGreaterThanOrEqual(floor.cols * floor.rows);
     expect(sources.slice(-2)).toEqual([source(def.characters['p-claude'].idle), source(def.characters['p-claude'].idle)]);
     expect(calls.at(-2)?.[6]).toBeLessThan(calls.at(-1)?.[6]);
     expect(calls.at(-1)?.slice(7)).toEqual([32, 64]);
     expect(ctx.imageSmoothingEnabled).toBe(false);
+  });
+
+  it('tiles are drawn with their paint sprite', () => {
+    const paint = floor.paint.map((sprite, i) => i === floor.cols + 1 ? 'paint:carpetGreen' : i === 1 ? 'paint:wallBrick' : sprite);
+    const drawImage = vi.fn();
+    const ctx = { drawImage, clearRect: vi.fn() } as unknown as CanvasRenderingContext2D;
+    drawScene(ctx, atlas, { ...floor, paint }, [], { scale: 1, frame: 0, hoverId: null });
+    const tiles = drawImage.mock.calls.slice(0, floor.cols * floor.rows);
+    const at = (i: number) => tiles.find(call => call[5] === i % floor.cols * 16 && call[6] === Math.floor(i / floor.cols) * 16)!;
+    expect(at(floor.cols + 1).slice(1, 3)).toEqual([def.sprites['paint:carpetGreen'].x, def.sprites['paint:carpetGreen'].y]);
+    expect(at(1).slice(1, 3)).toEqual([def.sprites['paint:wallBrick'].x, def.sprites['paint:wallBrick'].y]);
+    expect(at(0).slice(1, 3)).toEqual([def.sprites['paint:wallCream'].x, def.sprites['paint:wallCream'].y]);
+  });
+
+  it('floor-layer furniture is drawn before object-layer', () => {
+    const furniture = [
+      { id: 'plant', sprite: 'plant', x: 3, y: 3, layer: 'object' as const },
+      { id: 'rug', sprite: 'rug', x: 2, y: 2, layer: 'floor' as const },
+    ];
+    const drawImage = vi.fn();
+    const ctx = { drawImage, clearRect: vi.fn() } as unknown as CanvasRenderingContext2D;
+    drawScene(ctx, atlas, { ...floor, furniture, desks: [] }, [], { scale: 1, frame: 0, hoverId: null });
+    const order = drawImage.mock.calls.slice(floor.cols * floor.rows).map(([, x, y]) => `${x},${y}`);
+    expect(order).toEqual([`${def.sprites.rug.x},${def.sprites.rug.y}`, `${def.sprites.plant.x},${def.sprites.plant.y}`]);
   });
 
   it('draws a bubble only for an active approval', () => {

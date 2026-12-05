@@ -27,6 +27,10 @@ const walkFrames = {
   down: ['walkDown0', 'walkDown1'], up: ['walkUp0', 'walkUp1'],
   left: ['walkSide0', 'walkSide1'], right: ['walkSide0', 'walkSide1'],
 } as const;
+const typeFrames = {
+  up: ['type0', 'type1'], down: ['typeDown0', 'typeDown1'],
+  left: ['typeSide0', 'typeSide1'], right: ['typeSide0', 'typeSide1'],
+} as const;
 
 function key({ x, y }: Point): string {
   return `${x},${y}`;
@@ -60,6 +64,11 @@ function search(floor: FloorMap, starts: Point[], blocked?: Set<string>, goal?: 
     }
   }
   return { points, previous };
+}
+
+/** Walkable tiles reachable from the walkable start tiles, in BFS order (starts first). */
+export function reachable(floor: FloorMap, from: Point | Point[]): Point[] {
+  return search(floor, Array.isArray(from) ? [...from] : [from]).points;
 }
 
 /** Includes both endpoints. A blocked tile can be left if it is the starting tile. */
@@ -122,8 +131,8 @@ function direction(from: Point, to: Point): ActorView['facing'] {
 
 function frameFor(state: SimActor, facing: ActorView['facing']): CharFrame {
   if (moving(state)) return walkFrames[facing][Math.floor(state.walkMs / 150) % 2];
-  if (typing(state)) return Math.floor(state.typingMs / 250) % 2 === 0 ? 'type0' : 'type1';
-  return seated(state) ? 'type0' : 'idle';
+  if (typing(state)) return typeFrames[facing][Math.floor(state.typingMs / 250) % 2];
+  return seated(state) ? typeFrames[facing][0] : 'idle';
 }
 
 export class OfficeSim {
@@ -300,7 +309,8 @@ export class OfficeSim {
   view(): ActorView[] {
     return [...this.actors.values()].map(state => {
       const next = state.next ?? state.path[0];
-      const facing = next ? direction(state.tile, next) : seated(state) ? 'up' : state.facing;
+      const desk = state.seat.kind === 'desk' ? this.desks.get(state.seat.deskId) : undefined;
+      const facing = next ? direction(state.tile, next) : desk && seated(state) ? desk.facing : state.facing;
       return {
         id: state.actor.id, x: state.x, y: state.y, facing, frame: frameFor(state, facing),
         mood: state.actor.mood, leaving: state.leaving, appearance: state.actor.appearance,

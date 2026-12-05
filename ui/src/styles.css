@@ -375,6 +375,7 @@
   .office-viewport{display:flex;flex:1;min-width:0;min-height:0;overflow:auto}
   .office-scene{position:relative;flex:none;margin:auto;background:#201a16}
   .office-scene canvas{display:block;width:100%;height:100%;image-rendering:pixelated}
+  .office-notice{position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:1;max-width:85%;padding:6px 10px;border-radius:6px;background:#5a2f2bee;color:#fff0cd;text-align:center;pointer-events:none}
   .office-empty{position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:max-content;max-width:85%;padding:8px 12px;border-radius:6px;background:#201a16ee;color:#fff0cd;text-align:center;pointer-events:none}
   .office-drawer{position:absolute;z-index:1;width:220px;max-width:calc(100% - 8px);max-height:100%;overflow:auto;padding:10px;border:1px solid #5f4d3e;border-radius:8px;background:#211b17;color:#f2e7d6;box-shadow:0 4px 16px #0007}
   .office-drawer header{display:flex;align-items:start;justify-content:space-between;gap:8px;overflow-wrap:anywhere}

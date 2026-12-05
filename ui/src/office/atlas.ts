@@ -133,10 +133,13 @@ function readFurniture(value: unknown, path: string, sprites: Record<string, unk
   }
 
   const result: FurnitureDef = { names, w, h, sprites: furnitureSprites, solid, layer: 'object' };
+  const isSolid = (x: number, y: number) => solid === 'all' || solid.some(tile => tile[0] === x && tile[1] === y);
+  const hasSolid = solid === 'all' || solid.length > 0;
   if (def.seat !== undefined) {
     const seat = readTile(def.seat, `${path}.seat`, w, h);
-    if (solid === 'all' || solid.some(([x, y]) => x === seat[0] && y === seat[1])) {
-      throw new Error(`The seat must not be a solid tile at ${path}.seat`);
+    if (isSolid(seat[0], seat[1])) throw new Error(`The seat must not be a solid tile at ${path}.seat`);
+    if (![[0, -1], [1, 0], [0, 1], [-1, 0]].some(([dx, dy]) => isSolid(seat[0] + dx, seat[1] + dy))) {
+      throw new Error(`The seat needs an edge-adjacent solid tile at ${path}.seat`);
     }
     result.seat = seat;
   }
@@ -154,6 +157,16 @@ function readFurniture(value: unknown, path: string, sprites: Record<string, unk
   }
   if (def.layer !== 'floor' && def.layer !== 'object') throw new Error(`Expected "floor" or "object" at ${path}.layer`);
   result.layer = def.layer;
+  if (result.mount === 'wall') {
+    if (hasSolid) throw new Error(`A wall-mounted item cannot have solid tiles at ${path}.solid`);
+    if (result.seat) throw new Error(`A wall-mounted item cannot have a seat at ${path}.seat`);
+  }
+  if (result.layer === 'floor' && hasSolid) throw new Error(`A floor-layer item cannot have solid tiles at ${path}.solid`);
+  if (result.door) {
+    if (w !== 1 || h !== 1) throw new Error(`A door must be 1×1 at ${path}`);
+    if (result.mount !== 'wall') throw new Error(`A door must be mounted on the wall at ${path}.mount`);
+    if (result.area) throw new Error(`A door cannot have an area at ${path}.area`);
+  }
   return result;
 }
 
@@ -173,14 +186,12 @@ export function furnitureCatalog(json: unknown): FurnitureCatalog {
   const furnitureDefs = readRecord(furniture, 'furniture');
   const paintDefs = readRecord(paints, 'paints');
 
-  const catalog: FurnitureCatalog = {
-    furniture: Object.fromEntries(Object.entries(furnitureDefs).map(([kind, value]) => [
-      kind, readFurniture(value, `furniture.${kind}`, spriteDefs),
-    ])),
-    paints: Object.fromEntries(Object.entries(paintDefs).map(([id, value]) => [
-      id, readPaint(value, `paints.${id}`, spriteDefs),
-    ])),
-  };
+  // Null-prototype maps: a saved kind like "constructor" must read as unknown, not as an inherited member.
+  const catalog: FurnitureCatalog = { furniture: Object.create(null), paints: Object.create(null) };
+  for (const [kind, value] of Object.entries(furnitureDefs)) {
+    catalog.furniture[kind] = readFurniture(value, `furniture.${kind}`, spriteDefs);
+  }
+  for (const [id, value] of Object.entries(paintDefs)) catalog.paints[id] = readPaint(value, `paints.${id}`, spriteDefs);
   const paintKinds = Object.values(catalog.paints).map(paint => paint.kind);
   if (!paintKinds.includes('floor')) throw new Error('Expected at least one floor paint at paints');
   if (!paintKinds.includes('wall')) throw new Error('Expected at least one wall paint at paints');
@@ -203,14 +214,27 @@ export function parseAtlas(json: unknown, imageSize: ImageSize): AtlasDef {
   const characterDefs = readRecord(characters, 'characters');
   requireKeys(characterDefs, 'characters', characterKeys);
 
+  const rects: Record<string, Rect> = Object.fromEntries(Object.entries(spriteDefs).map(([key, value]) => [
+    key, readRect(value, `sprites.${key}`, imageSize),
+  ]));
+  const requireSize = (key: string, w: number, h: number, path: string) => {
+    const rect = rects[key];
+    if (rect.w !== w || rect.h !== h) throw new Error(`Expected a ${w}×${h} sprite at ${path}, got ${rect.w}×${rect.h}`);
+  };
+  for (const [kind, def] of Object.entries(furniture)) {
+    for (const [rot, key] of Object.entries(def.sprites)) {
+      const turned = Number(rot) % 180 !== 0;
+      requireSize(key, (turned ? def.h : def.w) * 16, (turned ? def.w : def.h) * 16, `furniture.${kind}.sprites.${rot}`);
+    }
+  }
+  for (const [id, paint] of Object.entries(paints)) requireSize(paint.sprite, 16, 16, `paints.${id}.sprite`);
+
   return {
     version,
     tile,
     furniture,
     paints,
-    sprites: Object.fromEntries(Object.entries(spriteDefs).map(([key, value]) => [
-      key, readRect(value, `sprites.${key}`, imageSize),
-    ])),
+    sprites: rects,
     characters: Object.fromEntries(Object.entries(characterDefs).map(([key, value]) => {
       const path = `characters.${key}`;
       const frames = readRecord(value, path);

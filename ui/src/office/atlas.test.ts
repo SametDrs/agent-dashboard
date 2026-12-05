@@ -74,6 +74,16 @@ describe('parseAtlas', () => {
     }
   });
 
+  it('rejects a furniture sprite that does not match its rotated footprint', () => {
+    const sprites = { ...atlasJson.sprites, sofa90: { ...atlasJson.sprites.sofa90, w: 32, h: 16 } };
+    expect(() => parseAtlas({ ...atlasJson, sprites }, imageSize)).toThrow(/16×32.*furniture\.sofa\.sprites\.90/);
+  });
+
+  it('rejects a paint sprite that is not 16×16', () => {
+    const sprites = { ...atlasJson.sprites, 'paint:woodWarm': { ...atlasJson.sprites['paint:woodWarm'], w: 32 } };
+    expect(() => parseAtlas({ ...atlasJson, sprites }, imageSize)).toThrow(/16×16.*paints\.woodWarm\.sprite/);
+  });
+
   it('bundled paints are 16 px tiles and the pack has one door', () => {
     const atlas = parseAtlas(atlasJson, imageSize);
     expect(Object.keys(atlas.paints)).toEqual(expect.arrayContaining(['woodWarm', 'woodDark', 'tileCream', 'carpetGreen',
@@ -171,10 +181,43 @@ describe('furnitureCatalog', () => {
     expect(() => furnitureCatalog({ ...atlasJson, paints })).toThrow(/paints\.woodWarm\.sprite/);
   });
 
+  it('rejects a seat with no edge-adjacent solid tile', () => {
+    expect(() => furnitureCatalog(withDesk({ solid: [] }))).toThrow(/adjacent.*furniture\.desk\.seat/);
+    expect(() => furnitureCatalog(withDesk({ solid: [[1, 0]] }))).toThrow(/adjacent.*furniture\.desk\.seat/);
+  });
+
+  function withKind(kind: keyof typeof atlasJson.furniture, patch: Record<string, unknown>) {
+    return { ...atlasJson, furniture: { ...atlasJson.furniture, [kind]: { ...atlasJson.furniture[kind], ...patch } } };
+  }
+
+  it.each([
+    { patch: { w: 3, h: 3, sprites: { 0: 'rug' } }, error: /1×1.*furniture\.door/ },
+    { patch: { mount: undefined }, error: /wall.*furniture\.door/ },
+    { patch: { solid: 'all' }, error: /furniture\.door\.solid/ },
+    { patch: { area: 'lounge' }, error: /furniture\.door\.area/ },
+    { patch: { seat: [0, 0] }, error: /furniture\.door/ },
+  ])('rejects a door that cannot sit on the wall ring: %j', ({ patch, error }) => {
+    expect(() => furnitureCatalog(withKind('door', patch))).toThrow(error);
+  });
+
+  it('rejects a wall-mounted kind with a seat or solid tiles and a floor-layer kind with solid tiles', () => {
+    expect(() => furnitureCatalog(withKind('window', { solid: 'all' }))).toThrow(/furniture\.window\.solid/);
+    expect(() => furnitureCatalog(withDesk({ mount: 'wall' }))).toThrow(/furniture\.desk/);
+    expect(() => furnitureCatalog(withKind('rug', { solid: [[0, 0]] }))).toThrow(/furniture\.rug\.solid/);
+  });
+
+  it('catalog maps have no inherited keys', () => {
+    const catalog = furnitureCatalog(atlasJson);
+    for (const kind of ['constructor', 'toString', '__proto__']) {
+      expect(catalog.furniture[kind], kind).toBeUndefined();
+      expect(catalog.paints[kind], kind).toBeUndefined();
+    }
+  });
+
   it('requires exactly one door kind', () => {
     const noDoor = { ...atlasJson.furniture, door: { ...atlasJson.furniture.door, door: undefined } };
     expect(() => furnitureCatalog({ ...atlasJson, furniture: noDoor })).toThrow(/exactly one/);
-    const twoDoors = { ...atlasJson.furniture, plant: { ...atlasJson.furniture.plant, door: true } };
+    const twoDoors = { ...atlasJson.furniture, window: { ...atlasJson.furniture.window, door: true } };
     expect(() => furnitureCatalog({ ...atlasJson, furniture: twoDoors })).toThrow(/exactly one/);
   });
 });

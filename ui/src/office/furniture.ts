@@ -48,6 +48,7 @@ function turn(tile: readonly [number, number], def: FurnitureDef, rot: Rotation)
 }
 
 export function footprint(def: FurnitureDef, item: { x: number; y: number; rot: Rotation }): Placed {
+  const { rot } = item;
   const sprite = def.sprites[item.rot];
   if (sprite === undefined) throw new RangeError(`This furniture has no sprite for rotation ${item.rot}`);
   const turned = item.rot % 180 !== 0;
@@ -62,13 +63,17 @@ export function footprint(def: FurnitureDef, item: { x: number; y: number; rot: 
   const solid = (def.solid === 'all' ? rel : def.solid).map(at).sort(byRow);
   const seat = def.seat ? at(def.seat) : null;
 
+  // Pick the facing at rot 0 and turn it with the item, so a seat touching two solids keeps its side.
   let facing: Facing | null = null;
   let monitor: Point | null = null;
-  if (seat) {
-    const hit = directions.find(([, dx, dy]) => solid.some(tile => tile.x === seat.x + dx && tile.y === seat.y + dy));
-    if (hit) {
-      facing = hit[0];
-      monitor = { x: seat.x + hit[1], y: seat.y + hit[2] };
+  if (def.seat) {
+    const [sx, sy] = def.seat;
+    const rot0Solid = def.solid === 'all' ? rel : def.solid;
+    const hit = directions.findIndex(([, dx, dy]) => rot0Solid.some(([x, y]) => x === sx + dx && y === sy + dy));
+    if (hit >= 0 && seat) {
+      const [turnedFacing, dx, dy] = directions[(hit + rot / 90) % directions.length];
+      facing = turnedFacing;
+      monitor = { x: seat.x + dx, y: seat.y + dy };
     }
   }
   return { tiles, solid, seat, facing, monitor, sprite, w: turned ? def.h : def.w, h: turned ? def.w : def.h };

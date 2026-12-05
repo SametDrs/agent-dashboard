@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import type { Agent, PendingApproval } from '@shared/types';
+import type { Agent, OfficeLayout, PendingApproval } from '@shared/types';
 import { OfficePanel } from './OfficePanel';
 import { DockContext, type DockView } from '../../layout/DockContext';
 import { controlledSession } from '../testSession';
@@ -77,7 +77,8 @@ beforeEach(() => {
   }));
   vi.stubGlobal('cancelAnimationFrame', vi.fn((id: number) => frames.delete(id)));
   view = {
-    office: { sessions: [root], native: [], roles: [], runs: [] },
+    office: { sessions: [root], native: [], roles: [], runs: [], layouts: {},
+      loadOfficeLayout: vi.fn(() => Promise.resolve()), saveOfficeLayout: vi.fn(), resetOfficeLayout: vi.fn() },
     officeFloorId: 'floor', workspaces: [{ id: 'floor', name: 'Studio', archived: false }],
     limitCards: { enabledProviders: null },
     pickSession: vi.fn(), changeDialog: vi.fn(), openApproval: vi.fn(),
@@ -422,4 +423,51 @@ test('the strip collapses to name initials below 520 px of panel width', () => {
   expect(strip.closest('.office-compact')).toBeTruthy();
   expect(within(strip).getByText('QR')).toBeTruthy();
   expect(within(strip).getByRole('button', { name: /^Quiet Room/ })).toBeTruthy();
+});
+
+function savedRoom(): OfficeLayout {
+  const cols = 16;
+  const rows = 12;
+  const tiles = Array.from({ length: cols * rows }, (_, i) => {
+    const x = i % cols;
+    const y = Math.floor(i / cols);
+    return x === 0 || y === 0 || x === cols - 1 || y === rows - 1 ? 'w' : 'f';
+  }).join('');
+  return {
+    v: 1, cols, rows, tiles, palette: ['woodWarm', 'wallCream'], paint: Array.from(tiles, kind => kind === 'w' ? 1 : 0),
+    furniture: [{ id: 'door', kind: 'door', x: 8, y: 11, rot: 0 }, { id: 'main:claude', kind: 'desk', x: 3, y: 3, rot: 0, use: 'main:claude' }],
+    appearances: {},
+  };
+}
+
+test('saved layout replaces the template', () => {
+  view.office.layouts = { floor: { layout: savedRoom(), corrupt: false } };
+  mount();
+  advance(0);
+  // 16×12 tiles at scale 1.5 instead of the 24×14 template at 1.25.
+  expect([canvas().width, canvas().height]).toEqual([384, 288]);
+  expect(view.office.loadOfficeLayout).not.toHaveBeenCalled();
+  expect(screen.queryByText(/could not be read/)).toBeNull();
+});
+
+test('corrupt layout shows the template and a notice', () => {
+  view.office.layouts = { floor: { layout: null, corrupt: true } };
+  mount();
+  advance(0);
+  expect([canvas().width, canvas().height]).toEqual([480, 280]);
+  expect(screen.getByText(/could not be read/)).toBeTruthy();
+});
+
+test('layout is requested once per floor', () => {
+  view.workspaces.push(secondFloor);
+  const { rerender } = mount();
+  expect(view.office.loadOfficeLayout).toHaveBeenCalledExactlyOnceWith('floor');
+  view = { ...view, office: { ...view.office, sessions: [] } };
+  rerender(element());
+  advance(0);
+  expect(view.office.loadOfficeLayout).toHaveBeenCalledTimes(1);
+  view = { ...view, officeFloorId: secondFloor.id };
+  rerender(element());
+  expect(view.office.loadOfficeLayout).toHaveBeenCalledTimes(2);
+  expect(view.office.loadOfficeLayout).toHaveBeenLastCalledWith('second');
 });

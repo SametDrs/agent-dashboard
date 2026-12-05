@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useSyncExternalStore } from 'react';
 import type { ComponentProps } from 'react';
 import type { DockviewApi } from 'dockview';
-import type { Agent, AgentRunView, ControlledSession, DailyTokens, RoleView, Session, Workspace } from '@shared/types';
+import type { Agent, AgentRunView, ControlledSession, DailyTokens, OfficeLayout, OfficeReplyMsg, RoleView, Session, Workspace } from '@shared/types';
+import type { OfficeLayoutState } from '../coreStore';
 import type { ExternalActions } from '../components/composerState';
 import type { LimitCards } from '../components/LimitCards';
 import type { ControlledLinks, SessionEntry } from '../components/SessionGrid';
@@ -29,7 +30,14 @@ export interface DockView {
   readerActions: ExternalActions | undefined;
   today: number | null;
   workspaces: Workspace[];
-  office: { sessions: ControlledSession[]; runs: AgentRunView[]; native: { agent: Agent; parentSessionId: string }[]; roles: RoleView[] };
+  office: {
+    sessions: ControlledSession[]; runs: AgentRunView[]; native: { agent: Agent; parentSessionId: string }[]; roles: RoleView[];
+    /** Saved floor layouts by workspace id; a missing key means not loaded. */
+    layouts: Record<string, OfficeLayoutState>;
+    loadOfficeLayout: (workspaceId: string) => Promise<void>;
+    saveOfficeLayout: (workspaceId: string, layout: OfficeLayout) => Promise<OfficeReplyMsg>;
+    resetOfficeLayout: (workspaceId: string) => Promise<OfficeReplyMsg>;
+  };
   officeFloorId: string | null;
   pickFloor: (id: string) => void;
   officeElevator: boolean;
