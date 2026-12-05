@@ -2,6 +2,11 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 7 fix round 2 + phase end
+
+- Task 5 review fixes (writer Claude Opus high coder): elevator slide animates `.office-viewport` inside the clipped stage (no scrollbar, no scale flip); outside dismissal no longer calls `preventDefault`, focus returns to the opener after the click only when it fell to `body`; compact strip badge shows only the count as a round badge (full text stays in `aria-label`); shots wait for `data-settled` after every resize; new `ui/src/office/prefs.test.ts`; e2e case for a mounted but background office tab (frames stop, resume when shown).
+- Phase-end checks: `npx vitest run` 84 files, 1682 passed, 4 skipped; `npx tsc -b` clean; `npm run shots` 2 passed (office shots checked: round "1" badge in the compact strip, seated characters, lounge); `npm run e2e` 50 passed, 5 skipped.
+
 ## 2026-12-05 — Phase 7 Task 6: office e2e + docs
 
 - `e2e/office.spec.ts` (character for a started session, real canvas click on the approval bubble opens the approval card, floor strip switch and back, closed panel stops drawing via `data-frames`); spec §6.8 note (floors from `floorTemplate`, saved layouts + editor in phase 8); `CONST.md` office facts. Writer Claude Sonnet (high) coder.

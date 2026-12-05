@@ -134,3 +134,29 @@ test('closing the office panel stops drawing', async () => {
   await page.waitForTimeout(1000);
   expect(await handle!.getAttribute('data-frames')).toBe(before);
 });
+
+test('a background office tab stops drawing and resumes when shown', async () => {
+  const page = await open();
+  await seed(page, [{ provider: 'claude', cwd: fixtureHome(page), text: 'Check the build' }]);
+  const office = await showOffice(page);
+  const canvas = office.getByRole('img');
+  await expect(canvas).toHaveAttribute('data-settled', 'true', { timeout: 15_000 });
+  const handle = await canvas.elementHandle();
+  const officeTab = page.getByRole('tab', { name: 'Office', exact: true });
+
+  // The office template leaves Limits closed; reopening it adds a tab to the active office group.
+  await page.getByRole('button', { name: /^Layout$/ }).click();
+  await page.getByRole('button', { name: 'Reopen Limits', exact: true }).click();
+  await expect(page.locator('[data-panel="limits"]')).toBeVisible();
+  await expect(officeTab).toHaveAttribute('aria-selected', 'false');
+  await expect(office).toBeHidden();
+  const before = Number(await handle!.getAttribute('data-frames'));
+  await page.waitForTimeout(1000);
+  expect(Number(await handle!.getAttribute('data-frames'))).toBe(before);
+
+  await officeTab.click();
+  await expect(office).toBeVisible();
+  // The same canvas comes back, so the panel stayed mounted while it was in the background.
+  expect(await handle!.evaluate(element => element.isConnected)).toBe(true);
+  await expect.poll(async () => Number(await handle!.getAttribute('data-frames'))).toBeGreaterThan(before);
+});

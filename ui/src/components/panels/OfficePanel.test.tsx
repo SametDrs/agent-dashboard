@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { Agent, PendingApproval } from '@shared/types';
 import { OfficePanel } from './OfficePanel';
@@ -306,13 +306,32 @@ test('Escape from the actor list closes the drawer and returns focus to its open
   expect(document.activeElement).toBe(opener);
 });
 
-test('outside dismissal restores focus to the keyboard opener', () => {
+test('outside dismissal restores focus to the keyboard opener after the click', async () => {
   mount();
   const opener = screen.getByRole('button', { name: /Root chat/ });
   fireEvent.click(opener);
-  fireEvent.pointerDown(document.body);
+  const press = createEvent.pointerDown(document.body);
+  fireEvent(document.body, press);
+  expect(press.defaultPrevented).toBe(false);
   expect(screen.queryByRole('dialog')).toBeNull();
-  expect(document.activeElement).toBe(opener);
+  // The browser moves focus to the body during the pointer press; focus returns once it ends.
+  act(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+  await vi.waitFor(() => expect(document.activeElement).toBe(opener));
+});
+
+test('outside dismissal on another control leaves focus there', async () => {
+  mount();
+  const other = document.body.appendChild(document.createElement('button'));
+  try {
+    fireEvent.click(screen.getByRole('button', { name: /Root chat/ }));
+    fireEvent.pointerDown(other);
+    other.focus();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(document.activeElement).toBe(other);
+  } finally {
+    other.remove();
+  }
 });
 
 test('a tall drawer stays within the viewport and follows the actor as it enters', () => {
@@ -371,7 +390,7 @@ test.each([
   { elevator: false, reduced: false, calls: 0 },
   { elevator: true, reduced: true, calls: 0 },
 ])('elevator follows elevator=$elevator and reduced motion=$reduced', ({ elevator, reduced, calls }) => {
-  const animate = vi.fn(() => ({ cancel: vi.fn() }));
+  const animate = vi.fn(function (this: Element) { return { cancel: vi.fn() }; });
   vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: query.includes('reduced') && reduced,
     addEventListener: vi.fn(), removeEventListener: vi.fn() })));
   const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
@@ -384,6 +403,8 @@ test.each([
     rerender(element());
     expect(animate).toHaveBeenCalledTimes(calls);
     if (calls) expect(animate.mock.lastCall).toEqual([expect.any(Array), expect.objectContaining({ duration: 400 })]);
+    // The clipped stage hides the slide; moving the scrolling viewport avoids a scrollbar and a rescale.
+    if (calls) expect((animate.mock.contexts[0] as Element).classList.contains('office-viewport')).toBe(true);
   } finally {
     if (descriptor) Object.defineProperty(Element.prototype, 'animate', descriptor);
     else Reflect.deleteProperty(Element.prototype, 'animate');

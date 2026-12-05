@@ -33,7 +33,10 @@ export function FloorStrip({ floors, currentId, onPick }: FloorStripProps) {
             onClick={() => onPick(floor.id)}>
             <span className="office-floor-name">{floor.name}</span>
             <span className="office-floor-initials" aria-hidden="true">{floorInitials(floor.name)}</span>
-            {floor.approvals > 0 && <span className="office-floor-badge">{approvals}</span>}
+            {floor.approvals > 0 && <span className="office-floor-badge">
+              <span className="office-floor-badge-text">{approvals}</span>
+              <span className="office-floor-badge-count" aria-hidden="true">{floor.approvals}</span>
+            </span>}
             <small>{running}</small>
           </button>
         </li>;

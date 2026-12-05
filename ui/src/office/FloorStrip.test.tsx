@@ -21,3 +21,13 @@ test('strip lists open workspaces in order with running count and approval badge
   fireEvent.click(lab);
   expect(onPick).toHaveBeenCalledExactlyOnceWith('lab');
 });
+
+test('approval badge has a full text label and a hidden count for the compact strip', () => {
+  render(<FloorStrip floors={[{ id: 'lab', name: 'Science Lab', running: 0, approvals: 3 }]} currentId="lab" onPick={vi.fn()} />);
+  const button = screen.getByRole('button', { name: 'Science Lab, 0 running, 3 approvals' });
+  const badge = button.querySelector('.office-floor-badge')!;
+  expect(badge.querySelector('.office-floor-badge-text')?.textContent).toBe('3 approvals');
+  const count = badge.querySelector('.office-floor-badge-count')!;
+  expect(count.textContent).toBe('3');
+  expect(count.getAttribute('aria-hidden')).toBe('true');
+});

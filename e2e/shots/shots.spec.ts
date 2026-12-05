@@ -53,6 +53,8 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
         const canvas = page.locator('[data-panel="office"] canvas');
         await canvas.scrollIntoViewIfNeeded();
         await expect(canvas, fileName(scene.name, size, lang)).toBeInViewport();
+        // An idle actor can start walking to the lounge after the scene settled; wait for it again per shot.
+        await expect(canvas, fileName(scene.name, size, lang)).toHaveAttribute('data-settled', 'true', { timeout: 15_000 });
       }
       const metrics = await page.evaluate(async () => {
         await document.fonts.ready;

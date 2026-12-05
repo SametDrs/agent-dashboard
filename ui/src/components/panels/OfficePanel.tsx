@@ -278,9 +278,9 @@ export function OfficePanel() {
   const [compact, setCompact] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
-  const room = useRef<HTMLDivElement>(null);
   const drawer = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const focusTimer = useRef<ReturnType<typeof setTimeout>>();
   const previousFloor = useRef({ id: currentId, index: floorIndex });
   const heading = useId();
   const actor = actors.find(actor => actor.id === selection?.actorId);
@@ -304,13 +304,14 @@ export function OfficePanel() {
     const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     if (motion?.matches) return;
     const direction = floorIndex < previous.index ? -1 : 1;
-    const animation = room.current?.animate?.([
+    // Slide the scrolling viewport inside the clipped stage: moving its content would add a scrollbar and rescale.
+    const animation = scene.viewport.current?.animate?.([
       { transform: `translateY(${direction * 100}%)` }, { transform: 'translateY(0)' },
     ], { duration: 400, easing: 'ease-out' });
     const change = () => { if (motion?.matches) animation?.cancel(); };
     motion?.addEventListener('change', change);
     return () => { motion?.removeEventListener('change', change); animation?.cancel(); };
-  }, [currentId, floorIndex, officeElevator, visible]);
+  }, [currentId, floorIndex, officeElevator, scene.viewport, visible]);
 
   useLayoutEffect(() => { setSelection(null); }, [floor, currentId, visible]);
   useLayoutEffect(() => {
@@ -351,14 +352,22 @@ export function OfficePanel() {
     if (!drawerOpen) return;
     drawer.current?.focus({ preventScroll: true });
     function outside(event: PointerEvent) {
-      const target = event.target as Element;
-      if (drawer.current?.contains(target)) return;
-      if (!target.closest?.('a[href], button, input, select, textarea, [tabindex], [contenteditable]')) event.preventDefault();
-      closeDrawer();
+      if (drawer.current?.contains(event.target as Node)) return;
+      setSelection(null);
+      // The press moves focus first; return it to the opener only if it landed nowhere.
+      clearTimeout(focusTimer.current);
+      const opener = previousFocus.current;
+      focusTimer.current = setTimeout(() => {
+        focusTimer.current = undefined;
+        const active = document.activeElement;
+        if (!active || active === document.body) opener?.focus({ preventScroll: true });
+      });
     }
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
   }, [drawerOpen]);
+
+  useEffect(() => () => clearTimeout(focusTimer.current), []);
 
   function closeDrawer() {
     setSelection(null);
@@ -419,7 +428,7 @@ export function OfficePanel() {
     {floors.length > 0 && <FloorStrip floors={floors} currentId={currentId} onPick={pickFloor} />}
     <div className="office-stage" ref={stage}>
       <div className="office-viewport" ref={scene.viewport}>
-        <div className="office-scene" ref={room} style={{ width: scene.width, height: scene.height }}>
+        <div className="office-scene" style={{ width: scene.width, height: scene.height }}>
           <canvas ref={scene.canvas} role="img" tabIndex={-1} data-frames="0" data-settled="false"
         aria-label={t('office.summary', { floor: floorName, n: actors.length })}
         width={Math.round(scene.width * scene.dpr)} height={Math.round(scene.height * scene.dpr)}
