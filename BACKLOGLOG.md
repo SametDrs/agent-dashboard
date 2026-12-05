@@ -697,3 +697,8 @@ The first regression run failed 17 new cases covering all 12 findings and passed
 - Read-only web dashboard: Claude/Codex/agy readers, statusline bridge, agy usage poller, linking, store/status machine, daily tokens, watcher + WS server, web shell, terminal/settings/chart/sounds/mini mode.
 - Last v1 commit: 0bfa8f4. 201 tests passed, 1 skipped (symlink privilege), tsc clean.
 - Not done in v1: T13 (E2E + README), and the mini mode fallback. Mini mode is dropped in v2; E2E is phase 1 Task 9.
+
+## 2026-12-05 — Phase 8 plan
+
+- Plan `docs/superpowers/plans/2026-12-05-v2-phase8-office-editor.md` (7 tasks), written by a Claude Opus agent. Samet approved all remaining phase plans in advance.
+- Plan decisions to check: only the built-in floor template (not user-editable); a role added after a floor layout was saved gets no desk there (its agents take a spare); room resizing out of scope.
