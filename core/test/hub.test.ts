@@ -2257,7 +2257,8 @@ test('hub stop closes every terminal', async () => {
 test('ctlSetupDetect replies a status per provider and setup terminals use the home folder', async () => {
   const rpc = join(__dirname, 'helpers', 'fakeJsonRpc.mjs');
   hub = new CoreHub({ home, dataDir, claudeCommand: [process.execPath, fakeClaude],
-    codexCommand: [process.execPath, rpc], agyCommand: [process.execPath, rpc, '--provider', 'agy'] });
+    codexCommand: [process.execPath, rpc], agyCommand: [process.execPath, rpc, '--provider', 'agy'],
+    setup: { readRegistryPath: async () => [] } });
   await hub.start();
   const client = await connect();
   const { settings } = await client.next('snapshot');
@@ -2274,6 +2275,45 @@ test('ctlSetupDetect replies a status per provider and setup terminals use the h
   }
   expect(ptyMock.ptys[0].args.at(-1)).toBe(setup![0].installCommand);
   expect(ptyMock.ptys[1]).toMatchObject({ file: process.execPath, args: [fakeClaude, 'auth', 'login'] });
+});
+
+test('setup detection re-reads the registry PATH and publishes newly found binaries', async () => {
+  const installed = join(dataDir, 'new-bin');
+  const fakeCodex = join(installed, process.platform === 'win32' ? 'codex.exe' : 'codex');
+  vi.spyOn(binaries, 'resolveCodexBinary').mockImplementation((_configured, env) =>
+    binaries.binarySearchPath(env).some(value => value.includes(installed)) ? fakeCodex : null);
+  const run = vi.fn(async (_file: string, args: string[]) =>
+    ({ code: 0, stdout: args.includes('--version') ? '9.9.9' : 'Logged in', stderr: '', timedOut: false }));
+  const readRegistryPath = vi.fn(async () => [installed]);
+  hub = new CoreHub({ home, dataDir, claudeCommand: ['fake-claude'], agyCommand: ['fake-agy'], setup: { run, readRegistryPath } });
+  await hub.start();
+  const client = await connect();
+  const { providers } = await client.next('snapshot');
+  expect(providers.find(p => p.provider === 'codex')?.available).toBe(false);
+  client.inbox.length = 0;
+  client.send({ type: 'ctlSetupDetect', requestId: 1 });
+  const { setup } = await client.next('ctlReply');
+  expect(setup?.find(s => s.provider === 'codex')).toMatchObject({ installed: true, version: '9.9.9', signIn: 'signed-in' });
+  expect(run.mock.calls.some(call => call[0] === fakeCodex)).toBe(true);
+  expect(readRegistryPath).toHaveBeenCalledTimes(1);
+  expect((await client.next('providers')).providers.find(p => p.provider === 'codex')?.available).toBe(true);
+});
+
+test('stop aborts in-flight setup probes', async () => {
+  const signals: AbortSignal[] = [];
+  const run = vi.fn((_file: string, _args: string[], _timeout: number, signal?: AbortSignal) => {
+    signals.push(signal!);
+    return new Promise<{ code: null; stdout: string; stderr: string; timedOut: boolean }>(resolve =>
+      signal?.addEventListener('abort', () => resolve({ code: null, stdout: '', stderr: '', timedOut: false })));
+  });
+  hub = new CoreHub({ home, dataDir, claudeCommand: ['fake-claude'], setup: { run, readRegistryPath: async () => [] } });
+  await hub.start();
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'ctlSetupDetect', requestId: 1 });
+  await vi.waitFor(() => expect(signals.length).toBeGreaterThan(0));
+  await hub.stop();
+  expect(signals.every(signal => signal.aborted)).toBe(true);
 });
 
 test('login open without a binary is cli-not-found', async () => {

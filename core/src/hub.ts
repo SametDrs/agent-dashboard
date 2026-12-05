@@ -32,7 +32,8 @@ import { createTerminalManager, type TerminalManager } from './terminal/manager'
 import { loadPty } from './terminal/pty';
 import { resolveShell, scrubTerminalEnv } from './terminal/shell';
 import { installLaunch, loginLaunch } from './onboarding/cliSetup';
-import { detectCli, runProbe } from './onboarding/detect';
+import { detectAll, runProbe, type Run as ProbeRun } from './onboarding/detect';
+import { readRegistryPath, refreshSearchEnv, type RegistryPathReader } from './onboarding/searchPath';
 import type { CliStatus } from '../../shared/types';
 import type { TermLaunch, TermMeta } from './terminal/manager';
 import { DashboardWatcher, localDay } from './watcher';
@@ -55,13 +56,15 @@ export interface HubOptions {
   /** Fixed Codex / agy commands, e2e only. Kept for their adapters (phase 3 Tasks 5 and 6); unused until then. */
   codexCommand?: string[];
   agyCommand?: string[];
+  /** Test seams for CLI detection: the probe runner and the registry PATH reader. */
+  setup?: { run?: ProbeRun; readRegistryPath?: RegistryPathReader };
 }
 
 const PROVIDERS: readonly Provider[] = ['claude', 'codex', 'agy'];
 const resolveProviderBinary = {
-  claude: (configured: string) => resolveClaudeBinary(configured, process.env),
-  codex: (configured: string) => resolveCodexBinary(configured, process.env),
-  agy: (configured: string) => resolveAgyBinary(configured, process.env),
+  claude: (configured: string, env: NodeJS.ProcessEnv) => resolveClaudeBinary(configured, env),
+  codex: (configured: string, env: NodeJS.ProcessEnv) => resolveCodexBinary(configured, env),
+  agy: (configured: string, env: NodeJS.ProcessEnv) => resolveAgyBinary(configured, env),
 };
 
 const pageSize = 500;
@@ -94,6 +97,10 @@ export class CoreHub {
   private readonly home: string;
   private readonly skipOnboarding: boolean;
   private detecting?: Promise<CliStatus[]>;
+  private readonly probeRun: ProbeRun;
+  private readonly readRegistryPath: RegistryPathReader;
+  /** process.env, or a copy whose PATH also has the registry entries read at the last detection. */
+  private searchEnv: NodeJS.ProcessEnv = process.env;
   private readonly dataDir: string;
   private readonly claudeMcpTempDir: string;
   private readonly roots: Paths;
@@ -157,6 +164,8 @@ export class CoreHub {
 
   constructor(opts: HubOptions) {
     this.skipOnboarding = opts.skipOnboarding === true;
+    this.probeRun = opts.setup?.run ?? runProbe;
+    this.readRegistryPath = opts.setup?.readRegistryPath ?? (signal => readRegistryPath(process.env, signal));
     this.home = path.resolve(opts.home);
     this.dataDir = opts.dataDir;
     this.claudeMcpTempDir = path.resolve(this.dataDir, 'tmp', 'claude-mcp');
@@ -373,10 +382,10 @@ export class CoreHub {
   private providerBinary(provider: Provider): string | null {
     if (!this.settings) return null;
     const configured = this.settings[`${provider}Path`];
-    const searchPath = JSON.stringify(binarySearchPath(process.env));
+    const searchPath = JSON.stringify(binarySearchPath(this.searchEnv));
     const cached = this.binaries.get(provider);
     if (cached?.configured === configured && cached.searchPath === searchPath) return cached.binary;
-    const binary = resolveProviderBinary[provider](configured);
+    const binary = resolveProviderBinary[provider](configured, this.searchEnv);
     this.binaries.set(provider, { configured, searchPath, binary });
     return binary;
   }
@@ -394,11 +403,20 @@ export class CoreHub {
 
   private detectSetup(): Promise<CliStatus[]> {
     if (!this.detecting) {
-      // Installation can change the filesystem without changing PATH or the settings.
-      this.binaries.clear();
-      this.detecting = Promise.all(PROVIDERS.map(provider =>
-        detectCli(provider, { command: this.setupCommand(provider), run: runProbe })))
-        .finally(() => { this.detecting = undefined; });
+      this.detecting = (async () => {
+        const signal = this.abort.signal;
+        const commands = () => PROVIDERS.map(provider => this.providerCommand(provider)?.command ?? null);
+        const before = commands();
+        // Installers update the registry PATH (Windows) and the filesystem, not this process's PATH.
+        this.searchEnv = await refreshSearchEnv(process.env, this.readRegistryPath, signal);
+        signal.throwIfAborted();
+        this.binaries.clear();
+        const setup = await detectAll(PROVIDERS.map(provider => ({ provider, command: this.setupCommand(provider) })),
+          { run: this.probeRun, signal });
+        signal.throwIfAborted();
+        if (commands().some((command, index) => command !== before[index])) this.publishProviders();
+        return setup;
+      })().finally(() => { this.detecting = undefined; });
     }
     return this.detecting;
   }

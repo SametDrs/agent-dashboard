@@ -70,19 +70,41 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
   };
 }
 
+/** Tables and settings keys that only exist once the app has been used. Starter roles are seeded by a migration. */
+const usageTables = ['workspaces', 'controlled_sessions', 'layouts', 'office_layouts', 'agent_runs'] as const;
+
+/** Fresh = no server settings row (checked by the caller), no other settings key and no rows in the usage tables. */
+function isFreshDb(db: AppDb): boolean {
+  const raw = db.raw();
+  const has = (sql: string) => raw.prepare(sql).get() !== undefined;
+  if (has(`SELECT 1 FROM settings WHERE key <> '${settingsKey}' LIMIT 1`)) return false;
+  return usageTables.every(table => !has(`SELECT 1 FROM ${table} LIMIT 1`));
+}
+
+/**
+ * onboardingDone: a fresh db reads `false` (`true` with `skipOnboarding`). Any existing data means an upgrade:
+ * no settings row reads `true` and is persisted; a corrupt row, or one without a boolean onboardingDone, reads `true`.
+ */
 export function loadSettings(db: AppDb, skipOnboarding = false): ServerSettings {
-  let value: unknown;
+  let raw: string | undefined;
+  let fresh: boolean;
   try {
-    const raw = db.getSetting(settingsKey);
-    if (raw === undefined) return parseSettings({ onboardingDone: skipOnboarding }, 'default');
-    value = JSON.parse(raw);
+    raw = db.getSetting(settingsKey);
+    fresh = raw === undefined && isFreshDb(db);
   } catch {
-    return parseSettings(undefined, 'default');
+    // Unreadable db: never force the wizard on an install that may hold data.
+    return { ...parseSettings(undefined, 'default'), onboardingDone: true };
   }
-  if (value && typeof value === 'object' && !Array.isArray(value) && !Object.hasOwn(value, 'onboardingDone')) {
-    return parseSettings({ ...value, onboardingDone: true }, 'default');
+  if (raw === undefined) {
+    if (fresh) return parseSettings({ onboardingDone: skipOnboarding }, 'default');
+    const upgraded = { ...parseSettings(undefined, 'default'), onboardingDone: true };
+    try { saveSettings(db, upgraded); } catch (error) { console.error('settings: could not persist onboardingDone:', error); }
+    return upgraded;
   }
-  return parseSettings(value, 'default');
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { value = undefined; }
+  const fields = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return parseSettings({ ...fields, onboardingDone: typeof fields.onboardingDone === 'boolean' ? fields.onboardingDone : true }, 'default');
 }
 
 export function saveSettings(db: AppDb, settings: ServerSettings): void {

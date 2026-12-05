@@ -38,14 +38,17 @@ export const CLI_SETUP: Readonly<Record<Provider, CliSetupEntry>> = freeze({
   },
 });
 
-export function installCommand(provider: Provider, platform: NodeJS.Platform): string | null {
-  const { install } = CLI_SETUP[provider];
+export type CliSetupTable = Readonly<Record<Provider, CliSetupEntry>>;
+
+export function installCommand(provider: Provider, platform: NodeJS.Platform, table: CliSetupTable = CLI_SETUP): string | null {
+  const { install } = table[provider];
   if (platform === 'win32') return install.win32;
   return platform === 'linux' || platform === 'darwin' ? install.posix : null;
 }
 
-export function installLaunch(provider: Provider, platform: NodeJS.Platform, shell: ShellLaunch | null, cwd = homedir()): TermLaunch | null {
-  const command = installCommand(provider, platform);
+export function installLaunch(provider: Provider, platform: NodeJS.Platform, shell: ShellLaunch | null, cwd = homedir(),
+  table: CliSetupTable = CLI_SETUP): TermLaunch | null {
+  const command = installCommand(provider, platform, table);
   if (!command) return null;
   const title = provider;
   if (platform !== 'win32') return { file: '/bin/sh', args: ['-c', command], cwd, title };

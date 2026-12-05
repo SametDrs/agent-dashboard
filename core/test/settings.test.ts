@@ -89,9 +89,29 @@ test('theme round-trips', () => {
   }
 });
 
-test.each(['{"stuckMinutes":', 'null'])('falls back to defaults for invalid settings %s', content => {
+test.each(['{"stuckMinutes":', 'null', '[]', '"x"', '{"onboardingDone":"yes"}'])('falls back to defaults for invalid settings %s, onboarding done', content => {
   db.setSetting('server', content);
-  expect(loadSettings(db)).toEqual(DEFAULT_SETTINGS);
+  expect(loadSettings(db)).toEqual({ ...DEFAULT_SETTINGS, onboardingDone: true });
+});
+
+test.each([
+  ['workspaces', "INSERT INTO workspaces (id, path, path_key, name, created_at, last_used_at) VALUES ('w', 'C:/w', 'c:/w', 'w', 1, 1)"],
+  ['sessions', "INSERT INTO controlled_sessions (id, provider, native_id, cwd, permission_mode, created_at, updated_at) VALUES ('s', 'claude', 'n', 'C:/w', 'ask', 1, 1)"],
+  ['layouts', "INSERT INTO layouts (id, name, json, created_at, updated_at) VALUES ('l', 'l', '{}', 1, 1)"],
+  ['office layouts', "INSERT INTO office_layouts (workspace_id, json, updated_at) VALUES ('w', '{}', 1)"],
+  ['agent runs', "INSERT INTO agent_runs (id, parent_id, workspace_id, role_json, task, state, created_at, updated_at) VALUES ('a', 'p', 'w', '{}', 't', 'done', 1, 1)"],
+  ['catalog cache', "INSERT INTO settings (key, value) VALUES ('models.cache', '{}')"],
+  ['current layout', "INSERT INTO settings (key, value) VALUES ('layout.current', '{}')"],
+])('a db with %s but no settings row is not fresh: onboarding reads done and is persisted', (_name, sql) => {
+  db.raw().exec(sql);
+  expect(loadSettings(db)).toEqual({ ...DEFAULT_SETTINGS, onboardingDone: true });
+  expect(JSON.parse(db.getSetting('server')!)).toEqual({ ...DEFAULT_SETTINGS, onboardingDone: true });
+  expect(loadSettings(db, true).onboardingDone).toBe(true);
+});
+
+test('a fresh db is not persisted on load and starter roles do not count as data', () => {
+  expect(loadSettings(db).onboardingDone).toBe(false);
+  expect(db.getSetting('server')).toBeUndefined();
 });
 
 test('fresh db reads onboardingDone false unless skipped', () => {
