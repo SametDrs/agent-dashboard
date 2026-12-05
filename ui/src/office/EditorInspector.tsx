@@ -48,9 +48,11 @@ interface EditorInspectorProps {
   characters: string[];
   issues: LayoutIssue[];
   onPickIssue: (issue: LayoutIssue) => void;
+  /** True while a save is in flight: every control is off. */
+  disabled?: boolean;
 }
 
-export function EditorInspector({ state, dispatch, catalog, roles, providers, characters, issues, onPickIssue }: EditorInspectorProps) {
+export function EditorInspector({ state, dispatch, catalog, roles, providers, characters, issues, onPickIssue, disabled = false }: EditorInspectorProps) {
   const t = useT();
   const name = useName();
   const selectId = useId();
@@ -87,7 +89,7 @@ export function EditorInspector({ state, dispatch, catalog, roles, providers, ch
       return <div className="office-inspector-desk">
         <p><strong>{t('office.inspector.desk', { n: deskNumber(selected.id) })}</strong> · {kindName(selected.kind)}</p>
         <label htmlFor={selectId}>{t('office.inspector.usedBy')}</label>
-        <select id={selectId} value={current}
+        <select id={selectId} value={current} disabled={disabled}
           onChange={event => dispatch({ type: 'assignDesk', id: selected.id, use: event.currentTarget.value as OfficeDeskUse })}>
           {!known && <option value={current}>{t('office.inspector.unknown')}</option>}
           {uses.map(entry => {
@@ -107,12 +109,12 @@ export function EditorInspector({ state, dispatch, catalog, roles, providers, ch
         <dt>{t('office.inspector.kind')}</dt><dd>{kindName(selected.kind)}</dd>
         <dt>{t('office.inspector.rotation')}</dt><dd>{selected.rot}°</dd>
       </dl>
-      <button type="button" className="btn" onClick={() => dispatch({ type: 'delete', id: selected.id })}>
+      <button type="button" className="btn" disabled={disabled} onClick={() => dispatch({ type: 'delete', id: selected.id })}>
         {t('office.inspector.delete')}</button>
     </div>}
     {selected && !selectedDef && <div className="office-inspector-item">
       <p className="office-inspector-hint">{selected.kind}</p>
-      <button type="button" className="btn" onClick={() => dispatch({ type: 'delete', id: selected.id })}>
+      <button type="button" className="btn" disabled={disabled} onClick={() => dispatch({ type: 'delete', id: selected.id })}>
         {t('office.inspector.delete')}</button>
     </div>}
 
@@ -129,7 +131,7 @@ export function EditorInspector({ state, dispatch, catalog, roles, providers, ch
           <CharacterPreview character={shown} />
           <label>
             <span>{row.label}</span>
-            <select value={override ?? ''} aria-label={t('office.character.for', { name: row.label })}
+            <select value={override ?? ''} disabled={disabled} aria-label={t('office.character.for', { name: row.label })}
               onChange={event => dispatch({ type: 'appearance', key: row.key, character: event.currentTarget.value || null })}>
               <option value="">{defaultLabel}</option>
               {override !== null && !characters.includes(override)
@@ -145,7 +147,7 @@ export function EditorInspector({ state, dispatch, catalog, roles, providers, ch
       <ul className="office-characters" aria-label={t('office.character.unused')}>
         {unused.map(key => <li key={key}>
           <span>{key} · {layout.appearances[key]}</span>
-          <button type="button" className="btn" aria-label={t('office.character.removeFor', { key })}
+          <button type="button" className="btn" disabled={disabled} aria-label={t('office.character.removeFor', { key })}
             onClick={() => dispatch({ type: 'appearance', key, character: null })}>{t('office.character.remove')}</button>
         </li>)}
       </ul>

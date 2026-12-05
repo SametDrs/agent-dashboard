@@ -30,3 +30,23 @@ export function pruneDrafts(openIds: Iterable<string>): void {
   const open = new Set(openIds);
   for (const id of drafts.keys()) if (!open.has(id)) clearDraft(id);
 }
+
+/** Workspaces with a save in flight. Kept here so closing the panel or switching floors cannot unlock the draft. */
+const saving = new Set<string>();
+const savingListeners = new Set<() => void>();
+
+export function isSaving(workspaceId: string): boolean {
+  return saving.has(workspaceId);
+}
+
+export function setSaving(workspaceId: string, on: boolean): void {
+  if (on) saving.add(workspaceId);
+  else saving.delete(workspaceId);
+  for (const listener of [...savingListeners]) listener();
+}
+
+/** Calls `listener` whenever any save starts or ends; returns the unsubscribe. */
+export function subscribeSaving(listener: () => void): () => void {
+  savingListeners.add(listener);
+  return () => { savingListeners.delete(listener); };
+}

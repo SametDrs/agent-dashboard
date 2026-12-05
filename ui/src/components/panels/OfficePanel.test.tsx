@@ -601,8 +601,8 @@ test('drag moves the selected item in one step', () => {
   known();
   startEditing();
   fireEvent.mouseDown(canvas(), at(6, 6));
-  fireEvent.mouseMove(canvas(), at(6, 8));
-  fireEvent.mouseMove(canvas(), at(6, 10));
+  fireEvent.mouseMove(canvas(), { ...at(6, 8), buttons: 1 });
+  fireEvent.mouseMove(canvas(), { ...at(6, 10), buttons: 1 });
   fireEvent.mouseUp(canvas(), at(6, 10));
   expect(item('spare:2')?.textContent).toMatch(/\(6, 10\)/);
   fireEvent.click(button('Undo'));
@@ -780,23 +780,6 @@ test('edits and cancel are ignored while a save is in flight', async () => {
   expect(editList()).toBeNull();
 });
 
-test('a save landing after the draft changed keeps the newer draft', async () => {
-  known();
-  const reply = deferred<typeof okReply>();
-  view.office.saveOfficeLayout = vi.fn(() => reply.promise);
-  startEditing();
-  deletePlant();
-  fireEvent.click(button('Save'));
-  cleanup();
-  const second = mount();
-  fireEvent.click(item('spare:2')!);
-  fireEvent.keyDown(item('spare:2')!, { key: 'Delete' });
-  await act(async () => { reply.resolve(okReply); });
-  second.rerender(element());
-  expect(editList()).toBeTruthy();
-  expect(item('spare:2')).toBeNull();
-});
-
 function editThenChangeElsewhere() {
   known();
   view.office.saveOfficeLayout = vi.fn(() => Promise.resolve(okReply));
@@ -838,12 +821,10 @@ test('a failed layout read during editing shows retry and why Save is off', () =
   expect(view.office.loadOfficeLayout).toHaveBeenCalledWith('floor');
 });
 
-test('editor keys are ignored on toolbar buttons and form fields', () => {
+test('editor keys are ignored on form fields', () => {
   known();
   startEditing();
   fireEvent.click(item('spare:2')!);
-  fireEvent.keyDown(button('Undo'), { key: 'Delete' });
-  fireEvent.keyDown(button('Undo'), { key: 'r' });
   const fields = screen.getAllByRole('combobox');
   expect(fields.length).toBeGreaterThan(0);
   for (const field of fields) fireEvent.keyDown(field, { key: 'ArrowDown' });
@@ -903,7 +884,7 @@ test('a drag released just past the canvas edge still moves the item', () => {
   known();
   startEditing();
   fireEvent.mouseDown(canvas(), at(6, 6));
-  fireEvent.mouseMove(canvas(), at(6, 10));
+  fireEvent.mouseMove(canvas(), { ...at(6, 10), buttons: 1 });
   fireEvent.mouseLeave(canvas());
   fireEvent.mouseUp(document.body);
   expect(item('spare:2')?.textContent).toMatch(/\(6, 10\)/);
@@ -932,4 +913,102 @@ test('the canvas label says editing in edit mode', () => {
   known();
   startEditing();
   expect(canvas().getAttribute('aria-label')).toMatch(/Studio.*editing/);
+});
+
+// Task 5 review fixes, round 2.
+
+test('arrows move the cursor, not the selection, while a brush is picked', () => {
+  known();
+  startEditing();
+  fireEvent.click(item('spare:2')!);
+  fireEvent.click(within(screen.getByRole('list', { name: 'Furniture' })).getByRole('button', { name: 'Plant' }));
+  fireEvent.keyDown(canvas(), { key: 'ArrowRight' });
+  fireEvent.keyDown(canvas(), { key: 'ArrowDown' });
+  expect(item('spare:2')?.textContent).toMatch(/\(6, 6\)/);
+  fireEvent.click(button('Select'));
+  fireEvent.keyDown(canvas(), { key: 'ArrowDown' });
+  expect(item('spare:2')?.textContent).toMatch(/\(6, 7\)/);
+});
+
+test('R and Delete work on the editor toolbar and palette buttons, not on other buttons', () => {
+  known();
+  startEditing();
+  fireEvent.click(item('spare:2')!);
+  fireEvent.keyDown(button('Undo'), { key: 'r' });
+  expect(item('spare:2')?.textContent).toMatch(/90°/);
+  fireEvent.keyDown(within(screen.getByRole('list', { name: 'Furniture' })).getByRole('button', { name: 'Plant' }), { key: 'ArrowDown' });
+  expect(item('spare:2')?.textContent).toMatch(/\(6, 7\)/);
+  fireEvent.keyDown(button('Undo'), { key: 'ArrowDown' });
+  expect(item('spare:2')?.textContent).toMatch(/\(6, 7\)/);
+  fireEvent.keyDown(button('Undo'), { key: 'Delete' });
+  expect(item('spare:2')).toBeNull();
+});
+
+test('a save in flight survives closing the panel and a floor round trip', async () => {
+  view.workspaces.push(secondFloor);
+  known();
+  const reply = deferred<typeof okReply>();
+  view.office.saveOfficeLayout = vi.fn(() => reply.promise);
+  startEditing();
+  deletePlant();
+  fireEvent.click(button('Save'));
+  cleanup();
+  const { rerender } = mount();
+  expect((screen.getByRole('button', { name: /Saving/ }) as HTMLButtonElement).disabled).toBe(true);
+  view = { ...view, officeFloorId: secondFloor.id };
+  rerender(element());
+  view = { ...view, officeFloorId: 'floor' };
+  rerender(element());
+  expect((screen.getByRole('button', { name: /Saving/ }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(item('spare:2')!);
+  fireEvent.keyDown(item('spare:2')!, { key: 'Delete' });
+  expect(item('spare:2')).toBeTruthy();
+  await act(async () => { reply.resolve(okReply); });
+  expect(editList()).toBeNull();
+  expect(view.office.saveOfficeLayout).toHaveBeenCalledOnce();
+});
+
+test('undo, reset, cancel and the inspector are disabled while saving', async () => {
+  known();
+  const reply = deferred<typeof okReply>();
+  view.office.saveOfficeLayout = vi.fn(() => reply.promise);
+  startEditing();
+  fireEvent.click(item('spare:2')!);
+  expect(screen.getAllByRole('combobox').every(field => !(field as HTMLSelectElement).disabled)).toBe(true);
+  deletePlant();
+  fireEvent.click(button('Save'));
+  for (const name of ['Undo', 'Redo', 'Reset to template', 'Cancel', 'Select', 'Paint']) expect(button(name).disabled).toBe(true);
+  expect(screen.getAllByRole('combobox').every(field => (field as HTMLSelectElement).disabled)).toBe(true);
+  await act(async () => { reply.resolve(okReply); });
+});
+
+test('a save that timed out but landed counts as saved on retry', async () => {
+  known();
+  view.office.saveOfficeLayout = vi.fn(() => Promise.reject(new Error('timeout')));
+  const { rerender } = mount();
+  fireEvent.click(button('Edit floor'));
+  deletePlant();
+  await act(async () => { fireEvent.click(button('Save')); });
+  expect(screen.getByRole('alert')).toBeTruthy();
+  view = { ...view, office: { ...view.office, layouts: { floor: { layout: getDraft('floor')!.layout, corrupt: false } } } };
+  rerender(element());
+  fireEvent.click(button('Save'));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(view.office.saveOfficeLayout).toHaveBeenCalledOnce();
+  expect(editList()).toBeNull();
+});
+
+test('losing the window or the button mid-drag ends the drag and the stroke', () => {
+  known();
+  startEditing();
+  fireEvent.mouseDown(canvas(), at(6, 6));
+  fireEvent.mouseMove(canvas(), { ...at(6, 10), buttons: 1 });
+  fireEvent(window, new Event('blur'));
+  expect(item('spare:2')?.textContent).toMatch(/\(6, 10\)/);
+  fireEvent.click(screen.getByRole('button', { name: 'Dark wood' }));
+  fireEvent.mouseDown(canvas(), at(3, 10));
+  fireEvent.mouseMove(canvas(), { ...at(4, 10), buttons: 1 });
+  expect(getDraft('floor')?.stroke).toBeTruthy();
+  fireEvent.mouseMove(document.body, { buttons: 0 });
+  expect(getDraft('floor')?.stroke).toBeNull();
 });

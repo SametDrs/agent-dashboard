@@ -80,7 +80,7 @@ export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onRes
     dispatch({ type: 'tool', tool: 'paint' });
   };
   const toolButton = (value: 'select' | 'paint', label: string) =>
-    <button type="button" className={tool === value ? 'btn on' : 'btn'} aria-pressed={tool === value}
+    <button type="button" className={tool === value ? 'btn on' : 'btn'} aria-pressed={tool === value} disabled={saving}
       onClick={() => dispatch({ type: 'tool', tool: value })}>{label}</button>;
 
   return <section className="office-editor" aria-label={t('office.editor')}>
@@ -88,17 +88,17 @@ export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onRes
       onKeyDown={toolbarKey}>
       {toolButton('select', t('office.tool.select'))}
       {toolButton('paint', t('office.tool.paint'))}
-      <button type="button" className="btn" disabled={!selectedId && !brush.kind}
+      <button type="button" className="btn" disabled={saving || (!selectedId && !brush.kind)}
         onClick={() => dispatch(selectedId ? { type: 'rotate', id: selectedId } : { type: 'rotate' })}>{t('office.rotate')}</button>
-      <button type="button" className="btn" disabled={!selectedId}
+      <button type="button" className="btn" disabled={saving || !selectedId}
         onClick={() => selectedId && dispatch({ type: 'delete', id: selectedId })}>{t('office.delete')}</button>
-      <button type="button" className="btn" disabled={!state.past.length && !state.stroke}
+      <button type="button" className="btn" disabled={saving || (!state.past.length && !state.stroke)}
         onClick={() => dispatch({ type: 'undo' })}>{t('office.undo')}</button>
-      <button type="button" className="btn" disabled={!state.future.length}
+      <button type="button" className="btn" disabled={saving || !state.future.length}
         onClick={() => dispatch({ type: 'redo' })}>{t('office.redo')}</button>
-      <button type="button" className="btn" onClick={onReset}>{t('office.reset')}</button>
+      <button type="button" className="btn" disabled={saving} onClick={onReset}>{t('office.reset')}</button>
       <span className="office-editor-gap" />
-      <button type="button" className="btn" onClick={onCancel}>{t('office.cancel')}</button>
+      <button type="button" className="btn" disabled={saving} onClick={onCancel}>{t('office.cancel')}</button>
       {blocking && <span className="office-blocking-count">{t('office.blockingCount', { n: blockingCount })}</span>}
       <button type="button" className="btn primary" disabled={saving || blocking || !canSave}
         title={saveUnavailable ? t('office.saveUnavailable') : undefined} onClick={onSave}>
@@ -108,13 +108,13 @@ export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onRes
     {saveUnavailable && <p className="office-editor-hint" role="status">{t('office.saveUnavailable')}</p>}
     {error && <p className="office-editor-error" role="alert">{error}</p>}
     <EditorInspector state={state} dispatch={dispatch} catalog={catalog} roles={roles} providers={providers} characters={characters}
-      issues={issues} onPickIssue={pickIssue} />
+      disabled={saving} issues={issues} onPickIssue={pickIssue} />
     <div className="office-palette">
       <h3>{t('office.furniture')}</h3>
       <ul aria-label={t('office.furniture')}>
         {Object.entries(catalog.furniture).map(([kind, def]) => <li key={kind}>
           <button type="button" className={brush.kind === kind && tool === 'place' ? 'office-item on' : 'office-item'}
-            aria-pressed={brush.kind === kind && tool === 'place'} title={name(def.names)} onClick={() => pick(kind)}>
+            aria-pressed={brush.kind === kind && tool === 'place'} disabled={saving} title={name(def.names)} onClick={() => pick(kind)}>
             <Thumb sprite={def.sprites[0]} /><span>{name(def.names)}</span>
           </button>
         </li>)}
@@ -124,7 +124,7 @@ export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onRes
         <ul aria-label={t(`office.paints.${kind}`)} className="office-swatches">
           {paints.filter(([, def]) => def.kind === kind).map(([id, def]) => <li key={id}>
             <button type="button" className={brush.paint === id && tool === 'paint' ? 'office-item on' : 'office-item'}
-              aria-pressed={brush.paint === id && tool === 'paint'} title={name(def.names)} aria-label={name(def.names)}
+              aria-pressed={brush.paint === id && tool === 'paint'} disabled={saving} title={name(def.names)} aria-label={name(def.names)}
               onClick={() => swatch(id)}>
               <Thumb sprite={def.sprite} />
             </button>

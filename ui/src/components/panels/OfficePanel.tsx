@@ -12,7 +12,7 @@ import { FloorStrip, type OfficeFloor } from '../../office/FloorStrip';
 import { drawScene, furnitureAt, hitTest, tileAt, type EditOverlay } from '../../office/render';
 import { OfficeSim, type ActorView } from '../../office/sim';
 import { canPlace, canReplace, createEditState, isDirty, makeEditReducer, type EditAction } from '../../office/editModel';
-import { clearDraft, getDraft, getDraftBase, pruneDrafts, setDraft } from '../../office/editorState';
+import { clearDraft, getDraft, getDraftBase, isSaving, pruneDrafts, setDraft, setSaving, subscribeSaving } from '../../office/editorState';
 import { OfficeEditor } from '../../office/OfficeEditor';
 import { FurnitureList } from '../../office/EditorInspector';
 import type { Point } from '../../office/furniture';
@@ -358,15 +358,15 @@ export function OfficePanel() {
   const [hoverTile, setHoverTile] = useState<Point | null>(null);
   const [drag, setDrag] = useState<{ id: string; from: Point } | null>(null);
   const painting = useRef(false);
-  const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
   // Save found the stored layout changed since startEdit: overwrite it or drop the draft.
   const [conflict, setConflict] = useState(false);
   // Keyboard cursor tile: arrows move it when nothing is selected, Enter places or paints there.
   const [cursor, setCursor] = useState<Point | null>(null);
-  // A save in flight locks the draft; the ref answers before the next render does.
-  const savingRef = useRef(false);
+  // A save in flight locks the draft. The lock lives in editorState (per floor), so it outlives this component.
+  const saving = currentId !== null && isSaving(currentId);
+  useEffect(() => subscribeSaving(bumpDraft), []);
   const lastTile = useRef<Point | null>(null);
   const currentRef = useRef(currentId);
   currentRef.current = currentId;
@@ -382,7 +382,7 @@ export function OfficePanel() {
     if (workspaces.length) { pruneDrafts(openIds); bumpDraft(); }
   }, [openIds, workspaces.length]);
   const dispatch = useCallback((action: EditAction) => {
-    if (currentId === null || savingRef.current) return;
+    if (currentId === null || isSaving(currentId)) return;
     const current = getDraft(currentId);
     if (!current) return;
     const next = reduceEdit(current, action);
@@ -390,8 +390,6 @@ export function OfficePanel() {
   }, [currentId]);
   useLayoutEffect(() => {
     // Interaction state belongs to one floor: drop it when the floor changes.
-    savingRef.current = false;
-    setSaving(false);
     setSaveError(null);
     setConfirmCancel(false);
     setConflict(false);
@@ -583,7 +581,7 @@ export function OfficePanel() {
   }
 
   function leaveEdit() {
-    if (savingRef.current) return;
+    if (currentId !== null && isSaving(currentId)) return;
     if (currentId !== null) clearDraft(currentId);
     painting.current = false;
     setDrag(null);
@@ -596,7 +594,7 @@ export function OfficePanel() {
   }
 
   function cancelEdit() {
-    if (savingRef.current) return;
+    if (currentId !== null && isSaving(currentId)) return;
     if (edit && isDirty(edit)) setConfirmCancel(true);
     else leaveEdit();
   }
@@ -604,17 +602,27 @@ export function OfficePanel() {
   async function saveEdit(overwrite = false) {
     const id = currentId;
     const draft = id === null ? undefined : getDraft(id);
-    if (id === null || !draft || !storedKnown || savingRef.current) return;
+    if (id === null || !draft || !storedKnown || isSaving(id)) return;
     if (validateLayout(draft.layout, bundledCatalog).some(issue => issue.blocking)) return;
     // Another client (or a draft kept while the panel was closed) may have changed the stored row since startEdit.
     const base = getDraftBase(id);
-    if (!overwrite && base !== undefined && !sameLayout(base, savedLayout)) { setConflict(true); return; }
-    setConflict(false);
-    savingRef.current = true;
-    setSaving(true);
-    setSaveError(null);
     // Saving the current template drops the row instead, so the floor keeps following new roles.
     const toTemplate = sameLayout(draft.layout, template);
+    if (!overwrite && base !== undefined && !sameLayout(base, savedLayout)) {
+      // A save that timed out on our side but reached the store: the stored row is the draft, so there is nothing to overwrite.
+      if (toTemplate ? savedLayout === null && !stored?.corrupt : savedLayout !== null && sameLayout(draft.layout, savedLayout)) {
+        clearDraft(id);
+        setConfirmCancel(false);
+        setSaveError(null);
+        bumpDraft();
+        return;
+      }
+      setConflict(true);
+      return;
+    }
+    setConflict(false);
+    setSaving(id, true);
+    setSaveError(null);
     let reply: OfficeReplyMsg | undefined;
     let failure: string | null = null;
     try {
@@ -624,9 +632,8 @@ export function OfficePanel() {
     }
     // Only the saved snapshot is dropped: a newer draft (panel reopened during the save) stays.
     if (reply?.ok && getDraft(id) === draft) clearDraft(id);
+    setSaving(id, false);
     if (currentRef.current !== id) return;
-    savingRef.current = false;
-    setSaving(false);
     if (reply?.ok) {
       setConfirmCancel(false);
       bumpDraft();
@@ -689,15 +696,18 @@ export function OfficePanel() {
   const stroking = !!edit?.stroke;
   const releaseOutside = useRef<(event: globalThis.MouseEvent) => void>(() => {});
   releaseOutside.current = event => {
-    if (event.target === scene.canvas.current) return;
+    // Losing the window or a move with no button down means the release was missed: end like a mouseup would.
+    if (event.type === 'mouseup' && event.target === scene.canvas.current) return;
+    if (event.type === 'mousemove' && (event as globalThis.MouseEvent).buttons !== 0) return;
     endStroke();
     if (drag) finishDrag(lastTile.current);
   };
   useEffect(() => {
     if (!drag && !stroking) return;
-    const up = (event: globalThis.MouseEvent) => releaseOutside.current(event);
-    window.addEventListener('mouseup', up);
-    return () => window.removeEventListener('mouseup', up);
+    const end = (event: Event) => releaseOutside.current(event as globalThis.MouseEvent);
+    const types = ['mouseup', 'mousemove', 'blur', 'pointercancel'];
+    for (const type of types) window.addEventListener(type, end);
+    return () => { for (const type of types) window.removeEventListener(type, end); };
   }, [drag, stroking]);
 
   function applyAt(point: Point) {
@@ -723,9 +733,14 @@ export function OfficePanel() {
     // Form fields keep their keys; buttons keep plain keys (Enter, arrows, R, Delete), except the hidden furniture list.
     if (!onCanvas && (target.isContentEditable || target.matches('input, select, textarea'))) return false;
     const onButton = !onCanvas && target.matches('button') && !target.closest('[data-edit-keys]');
+    // The editor's own toolbar and palette buttons keep R and Delete (and arrows on the palette; the toolbar uses them to move focus).
+    const ownButton = onButton && !!target.closest('.office-editor-tools, .office-palette');
+    const toolbarButton = onButton && !!target.closest('.office-editor-tools');
     const { key } = event;
     const mod = event.ctrlKey || event.metaKey;
     const selected = edit.layout.furniture.find(item => item.id === edit.selectedId);
+    // With a brush or the paint tool the arrows steer the cursor, even if an item is still selected.
+    const moving = edit.tool === 'select' ? selected : undefined;
     const arrows: Record<string, [number, number]> = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
     if (mod && key.toLowerCase() === 'z') dispatch({ type: event.shiftKey ? 'redo' : 'undo' });
     else if (mod && key.toLowerCase() === 'y') dispatch({ type: 'redo' });
@@ -737,12 +752,13 @@ export function OfficePanel() {
         dispatch({ type: 'brush', kind: null, paint: null });
         dispatch({ type: 'tool', tool: 'select' });
       } else dispatch({ type: 'select', id: null });
-    } else if (onButton) return false;
+    } else if (onButton && !ownButton) return false;
+    else if (toolbarButton && Object.hasOwn(arrows, key)) return false;
     else if (key === 'r' || key === 'R') dispatch(selected ? { type: 'rotate', id: selected.id } : { type: 'rotate' });
     else if ((key === 'Delete' || key === 'Backspace') && selected) dispatch({ type: 'delete', id: selected.id });
-    else if (Object.hasOwn(arrows, key) && selected) {
+    else if (Object.hasOwn(arrows, key) && moving) {
       const [dx, dy] = arrows[key];
-      dispatch({ type: 'move', id: selected.id, x: selected.x + dx, y: selected.y + dy });
+      dispatch({ type: 'move', id: moving.id, x: moving.x + dx, y: moving.y + dy });
     } else if (Object.hasOwn(arrows, key) && editFloor) {
       const [dx, dy] = arrows[key];
       const from = cursor ?? hoverTile ?? { x: Math.floor(editFloor.cols / 2), y: Math.floor(editFloor.rows / 2) };
