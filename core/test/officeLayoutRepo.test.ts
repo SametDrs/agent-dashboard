@@ -138,8 +138,15 @@ test('schema rejects tiles length mismatch, palette index out of range, duplicat
   expect(ok(layout({ furniture: [{ ...desk, use: 'spare' }] }))).toBe(true);
   expect(ok(layout({ furniture: Array.from({ length: 401 }, (_, i) => ({ ...desk, id: `f${i}` })) }))).toBe(false);
   // grid limits
-  expect(ok(layout({ cols: 15 }))).toBe(false);
-  expect(ok(layout({ rows: 11 }))).toBe(false);
+  const grid = (cols: number, rows: number) => {
+    const base = layout({ cols, rows });
+    const tiles = 'f'.repeat(cols * rows);
+    return { ...base, tiles, paint: Array.from(tiles, () => 0), furniture: [] };
+  };
+  expect(ok(grid(15, 12))).toBe(false);
+  expect(ok(grid(16, 11))).toBe(false);
+  expect(ok(grid(65, 12))).toBe(false);
+  expect(ok(grid(16, 49))).toBe(false);
   // appearances
   expect(ok(layout({ appearances: { 'main:gpt': 'c' } }))).toBe(false);
   expect(ok(layout({ appearances: { 'role:x': '' } }))).toBe(false);
@@ -147,4 +154,30 @@ test('schema rejects tiles length mismatch, palette index out of range, duplicat
   // unknown keys
   expect(ok({ ...layout(), extra: 1 })).toBe(false);
   expect(ok(layout({ furniture: [{ ...desk, extra: 1 } as never] }))).toBe(false);
+});
+
+test('schema accepts the documented maximums', () => {
+  const ok = (value: unknown) => officeLayoutSchema.safeParse(value).success;
+  const tiles = 'f'.repeat(64 * 48);
+  const biggest = { ...layout(), cols: 64, rows: 48, tiles, paint: Array.from(tiles, () => 0) };
+  expect(ok(biggest)).toBe(true);
+  expect(ok({ ...biggest, palette: Array.from({ length: 32 }, (_, i) => `p${i}`) })).toBe(true);
+  const furniture = Array.from({ length: 400 }, (_, i) => ({ id: `f${i}`, kind: 'plant', x: 1, y: 1, rot: 0 as const }));
+  expect(ok(layout({ furniture }))).toBe(true);
+  const appearances = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`role:r${i}`, 'c']));
+  expect(ok(layout({ appearances }))).toBe(true);
+});
+
+test('schema checks sizes before parsing the elements', () => {
+  const junk = (n: number) => Array.from({ length: n }, () => 'junk');
+  const count = (value: unknown) => {
+    const result = officeLayoutSchema.safeParse(value);
+    return result.success ? 0 : result.error.issues.length;
+  };
+  expect(count({ ...layout(), furniture: junk(5000) })).toBeGreaterThan(0);
+  expect(count({ ...layout(), furniture: junk(5000) })).toBeLessThanOrEqual(2);
+  expect(count({ ...layout(), paint: junk(50000) })).toBeLessThanOrEqual(2);
+  expect(count({ ...layout(), palette: junk(500) })).toBeLessThanOrEqual(2);
+  const appearances = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`bad${i}`, 1]));
+  expect(count({ ...layout(), appearances })).toBeLessThanOrEqual(2);
 });

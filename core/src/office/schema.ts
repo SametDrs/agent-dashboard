@@ -23,7 +23,10 @@ export const officeLayoutSchema = z.strictObject({
   palette: z.array(ident).min(1).max(32),
   paint: z.array(z.number().int().min(0)).max(maxTiles),
   furniture: z.array(furnitureSchema).max(400),
-  appearances: z.record(appearanceKey, ident).refine(record => Object.keys(record).length <= 200),
+  // Count the entries before any key or value is parsed.
+  appearances: z.record(z.string(), z.unknown())
+    .refine(record => Object.keys(record).length <= 200, 'at most 200 appearances')
+    .pipe(z.record(appearanceKey, ident)),
 }).superRefine((layout, ctx) => {
   const count = layout.cols * layout.rows;
   if (layout.tiles.length !== count) ctx.addIssue({ code: 'custom', path: ['tiles'], message: 'tiles length must be cols * rows' });

@@ -624,11 +624,11 @@ export class CoreHub {
   private officeReply(msg: OfficeCommand): OfficeReplyMsg {
     const reply = { type: 'ctlReply', requestId: msg.requestId } as const;
     const repo = this.officeLayouts!;
-    const workspace = this.workspaces!.get(msg.workspaceId);
-    // Get answers for archived floors too, so the history keeps them. Save and Reset need a live workspace.
-    if (!workspace || (msg.type !== 'ctlOfficeGet' && workspace.archived)) return { ...reply, ok: false, error: 'unknown-workspace' };
     let layout: Extract<ServerMsg, { type: 'officeLayout' }>['layout'];
     try {
+      const workspace = this.workspaces!.get(msg.workspaceId);
+      // Get answers for archived floors too, so the history keeps them. Save and Reset need a live workspace.
+      if (!workspace || (msg.type !== 'ctlOfficeGet' && workspace.archived)) return { ...reply, ok: false, error: 'unknown-workspace' };
       switch (msg.type) {
         case 'ctlOfficeGet':
           return { ...reply, ok: true, officeLayout: repo.get(msg.workspaceId) };

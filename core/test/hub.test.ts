@@ -1906,7 +1906,7 @@ async function addOfficeWorkspace(client: Awaited<ReturnType<typeof connect>>, r
 }
 
 test('ctlOfficeSave on an unknown or archived workspace is unknown-workspace', async () => {
-  await startHub();
+  const started = await startHub();
   const client = await connect();
   await client.next('snapshot');
   const layout = officeDoc();
@@ -1922,13 +1922,18 @@ test('ctlOfficeSave on an unknown or archived workspace is unknown-workspace', a
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: true });
   client.send({ type: 'ctlWorkspaceArchive', requestId: 5, workspaceId });
   expect(await client.next('ctlReply')).toMatchObject({ requestId: 5, ok: true });
-  client.send({ type: 'ctlOfficeSave', requestId: 6, workspaceId, layout });
+  const other = officeDoc({ furniture: [] });
+  client.send({ type: 'ctlOfficeSave', requestId: 6, workspaceId, layout: other });
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 6, ok: false, error: 'unknown-workspace' });
   client.send({ type: 'ctlOfficeReset', requestId: 7, workspaceId });
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 7, ok: false, error: 'unknown-workspace' });
   // Archiving keeps the row, and Get still answers for the archived workspace.
   client.send({ type: 'ctlOfficeGet', requestId: 8, workspaceId });
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 8, ok: true, officeLayout: layout });
+  // Rejected requests write nothing and broadcast nothing; only the committed save broadcast.
+  const rows = started['db']!.raw().prepare('SELECT workspace_id FROM office_layouts').all();
+  expect(rows).toEqual([{ workspace_id: workspaceId }]);
+  expect(client.inbox.filter(m => m.type === 'officeLayout')).toHaveLength(1);
 });
 
 test('save broadcasts officeLayout to every client', async () => {
@@ -1974,6 +1979,17 @@ test('office save too large and storage failures reply with codes and do not bro
   vi.spyOn(console, 'error').mockImplementation(() => {});
   client.send({ type: 'ctlOfficeSave', requestId: 2, workspaceId, layout: officeDoc() });
   expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 2, ok: false, error: 'office-storage-failed' });
+  expect(client.inbox.some(m => m.type === 'officeLayout')).toBe(false);
+  vi.spyOn(started['officeLayouts']!, 'reset').mockImplementationOnce(() => { throw new Error('Internal storage details'); });
+  client.send({ type: 'ctlOfficeReset', requestId: 3, workspaceId });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 3, ok: false, error: 'office-storage-failed' });
+  vi.spyOn(started['officeLayouts']!, 'get').mockImplementationOnce(() => { throw new Error('Internal storage details'); });
+  client.send({ type: 'ctlOfficeGet', requestId: 4, workspaceId });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 4, ok: false, error: 'office-storage-failed' });
+  // A failing workspace lookup is a storage failure too, not a raw error reply.
+  vi.spyOn(started['workspaces']!, 'get').mockImplementationOnce(() => { throw new Error('database is locked'); });
+  client.send({ type: 'ctlOfficeGet', requestId: 5, workspaceId });
+  expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: 5, ok: false, error: 'office-storage-failed' });
   expect(client.inbox.some(m => m.type === 'officeLayout')).toBe(false);
 });
 
