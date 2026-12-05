@@ -844,3 +844,13 @@ The first regression run failed 17 new cases covering all 12 findings and passed
 - Phase end: full `npx vitest run` 97 files, 1949 passed (4 skipped); `npx tsc -b` clean; `npm run build` clean; shots full matrix (scratch dir) 2 passed; `npm run e2e` 61 passed, 5 skipped.
 - Metrics: header at 1000x700 = 90 px for `start` (12.9%), 118 px for `chat-approval` (16.9%); dock top at 760x500 = 90 px (`start`), 126 px (`chat-approval`).
 - Shots compared with the pre-design baseline (chat-approval 1000x700: one-row workspace bar with the Workspace menu instead of three wrapped rows, UI font for labels, chat list visible). Read: chat-approval 1000x700 dark/light, 760x500 light, settings-appearance 1000x700 light, office 760x500 tr. Still off: at 760x500 the approval card shows title and path but its Allow row needs a scroll inside the approval list (pre-existing; header + list + card + composer do not fit the short panel).
+
+## 2026-12-05 — Phase 9 Task 1 (probes and dependencies)
+
+- Commit: (uncommitted; manager commits). Writer: Claude Opus coder. Reviewer: pending.
+- Dependencies: `node-pty` 1.1.0, `@xterm/xterm` 6.0.0, `@xterm/addon-fit` 0.11.0 (exact, all MIT). node-pty has N-API prebuilds for win32-x64, no build step ran.
+- `core/src/terminal/pty.ts`: `PtyProcess`, `PtySpawnOptions`, `PtySpawn`, `loadPty(load?)` (lazy `createRequire`, cached also on failure, one `console.error`, `useConpty: true` on win32), `resetPtyForTest()`. Boundary test: only `terminal/pty.ts` imports `node-pty`.
+- ConPTY keeps the event loop alive: `real pty echoes a line` runs `core/test/helpers/ptyEcho.ts` in a child Node (`--import tsx`, 10 s internal deadline, 20 s `execFile` timeout with SIGKILL).
+- `core/scripts/probe-pty.ts`: Windows PowerShell `-NoLogo` echoed `ad-pty-probe-ok`; `kill()` then printed `AttachConsole failed` from node-pty's console-list agent (harmless).
+- Build: `out/main/core.js` keeps `require("node-pty")` external. Built app with `AD_E2E=1` and a temporary debug hook in `core/src/main.ts` logged `[core] AD_PTY_DEBUG loadPty=ok`; hook removed.
+- `core/scripts/probe-cli-setup.ts` (execFile, no shell, 5 s; redacts home, user, e-mail and account JSON fields): Claude 2.1.337, Codex 0.172.0, agy 1.5.24; `claude auth status` JSON exit 0, `codex login status` exit 0 (stderr `Logged in using ChatGPT`), agy has no status command. Research doc: `docs/superpowers/research/2026-12-05-cli-setup-probe.md` (install and sign-in from official docs with URLs; vendor minimum versions not documented).

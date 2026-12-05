@@ -30,3 +30,14 @@ test('core does not import electron, app or ui', () => {
   const bad = files.filter(file => forbidden.test(readFileSync(file, 'utf8')));
   expect(bad).toEqual([]);
 });
+
+test('only terminal/pty.ts imports node-pty', () => {
+  const src = path.resolve(__dirname, '../src');
+  const nodePty = /['"`]node-pty(?:\/[^'"`]*)?['"`]/;
+  expect(nodePty.test("import x from 'node-pty'")).toBe(true);
+  expect(nodePty.test("require('node-pty')")).toBe(true);
+  const allowed = path.join(src, 'terminal', 'pty.ts');
+  const bad = walk(src).filter(file => file !== allowed && nodePty.test(readFileSync(file, 'utf8')));
+  expect(bad).toEqual([]);
+  expect(nodePty.test(readFileSync(allowed, 'utf8'))).toBe(true);
+});
