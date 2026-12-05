@@ -39,7 +39,7 @@ export function TerminalPanel() {
               select(list[next].id);
               tabs.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
             }}>
-            {term.title}{term.exited && <span className="chip">{term.exitCode === null ? t('pty.exited') : t('pty.code', { code: term.exitCode })}</span>}
+            <span className="pty-tab-title" title={term.title}>{term.title}</span>{term.exited && <span className="chip">{term.exitCode === null ? t('pty.exited') : t('pty.code', { code: term.exitCode })}</span>}
           </button>
           <button type="button" className="btn sm" aria-label={t('panel.close', { title: term.title })} onClick={() => close(term.id)}>×</button>
         </div>)}

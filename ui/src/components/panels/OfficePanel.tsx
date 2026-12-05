@@ -813,6 +813,8 @@ export function OfficePanel() {
   const canDiff = actor?.kind === 'native' || office.sessions.some(session => session.id === actor?.sessionId && session.nativeId);
   return <div className={`office-panel${compact ? ' office-compact' : ''}${edit ? ' office-editing' : ''}`} ref={panel}
     onKeyDown={event => {
+      // Keys typed into an embedded terminal belong to the shell (Escape in vim, less, fzf).
+      if ((event.target as Element).closest?.('.pty-view')) return;
       if (editKey(event)) { event.preventDefault(); event.stopPropagation(); return; }
       if (drawerOpen && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeDrawer(); }
     }}>

@@ -168,6 +168,19 @@ test('clicking an actor opens the drawer with Chat, Terminal and Diff', () => {
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
+test('Escape typed inside the drawer terminal keeps the drawer open; on the toggle it closes', () => {
+  const shell = { id: 'existing', kind: 'shell' as const, workspaceId: 'floor', cwd: '/floor', title: 'Floor', provider: null,
+    cols: 80, rows: 24, createdAt: 1, exited: false, exitCode: null };
+  view.terminal.list = [shell];
+  clickDrawerTerminal();
+  const term = screen.getByRole('group', { name: 'existing' });
+  term.className = 'pty-view';
+  fireEvent.keyDown(term, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).not.toBeNull();
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Terminal' }), { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
 test('an unoccupied desk shows its provider and dismisses on outside click', () => {
   mount();
   advance(0);

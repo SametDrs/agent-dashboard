@@ -469,14 +469,19 @@
   .pty-panel{height:100%;gap:var(--space-3);padding:var(--space-3)}
   .pty-toolbar,.pty-tabs,.pty-tab{display:flex;align-items:center;min-width:0;gap:var(--space-2)}
   .pty-toolbar{flex-wrap:wrap}
-  .pty-tabs{max-width:100%;overflow-x:auto;flex-wrap:nowrap}
-  .pty-tab{flex:none}
+  .pty-tabs{max-width:100%;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
+  .pty-tabs::-webkit-scrollbar{display:none}
+  .pty-tab{flex:none;max-width:12rem}
+  .pty-tab>[role="tab"]{display:flex;align-items:center;min-width:0;overflow:hidden}
+  .pty-tab-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .pty-tab .chip{margin-inline-start:var(--space-2)}
   .pty-content,.pty-view,.pty-host{flex:1;min-height:0;min-width:0}
   .pty-view{background:var(--color-term-bg);padding:var(--space-2)}
   .office-drawer:has(.pty-view){width:min(36rem,100%)}
   .office-actions .pty-view{order:1;flex:1 0 100%;height:clamp(7rem,22vh,16rem)}
   .pty-host .xterm{height:100%}
+  .pty-host,.pty-host .xterm,.pty-host .xterm-viewport{background-color:var(--color-term-bg)}
+  .pty-host .xterm-viewport{scrollbar-color:var(--color-border) var(--color-term-bg)}
   .office-drawer dd.claude{color:var(--color-claude)}
   .office-drawer dd.codex{color:var(--color-codex)}
   .office-drawer dd.agy{color:var(--color-agy)}

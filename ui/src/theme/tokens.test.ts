@@ -40,8 +40,9 @@ it('terminal colors exist in both themes and meet their pairs', () => {
     const palette: Record<string, string> = THEMES[theme];
     for (const key of ['bg', 'fg', 'cursor', 'selection', ...colors, ...colors.map(c => 'bright-' + c)]) {
       expect(palette['term-' + key]).toMatch(HEX);
-      if (['bg', 'cursor', 'selection', ...(theme === 'dark' ? ['black'] : ['white', 'bright-white'])].includes(key)) continue;
-      expect(contrastRatio(palette['term-' + key], palette['term-bg'])).toBeGreaterThanOrEqual(key === 'fg' ? 4.5 : 3);
+      if (['bg', 'cursor', 'selection'].includes(key)) continue;
+      expect(contrastRatio(palette['term-' + key], palette['term-bg']), `${theme} ${key}`)
+        .toBeGreaterThanOrEqual(key === 'bright-black' ? 3 : 4.5);
     }
   }
 });

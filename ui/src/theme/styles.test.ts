@@ -120,6 +120,17 @@ describe('cssAudit', () => {
   });
 });
 
+describe('terminal styles', () => {
+  it('tab labels ellipsize with a max width and a hidden scrollbar', () => {
+    expect(STYLES).toMatch(/\.pty-tab\{[^}]*max-width:[^}]*\}/);
+    expect(STYLES).toMatch(/\.pty-tab-title\{[^}]*text-overflow:ellipsis[^}]*\}/);
+    expect(STYLES).toMatch(/\.pty-tabs\{[^}]*scrollbar-width:none[^}]*\}/);
+  });
+  it('themes the xterm viewport background with the terminal token', () => {
+    expect(STYLES).toMatch(/\.pty-host \.xterm-viewport\{[^}]*background-color:var\(--color-term-bg\)/);
+  });
+});
+
 describe('styles.css', () => {
   it('styles.css has no raw colors', () => {
     expect(rawColors(STYLES)).toEqual([]);

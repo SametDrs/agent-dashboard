@@ -85,8 +85,21 @@ test('reconnect re-attaches live sinks', () => {
   store.attachTerminal('term', sink);
   connection(false);
   connection(true);
-  receive(snapshot);
+  receive({ ...snapshot, terminals: [{ id: 'term', kind: 'shell', workspaceId: 'w', provider: null, title: 'Shell', cwd: '/w',
+    cols: 80, rows: 24, createdAt: 0, exited: false, exitCode: null }] });
   expect(sent.map(m => m.type)).toEqual(['termAttach', 'termAttach']);
+});
+
+test('a snapshot without a streamed terminal ends it instead of re-attaching', () => {
+  const { store, sent, sink, receive } = terminalStore();
+  store.attachTerminal('gone', sink);
+  receive({ type: 'termData', terminalId: 'gone', data: 'old' });
+  receive(snapshot);
+  expect(sent.map(m => m.type)).toEqual(['termAttach']);
+  expect(sink.exit).toHaveBeenCalledWith(null);
+  const late = { replay: vi.fn(), data: vi.fn(), exit: vi.fn() };
+  store.attachTerminal('gone', late);
+  expect(late.replay).toHaveBeenCalledWith('', false);
 });
 
 test('termData goes to sinks, not React state', () => {

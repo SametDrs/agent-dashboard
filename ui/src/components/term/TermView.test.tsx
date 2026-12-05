@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { TermView } from './TermView';
 import { attachTerminal, resizeTerminal, writeTerminal } from '../../coreStore';
@@ -12,9 +12,10 @@ vi.mock('../../layout/DockContext', async original => ({ ...await original<typeo
 const view = () => <TermView terminalId="one" active label="Shell" />;
 const sink = () => vi.mocked(attachTerminal).mock.calls.at(-1)![1];
 let resize: () => void;
+let resizes: Array<() => void> = [];
 beforeEach(() => {
-  vi.clearAllMocks(); x.visible = true;
-  vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { resize = cb; } observe() {} disconnect() {} });
+  vi.clearAllMocks(); x.visible = true; resizes = [];
+  vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { resize = cb; resizes.push(cb); } observe() {} disconnect() {} });
   x.onData.mockReturnValue({ dispose: vi.fn() });
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -44,4 +45,18 @@ test('theme change re-applies the xterm theme', async () => {
   document.documentElement.dataset.theme = 'light';
   await waitFor(() => expect(x.options.theme).toMatchObject({ background: 'test-background' }));
   document.documentElement.style.removeProperty('--color-term-bg');
+});
+test('two visible views of one terminal: only the most recent one sends resize', () => {
+  vi.useFakeTimers();
+  const ui = render(<><TermView terminalId="one" active label="Panel" /><TermView terminalId="one" active label="Drawer" /></>);
+  vi.mocked(resizeTerminal).mockClear();
+  const observers = resizes; observers.forEach(cb => cb());
+  vi.advanceTimersByTime(50);
+  expect(resizeTerminal).toHaveBeenCalledTimes(1);
+  // Focusing the first view hands it ownership.
+  vi.mocked(resizeTerminal).mockClear();
+  fireEvent.focusIn(ui.getByRole('group', { name: 'Panel' }));
+  expect(resizeTerminal).toHaveBeenCalledTimes(1);
+  observers.forEach(cb => cb()); vi.advanceTimersByTime(50);
+  expect(resizeTerminal).toHaveBeenCalledTimes(2);
 });

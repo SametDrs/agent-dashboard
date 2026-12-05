@@ -16,6 +16,12 @@ function copySelection(terminal: Terminal) {
   if (terminal.hasSelection()) document.execCommand('copy');
 }
 
+// Visible views of one terminal (panel + drawer) must not fight over its size: only the most
+// recently focused view (else the most recently mounted) sends termResize.
+type Sink = { send: () => void };
+const sinks = new Map<string, { views: Sink[]; focused?: Sink }>();
+const owner = (id: string) => { const entry = sinks.get(id); return entry?.focused && entry.views.includes(entry.focused) ? entry.focused : entry?.views.at(-1); };
+
 export function TermView({ terminalId, active, label }: { terminalId: string; active: boolean; label: string }) {
   const t = useT();
   const hint = useId();
@@ -65,6 +71,13 @@ export function TermView({ terminalId, active, label }: { terminalId: string; ac
     });
     const input = terminal.onData(data => writeTerminal(terminalId, data));
     let timer: ReturnType<typeof setTimeout>;
+    const me: Sink = { send: () => resizeTerminal(terminalId, Math.max(2, Math.min(500, terminal.cols)), Math.max(1, Math.min(200, terminal.rows))) };
+    const entry = sinks.get(terminalId) ?? { views: [] };
+    sinks.set(terminalId, entry);
+    entry.views.push(me);
+    const focus = () => { entry.focused = me; me.send(); };
+    const element = group.current;
+    element?.addEventListener('focusin', focus);
     const schedule = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -72,13 +85,20 @@ export function TermView({ terminalId, active, label }: { terminalId: string; ac
         const cols = Math.max(2, Math.min(500, terminal.cols));
         const rows = Math.max(1, Math.min(200, terminal.rows));
         if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows);
-        resizeTerminal(terminalId, cols, rows);
+        if (owner(terminalId) === me) resizeTerminal(terminalId, cols, rows);
       }, 50);
     };
     const observer = new ResizeObserver(schedule);
     observer.observe(host.current!);
     schedule();
-    return () => { observer.disconnect(); clearTimeout(timer); input.dispose(); detach(); };
+    return () => {
+      observer.disconnect(); clearTimeout(timer); input.dispose(); detach();
+      element?.removeEventListener('focusin', focus);
+      entry.views.splice(entry.views.indexOf(me), 1);
+      if (entry.focused === me) delete entry.focused;
+      if (!entry.views.length) sinks.delete(terminalId);
+      else owner(terminalId)?.send();
+    };
   }, [active, visible, terminalId]);
   return <div className="pty-view" ref={group} role="group" aria-label={label} aria-describedby={hint} tabIndex={-1}>
     <span id={hint} hidden>{t('pty.leave')}</span><div className="pty-host" ref={host} />

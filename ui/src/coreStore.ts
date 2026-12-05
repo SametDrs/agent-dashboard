@@ -283,7 +283,13 @@ export function createCoreStore(transport: Transport) {
       return;
     }
     if (message.type === 'snapshot') {
-      for (const terminalId of streams.keys()) transport.send({ type: 'termAttach', terminalId });
+      const live = new Set(message.terminals.map(term => term.id));
+      for (const [terminalId, stream] of streams) {
+        if (live.has(terminalId)) { transport.send({ type: 'termAttach', terminalId }); continue; }
+        // The terminal is gone from the core: show it as ended instead of attaching a dead id.
+        stream.chunks = []; stream.length = 0; stream.truncated = false; stream.exitCode = null;
+        stream.sinks.forEach(sink => sink.exit(null));
+      }
     }
     if (message.type === 'ctlReply') {
       const entry = pendingRequests.get(message.requestId);
