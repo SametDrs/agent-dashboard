@@ -1,10 +1,12 @@
 import { useContext, useMemo } from 'react';
 import type { CSSProperties } from 'react';
+import type { Provider, RoleView } from '@shared/types';
 import { LanguageContext, useT } from '../i18n';
 import type { FurnitureCatalog, Rect } from './atlas';
 import atlasJson from './assets/atlas.json';
 import type { EditAction, EditState } from './editModel';
-import { validateLayout } from './layout';
+import { validateLayout, type LayoutIssue } from './layout';
+import { EditorInspector } from './EditorInspector';
 
 const atlasUrl = new URL('./assets/atlas.png', import.meta.url).href;
 const spriteRects = atlasJson.sprites as Record<string, Rect>;
@@ -21,6 +23,12 @@ interface OfficeEditorProps {
   error: string | null;
   /** False while the stored layout is unknown; Save then stays off whatever the draft says. */
   canSave?: boolean;
+  roles?: RoleView[];
+  /** Enabled providers. */
+  providers?: Provider[];
+  /** Atlas character keys. */
+  characters?: string[];
+  onPickIssue?: (issue: LayoutIssue) => void;
 }
 
 function Thumb({ sprite }: { sprite: string | undefined }) {
@@ -34,11 +42,18 @@ function Thumb({ sprite }: { sprite: string | undefined }) {
   return <span className="office-thumb" aria-hidden="true"><span style={style} /></span>;
 }
 
-export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onReset, saving, error, canSave = true }: OfficeEditorProps) {
+export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onReset, saving, error, canSave = true,
+  roles = [], providers = [], characters = [], onPickIssue }: OfficeEditorProps) {
   const t = useT();
   const lang = useContext(LanguageContext);
   const name = (names: { en: string; tr?: string }) => (lang === 'tr' && names.tr) || names.en;
-  const blocking = useMemo(() => validateLayout(state.layout, catalog).some(issue => issue.blocking), [state.layout, catalog]);
+  const issues = useMemo(() => validateLayout(state.layout, catalog), [state.layout, catalog]);
+  const blockingCount = issues.filter(issue => issue.blocking).length;
+  const blocking = blockingCount > 0;
+  const pickIssue = (issue: LayoutIssue) => {
+    if (issue.furnitureId !== undefined) dispatch({ type: 'select', id: issue.furnitureId });
+    onPickIssue?.(issue);
+  };
   const paints = Object.entries(catalog.paints);
   const { tool, brush, selectedId } = state;
   const pick = (kind: string) => {
@@ -68,11 +83,14 @@ export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onRes
       <button type="button" className="btn" onClick={onReset}>{t('office.reset')}</button>
       <span className="office-editor-gap" />
       <button type="button" className="btn" onClick={onCancel}>{t('office.cancel')}</button>
+      {blocking && <span className="office-blocking-count">{t('office.blockingCount', { n: blockingCount })}</span>}
       <button type="button" className="btn primary" disabled={saving || blocking || !canSave} onClick={onSave}>
         {saving ? t('office.saving') : t('office.save')}</button>
     </div>
     {blocking && <p className="office-editor-hint" role="status">{t('office.blocking')}</p>}
     {error && <p className="office-editor-error" role="alert">{error}</p>}
+    <EditorInspector state={state} dispatch={dispatch} catalog={catalog} roles={roles} providers={providers} characters={characters}
+      issues={issues} onPickIssue={pickIssue} />
     <div className="office-palette">
       <h3>{t('office.furniture')}</h3>
       <ul aria-label={t('office.furniture')}>

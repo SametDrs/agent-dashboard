@@ -14,6 +14,7 @@ import { OfficeSim, type ActorView } from '../../office/sim';
 import { canPlace, createEditState, isDirty, makeEditReducer, type EditAction } from '../../office/editModel';
 import { clearDraft, getDraft, pruneDrafts, setDraft } from '../../office/editorState';
 import { OfficeEditor } from '../../office/OfficeEditor';
+import { FurnitureList } from '../../office/EditorInspector';
 import type { Point } from '../../office/furniture';
 import { providerName } from '../SessionGrid';
 import { requestErrorText } from '../ctlError';
@@ -360,6 +361,13 @@ export function OfficePanel() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmCancel, setConfirmCancel] = useState(false);
+  // A picked issue without an item flashes its tile: for a moment only that tile is marked.
+  const [flash, setFlash] = useState<Point | null>(null);
+  useEffect(() => {
+    if (!flash) return;
+    const timer = setTimeout(() => setFlash(null), 1500);
+    return () => clearTimeout(timer);
+  }, [flash]);
   const openIds = useMemo(() => floors.map(floor => floor.id), [floors]);
   useEffect(() => {
     if (workspaces.length) { pruneDrafts(openIds); bumpDraft(); }
@@ -390,8 +398,8 @@ export function OfficePanel() {
   }, [edit, hoverTile, drag]);
   const editView = useMemo(() => edit && editFloor ? {
     floor: editFloor,
-    overlay: { grid: true, selectedId: edit.selectedId, ghost, issueTiles: issuePoints(editIssues, edit.layout.furniture) },
-  } : null, [edit, editFloor, ghost, editIssues]);
+    overlay: { grid: true, selectedId: edit.selectedId, ghost, issueTiles: flash ? [flash] : issuePoints(editIssues, edit.layout.furniture) },
+  } : null, [edit, editFloor, ghost, editIssues, flash]);
   const scene = useOfficeCanvas(floor, currentId, actors, visible, editView);
   const [selection, setSelection] = useState<{ actorId?: string; deskId?: string } | null>(null);
   const [compact, setCompact] = useState(false);
@@ -661,10 +669,6 @@ export function OfficePanel() {
     return true;
   }
 
-  const kindName = (kind: string) => {
-    const def = Object.hasOwn(bundledCatalog.furniture, kind) ? bundledCatalog.furniture[kind] : undefined;
-    return def?.names.en ?? kind;
-  };
   const floorName = workspace?.name ?? t('panel.office');
   const roleName = (id?: string | null) => office.roles.find(role => role.id === id)?.name;
   const deskLabel = desk?.provider ? providerName[desk.provider] : roleName(desk?.roleId) ?? t('office.spareDesk');
@@ -677,12 +681,8 @@ export function OfficePanel() {
     {floors.length > 0 && <FloorStrip floors={floors} currentId={currentId} onPick={pickFloor} disabled={!!edit} />}
     <div className="office-stage" ref={stage}>
       {/* Inside the stage so the floor strip never covers the list or its focus overlay. */}
-      {edit ? <ul className="office-actor-list" aria-label={t('office.editList')}>
-        {edit.layout.furniture.map(item => <li key={item.id}><button type="button" className="btn"
-          aria-pressed={edit.selectedId === item.id} onClick={() => dispatch({ type: 'select', id: item.id })}>
-          {kindName(item.kind)} · {item.id} ({item.x}, {item.y}) {item.rot}°
-        </button></li>)}
-      </ul> : <ul className="office-actor-list" aria-label={t('office.actors')}>
+      {edit ? <FurnitureList layout={edit.layout} selectedId={edit.selectedId} catalog={bundledCatalog}
+        onSelect={id => dispatch({ type: 'select', id })} /> : <ul className="office-actor-list" aria-label={t('office.actors')}>
         {actors.map(actor => <li key={actor.id}><button type="button" className="btn" onClick={event => showActor(actor, event.currentTarget)}>
           {actor.label} · {providerName[actor.provider]}
         </button></li>)}
@@ -745,6 +745,7 @@ export function OfficePanel() {
     </div>
     {edit && <OfficeEditor state={edit} dispatch={dispatch} catalog={bundledCatalog} onSave={() => { void saveEdit(); }}
       onCancel={cancelEdit} onReset={() => dispatch({ type: 'replace', layout: template })} saving={saving} error={saveError}
-      canSave={storedKnown} />}
+      canSave={storedKnown} roles={office.roles} providers={enabled} characters={appearances}
+      onPickIssue={issue => { if (issue.furnitureId === undefined && issue.x !== undefined && issue.y !== undefined) setFlash({ x: issue.x, y: issue.y }); }} />}
   </div>;
 }

@@ -225,7 +225,7 @@ describe('history', () => {
     expect(state.future).toHaveLength(1);
     state = run(state, { type: 'place', x: 5, y: 8 });
     expect(state.future).toHaveLength(0);
-    expect(find(state, 'f-1')).toMatchObject({ x: 5, y: 8 });
+    expect(find(state, 'f-2')).toMatchObject({ x: 5, y: 8 });
   });
 
   test('undo restores a deleted desk with its use', () => {
@@ -236,14 +236,70 @@ describe('history', () => {
 
   test('history keeps the last 100 steps', () => {
     let state = run(start(), { type: 'brush', kind: 'plant' }, { type: 'place', x: 3, y: 8 });
-    for (let i = 0; i < 150; i++) state = reduce(state, { type: 'move', id: 'f-1', x: 3 + ((i + 1) % 2), y: 8 });
+    const history = [state.layout];
+    for (let i = 0; i < 150; i++) {
+      state = reduce(state, { type: 'move', id: 'f-1', x: 3 + ((i + 1) % 2), y: 8 });
+      history.push(state.layout);
+    }
     expect(state.past).toHaveLength(100);
     let walked = state;
     for (let i = 0; i < 100; i++) walked = reduce(walked, { type: 'undo' });
     expect(walked.past).toHaveLength(0);
     expect(reduce(walked, { type: 'undo' })).toBe(walked);
-    // The oldest steps are gone, so the original floor (before the first place) is out of reach.
-    expect(walked.layout.furniture.some(item => item.id === 'f-1')).toBe(true);
+    // The oldest steps are gone: the walk ends at the layout after commit 51 (place + 50 moves), not before the place.
+    expect(walked.layout).toBe(history[50]);
+  });
+
+  test('redo keeps past within the history cap', () => {
+    const filled = run(start(), { type: 'brush', kind: 'plant' }, { type: 'place', x: 3, y: 8 });
+    const past = Array.from({ length: 100 }, () => base());
+    const state: EditState = { ...filled, past, future: [base()] };
+    const redone = reduce(state, { type: 'redo' });
+    expect(redone.past).toHaveLength(100);
+    expect(redone.past[99]).toBe(filled.layout);
+    expect(redone.past[0]).toBe(past[1]);
+  });
+
+  test('a deleted last id is not reused', () => {
+    const state = run(start(), { type: 'brush', kind: 'plant' }, { type: 'place', x: 3, y: 8 }, { type: 'delete', id: 'f-1' },
+      { type: 'place', x: 3, y: 8 });
+    expect(find(state, 'f-1')).toBeUndefined();
+    expect(find(state, 'f-2')).toMatchObject({ kind: 'plant', x: 3, y: 8 });
+  });
+
+  test('a full palette still accepts paint over the only tile of an old paint', () => {
+    const layout = base();
+    const floorTiles = [...layout.tiles].flatMap((kind, index) => kind === 'f' ? [index] : []);
+    const palette = [...layout.palette];
+    const paint = layout.paint.slice();
+    for (let i = 0; palette.length < 32; i++) {
+      paint[floorTiles[i]] = palette.length;
+      palette.push(`old${i}`);
+    }
+    const target = floorTiles[0];
+    const full = createEditState({ ...layout, palette, paint });
+    const state = run(full, { type: 'brush', paint: 'woodDark' }, { type: 'paint', x: target % layout.cols, y: Math.floor(target / layout.cols) });
+    expect(state.past).toHaveLength(1);
+    expect(paintAt(state.layout, target % layout.cols, Math.floor(target / layout.cols))).toBe('woodDark');
+    expect(state.layout.palette).toHaveLength(32);
+    expect(state.layout.palette).not.toContain('old0');
+  });
+
+  test('isDirty ignores key order', () => {
+    const layout = { ...base(), appearances: { 'main:claude': 'a1', 'role:coder': 'a2' } };
+    const state = run(createEditState(layout), { type: 'appearance', key: 'main:claude', character: null },
+      { type: 'appearance', key: 'main:claude', character: 'a1' });
+    expect(Object.keys(state.layout.appearances)).toEqual(['role:coder', 'main:claude']);
+    expect(isDirty(state)).toBe(false);
+  });
+
+  test('assignDesk and replace refuse an invalid use', () => {
+    const state = start();
+    for (const use of ['role:', 'role:has space', 'bogus', 'main:other'] as never[]) {
+      expect(reduce(state, { type: 'assignDesk', id: 'spare:0', use })).toBe(state);
+    }
+    const bad = { ...base(), furniture: base().furniture.map(item => item.id === 'spare:0' ? { ...item, use: 'role:a b' as never } : item) };
+    expect(reduce(state, { type: 'replace', layout: bad })).toBe(state);
   });
 
   test('refused action returns the same state', () => {

@@ -219,4 +219,30 @@ export const SCENES: Scene[] = [
       await expect(office.getByRole('toolbar', { name: /^(Floor editor|Kat düzenleyici)$/ })).toBeVisible();
     },
   },
+  {
+    name: 'office-editor-desk', fixture: 'office',
+    async run(page) {
+      await seedOffice(page, { role: true });
+      await layoutButton(page).click();
+      await page.getByRole('button', { name: /^(Office|Ofis)$/ }).click();
+      const office = page.locator('[data-panel="office"]');
+      const edit = office.getByRole('button', { name: /^(Edit floor|Katı düzenle)$/ });
+      await expect(edit).toBeEnabled();
+      await edit.click();
+      const items = office.getByRole('list', { name: /^(Floor furniture|Kattaki mobilyalar)$/ });
+      // Removing the door lists one blocking issue.
+      const door = items.getByRole('button', { name: /^(Door|Kapı) · / });
+      await door.focus();
+      await door.press('Enter');
+      await door.press('Delete');
+      await expect(office.getByRole('list', { name: /^(Issues|Sorunlar)$/ }).getByRole('button')).toHaveCount(1);
+      const desk = items.getByRole('button', { name: /· spare:0 \(/ });
+      await desk.focus();
+      await desk.press('Enter');
+      // A native select cannot be screenshotted open; focus shows the role select instead.
+      const usedBy = office.getByLabel(/^(Used by|Kullanan)$/);
+      await usedBy.focus();
+      await expect(usedBy).toBeFocused();
+    },
+  },
 ];

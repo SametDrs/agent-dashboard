@@ -14,6 +14,8 @@ export interface EditState {
   future: OfficeLayout[];
   /** The layout when the current paint stroke began, or null outside a stroke. */
   stroke: OfficeLayout | null;
+  /** Lowest number the next `f-<n>` id may use; only grows, so a deleted id is never handed out again. */
+  seq: number;
 }
 
 export type EditAction =
@@ -46,8 +48,30 @@ function tileKey({ x, y }: Point): string {
   return `${x},${y}`;
 }
 
+const useFormat = /^(main:(claude|codex|agy)|role:[^\s\0]{1,128})$/u;
+
+function validUse(use: unknown): boolean {
+  return use === undefined || use === 'spare' || (typeof use === 'string' && useFormat.test(use));
+}
+
+/** Structural equality that ignores object key order. */
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const other = b as unknown[];
+    return a.length === other.length && a.every((value, index) => deepEqual(value, other[index]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length
+    && keys.every(key => Object.hasOwn(right, key) && deepEqual(left[key], right[key]));
+}
+
 function sameLayout(a: OfficeLayout, b: OfficeLayout): boolean {
-  return a === b || JSON.stringify(a) === JSON.stringify(b);
+  return deepEqual(a, b);
 }
 
 function onRing({ cols, rows }: OfficeLayout, { x, y }: Point): boolean {
@@ -59,7 +83,10 @@ function insideGrid({ cols, rows }: OfficeLayout, { x, y }: Point): boolean {
 }
 
 export function createEditState(layout: OfficeLayout): EditState {
-  return { layout, base: layout, tool: 'select', brush: { kind: null, rot: 0, paint: null }, selectedId: null, past: [], future: [], stroke: null };
+  return {
+    layout, base: layout, tool: 'select', brush: { kind: null, rot: 0, paint: null }, selectedId: null, past: [], future: [], stroke: null,
+    seq: highestId(layout) + 1,
+  };
 }
 
 /** True when the item fits: known kind and rotation, inside the grid, right surface, no clash on its layer, at most one door. */
@@ -90,13 +117,13 @@ export function canPlace(layout: OfficeLayout, catalog: FurnitureCatalog, item: 
   return !placed.tiles.some(tile => taken.has(tileKey(tile)));
 }
 
-function nextId(layout: OfficeLayout): string {
+function highestId(layout: OfficeLayout): number {
   let highest = 0;
   for (const { id } of layout.furniture) {
     const match = /^f-(\d+)$/u.exec(id);
     if (match) highest = Math.max(highest, Number(match[1]));
   }
-  return `f-${highest + 1}`;
+  return highest;
 }
 
 function commit(state: EditState, layout: OfficeLayout, extra: Partial<EditState> = {}): EditState {
@@ -147,7 +174,18 @@ function paintTile(layout: OfficeLayout, catalog: FurnitureCatalog, paintId: str
     }
   }
   let slot = layout.palette.indexOf(paintId);
-  if (slot < 0 && layout.palette.length >= maxPalette) return null;
+  if (slot < 0 && layout.palette.length >= maxPalette) {
+    // Free unused slots first, then the slot of a paint only this tile uses.
+    layout = prunePalette(layout);
+    const old = layout.paint[index];
+    if (layout.palette.length >= maxPalette && layout.paint.some((value, at) => value === old && at !== index)) return null;
+    if (layout.palette.length >= maxPalette) {
+      const palette = layout.palette.slice();
+      palette[old] = paintId;
+      const tiles = target === current ? layout.tiles : `${layout.tiles.slice(0, index)}${target}${layout.tiles.slice(index + 1)}`;
+      return { ...layout, tiles, palette };
+    }
+  }
   const palette = slot < 0 ? [...layout.palette, paintId] : layout.palette;
   if (slot < 0) slot = palette.length - 1;
   if (layout.paint[index] === slot && target === current) return null;
@@ -202,7 +240,8 @@ export function makeEditReducer(catalog: FurnitureCatalog): (state: EditState, a
         if (kind === null || layout.furniture.length >= maxFurniture) return state;
         const entry = { kind, x: action.x, y: action.y, rot };
         if (!canPlace(layout, catalog, entry)) return state;
-        return commit(state, withFurniture(layout, [...layout.furniture, { id: nextId(layout), ...entry }]));
+        const n = Math.max(state.seq, highestId(layout) + 1);
+        return commit(state, withFurniture(layout, [...layout.furniture, { id: `f-${n}`, ...entry }]), { seq: n + 1 });
       }
       case 'move': {
         const found = item(action.id);
@@ -245,7 +284,7 @@ export function makeEditReducer(catalog: FurnitureCatalog): (state: EditState, a
       case 'assignDesk': {
         const found = item(action.id);
         const def = found && defOf(found.kind);
-        if (!found || !def?.seat) return state;
+        if (!found || !def?.seat || !validUse(action.use)) return state;
         const next: OfficeFurniture[] = layout.furniture.map(entry => {
           if (entry.id === found.id) {
             const { use: _use, ...rest } = entry;
@@ -284,7 +323,7 @@ export function makeEditReducer(catalog: FurnitureCatalog): (state: EditState, a
           : { ...state, layout: target, past: [...state.past, layout].slice(-historyLimit), future: rest, selectedId };
       }
       case 'replace': {
-        if (sameLayout(layout, action.layout)) return state;
+        if (sameLayout(layout, action.layout) || !action.layout.furniture.every(entry => validUse(entry.use))) return state;
         const selectedId = state.selectedId !== null && action.layout.furniture.some(entry => entry.id === state.selectedId)
           ? state.selectedId : null;
         return commit(state, action.layout, { selectedId });

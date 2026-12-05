@@ -390,7 +390,25 @@
   .office-confirm{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px;top:auto;bottom:8px}
   .office-edit-button{position:absolute;top:8px;right:8px;z-index:1}
   .office-editor{flex:none;display:flex;flex-direction:column;gap:6px;width:200px;overflow:auto;padding:6px;border-left:1px solid #2e2620;color:#f2e7d6;font-size:12px}
-  .office-compact .office-editor{width:150px}
+  .office-compact.office-editing{flex-wrap:wrap}
+  .office-compact.office-editing > .office-floors,.office-compact.office-editing > .office-stage{height:58%}
+  .office-compact .office-editor{width:100%;height:42%;border-left:0;border-top:1px solid #2e2620}
+  .office-blocking-count{align-self:center;color:#ffce81;font-size:11px}
+  .office-inspector h3{margin:6px 0 4px;font-size:11px;font-weight:600;color:#c8b6a3;text-transform:uppercase}
+  .office-inspector p{margin:0 0 4px;overflow-wrap:anywhere}
+  .office-inspector label{display:block;margin:2px 0}
+  .office-inspector select{width:100%;max-width:100%;font:inherit}
+  .office-inspector dl{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;margin:0 0 6px}
+  .office-inspector dt{color:#c8b6a3}
+  .office-inspector-hint{color:#c8b6a3}
+  .office-characters,.office-issues{display:flex;flex-direction:column;gap:4px;margin:0;padding:0;list-style:none}
+  .office-characters li{display:flex;align-items:center;gap:4px;min-width:0}
+  .office-characters label{flex:1;min-width:0;margin:0}
+  .office-characters label > span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .office-char-preview{position:relative;flex:none;display:block;width:16px;height:32px;overflow:hidden}
+  .office-char-preview > span{position:absolute;top:0;left:0;image-rendering:pixelated}
+  .office-issue{width:100%;padding:3px 4px;border:1px solid #5f4d3e;border-radius:5px;background:#211b17;color:inherit;font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+  .office-issue.blocking{border-color:#a8574c;color:#ffb3a7}
   .office-editor-tools{display:flex;flex-wrap:wrap;gap:4px}
   .office-editor-tools .btn.on,.office-item.on{border-color:#ffd36b;color:#ffd36b}
   .office-editor-gap{flex-basis:100%}

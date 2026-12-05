@@ -181,3 +181,23 @@ test('schema checks sizes before parsing the elements', () => {
   const appearances = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`bad${i}`, 1]));
   expect(count({ ...layout(), appearances })).toBeLessThanOrEqual(2);
 });
+
+test('schema rejects oversized arrays without visiting their elements', () => {
+  let visits = 0;
+  const watched = <T>(items: T[]) => new Proxy(items, {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && /^\d+$/u.test(key)) visits++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const base = layout();
+  for (const over of [
+    { furniture: watched(Array.from({ length: 401 }, () => base.furniture[0] ?? { id: 'a', kind: 'desk', x: 1, y: 1, rot: 0 })) },
+    { paint: watched(Array.from({ length: 64 * 48 + 1 }, () => 0)) },
+    { palette: watched(Array.from({ length: 33 }, () => 'woodWarm')) },
+  ]) {
+    visits = 0;
+    expect(officeLayoutSchema.safeParse({ ...base, ...over }).success).toBe(false);
+    expect(visits).toBe(0);
+  }
+});
