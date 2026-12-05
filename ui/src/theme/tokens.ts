@@ -29,7 +29,7 @@ export const THEMES: Record<ThemeName, Record<ColorKey, string>> = {
     'border-strong': '#687083',
     text: '#e6e8ee',
     'text-muted': '#8a91a3',
-    'text-subtle': '#7d8597',
+    'text-subtle': '#888fa2',
     accent: '#38bdf8',
     'on-accent': '#0b0d12',
     focus: '#38bdf8',
@@ -143,13 +143,16 @@ function pairs(fgs: ColorKey[], bgs: ColorKey[], min: 4.5 | 3): ContrastPair[] {
 
 export const CONTRAST_PAIRS: ContrastPair[] = [
   ...pairs(['text', 'text-muted', 'text-subtle'], ['bg', 'surface', 'surface-2', 'sunken'], 4.5),
-  ...pairs(['success', 'warning', 'danger', 'info', 'claude', 'codex', 'agy'], ['surface', 'surface-2'], 4.5),
+  ...pairs(['text', 'text-muted', 'text-subtle'], ['surface-3'], 4.5),
+  ...pairs(['accent'], ['bg', 'surface', 'surface-2'], 4.5),
+  ...pairs(['success', 'warning', 'danger', 'info', 'claude', 'codex', 'agy'], ['bg', 'surface', 'surface-2'], 4.5),
   ...(['success', 'warning', 'danger', 'info'] as const).map((s): ContrastPair => (
     { fg: s, bg: `${s}-bg`, over: 'surface', min: 4.5 })),
   { fg: 'on-accent', bg: 'accent', min: 4.5 },
   { fg: 'on-warning', bg: 'warning', min: 4.5 },
   ...pairs(['diff-add', 'diff-del', 'diff-hunk'], ['sunken'], 4.5),
-  ...pairs(['office-text', 'office-text-muted'], ['office-bg', 'office-surface'], 4.5),
+  ...pairs(['office-text', 'office-text-muted', 'office-accent'], ['office-bg', 'office-surface', 'office-surface-2'], 4.5),
+  ...pairs(['danger'], ['office-surface', 'office-surface-2'], 4.5),
   { fg: 'office-notice-text', bg: 'office-notice-bg', over: 'office-bg', min: 4.5 },
   ...pairs(['focus'], ['bg', 'surface', 'surface-2', 'office-surface'], 3),
   ...pairs(['border-strong'], ['surface', 'surface-2'], 3),
@@ -189,14 +192,6 @@ export function contrastRatio(fg: string, bg: string, overBase?: string): number
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
-const LEGACY_ALIASES: [string, string][] = [
-  ['bg', 'color-bg'], ['panel', 'color-surface'], ['panel2', 'color-surface-2'], ['line', 'color-border'],
-  ['text', 'color-text'], ['muted', 'color-text-muted'], ['dim', 'color-text-subtle'],
-  ['claude', 'color-claude'], ['codex', 'color-codex'], ['agy', 'color-agy'],
-  ['warn', 'color-warning'], ['err', 'color-danger'], ['run', 'color-success'], ['done', 'color-info'],
-  ['mono', 'font-mono'],
-];
-
 function block(selector: string, decls: [string, string | number][]): string {
   return `${selector}{\n${decls.map(([k, v]) => `  --${k}:${v};`).join('\n')}\n`;
 }
@@ -231,7 +226,5 @@ export function tokensCss(): string {
     `${block(':root', scale)}}\n`,
     themeBlock(':root,:root[data-theme="dark"]', 'dark'),
     themeBlock(':root[data-theme="light"]', 'light'),
-    '/* legacy aliases: removed in design Task 3 */\n',
-    `${block(':root', LEGACY_ALIASES.map(([k, v]): [string, string] => [k, `var(--${v})`]))}}\n`,
   ].join('\n');
 }

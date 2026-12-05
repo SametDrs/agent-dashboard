@@ -208,7 +208,7 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
                 onChange={event => { setFolderDraft(event.target.value); setFolderError(null); }} />
               <button type="submit" className="btn" disabled={serverDisabled}>{t('settings.sidebarFolderAdd')}</button>
             </form>
-            {folderError && <small role="alert" style={{ color: 'var(--err)' }}>
+            {folderError && <small role="alert" style={{ color: 'var(--color-danger)' }}>
               {t(folderError, { maxLength: MAX_SIDEBAR_FOLDER_LENGTH, maxFolders: MAX_SIDEBAR_FOLDERS })}
             </small>}
           </section>

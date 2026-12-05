@@ -26,7 +26,7 @@ function SessionHeader({ selected, active, onOpen, externalActions }: {
             <span><b>{active.length}</b> {t('header.sessions')}</span>
             <span><b>{agents.length}</b> {t('header.subagents')}</span>
             <span><b>{run}</b> {t('header.running')}</span>
-            <span><b style={{ color: 'var(--warn)' }}>{stuck}</b> {t('header.stuck')}</span>
+            <span><b style={{ color: 'var(--color-warning)' }}>{stuck}</b> {t('header.stuck')}</span>
           </div>
         </div>
       </section>
@@ -41,7 +41,7 @@ function SessionHeader({ selected, active, onOpen, externalActions }: {
         <div>
           <h2>{project || '—'}</h2>
           <div className="meta">
-            <span>{providerName[provider]} · <b>{model ?? '—'}</b></span>
+            <span>{providerName[provider]} · <b className="mono">{model ?? '—'}</b></span>
             <span>{t('header.started')} <b>{formatStart(startedAt, t('locale'))}</b></span>
             <span>{t('header.context')} <b style={{ color: contextColor(contextPct) }}>{formatContext(contextPct)}</b></span>
           </div>

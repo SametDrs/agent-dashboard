@@ -102,8 +102,8 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onPa
             {onDiff && <button type="button" className="btn" onClick={onDiff}>{t('role.viewDiff')}</button>}
           </div>
           <div className="meta">
-            <span title={session.cwd}>{projectName(session.cwd)}</span>
-            <span><b>{model}</b></span>
+            <span className="mono" title={session.cwd}>{projectName(session.cwd)}</span>
+            <span><b className="mono">{model}</b></span>
             <span className={`cstatus ${session.status}`}><i />{t(`chat.status.${session.status}`)}</span>
             {session.tokens != null && session.contextWindow != null && (
               <span>{t('chat.context')} <b>{formatTokenCount(session.tokens)} / {formatTokenCount(session.contextWindow)}</b></span>

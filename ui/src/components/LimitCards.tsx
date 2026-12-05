@@ -63,7 +63,7 @@ function LimitCard({ provider, subtitle, rows, source, sourceTitle, refresh, now
             <div className="row" key={label} title={title}>
               <span>{label}{!compact && <small>{reset}</small>}</span>
               <div className="bar">
-                <div style={{ width: `${used ?? 0}%`, background: used !== undefined && used >= threshold ? 'var(--warn)' : `var(--${provider})` }} />
+                <div style={{ width: `${used ?? 0}%`, background: used !== undefined && used >= threshold ? 'var(--color-warning)' : `var(--color-${provider})` }} />
               </div>
               <span>{used === undefined ? '—' : `${Math.round(used)}%`}</span>
             </div>

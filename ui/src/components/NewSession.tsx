@@ -294,7 +294,7 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
                 <div key={index} id={`new-model-option-${index}`} className="new-model-option" role="option"
                   aria-selected={index === activeModelIndex} onMouseDown={event => event.preventDefault()}
                   onClick={() => selectModel(option.value)}>
-                  <div><div>{option.label}</div>{option.value !== option.label && <small>{option.value}</small>}</div>
+                  <div><div>{option.label}</div>{option.value !== option.label && <small className="mono">{option.value}</small>}</div>
                   {option.isDefault && <span className="badge">{t('chat.default')}</span>}
                 </div>
               ))}

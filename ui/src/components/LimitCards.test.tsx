@@ -52,10 +52,10 @@ test('compact variant shows no-data, stale and threshold states', () => {
   const thresholdRow = block.getByText('80%').closest('.row')!;
   expect(thresholdRow.getAttribute('title')).toContain('Resets in 30m');
   expect(thresholdRow.getAttribute('title')).toContain('source: Claude statusline · last update: 5 min ago');
-  expect(thresholdRow.querySelector<HTMLElement>('.bar > div')?.style.background).toBe('var(--warn)');
+  expect(thresholdRow.querySelector<HTMLElement>('.bar > div')?.style.background).toBe('var(--color-warning)');
   const weeklyRow = block.getByText('25%').closest('.row')!;
   expect(weeklyRow.getAttribute('title')).toContain('Resets in —');
-  expect(weeklyRow.querySelector<HTMLElement>('.bar > div')?.style.background).toBe('var(--claude)');
+  expect(weeklyRow.querySelector<HTMLElement>('.bar > div')?.style.background).toBe('var(--color-claude)');
   expect(block.queryByText('30m')).toBeNull();
 
   fireEvent.click(block.getByRole('button', { name: 'Refresh' }));

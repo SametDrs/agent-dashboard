@@ -34,8 +34,8 @@ function SidebarSession({ entry, selected, onPick }: Pick<SidebarProps, 'selecte
       aria-current={selected === id ? 'page' : undefined} onClick={pick} onKeyDown={event => activateOnKey(event, pick)}>
       <Mascot provider={provider} />
       <div style={{ minWidth: 0 }}>
-        <div className="t">{project || '—'}{warning && <> <span style={{ color: 'var(--warn)' }}>•</span></>}</div>
-        <div className="s">{providerName[provider]} · {model ?? '—'} · {formatStart(startedAt, t('locale'))}</div>
+        <div className="t">{project || '—'}{warning && <> <span style={{ color: 'var(--color-warning)' }}>•</span></>}</div>
+        <div className="s">{providerName[provider]} · <span className="mono">{model ?? '—'}</span> · {formatStart(startedAt, t('locale'))}</div>
         <div className="ctx" aria-label={formatContext(contextPct)}>
           <div style={{ width: `${contextPct ?? 0}%`, background: contextColor(contextPct) }} />
         </div>
@@ -72,8 +72,8 @@ export function Sidebar({ active, filter, hidden, selected, connected, limits, o
     <aside className="side">
       <div className="brand">
         <b>{APP_NAME}</b>
-        <span className="live-pill" role="img" aria-label={connected ? t('sidebar.connected') : t('sidebar.disconnected')} style={connected ? undefined : { color: 'var(--dim)' }}>
-          <i style={connected ? undefined : { background: 'var(--dim)', animation: 'none' }} />
+        <span className="live-pill" role="img" aria-label={connected ? t('sidebar.connected') : t('sidebar.disconnected')} style={connected ? undefined : { color: 'var(--color-text-subtle)' }}>
+          <i style={connected ? undefined : { background: 'var(--color-text-subtle)', animation: 'none' }} />
         </span>
       </div>
       <div className="sec">
@@ -93,7 +93,7 @@ export function Sidebar({ active, filter, hidden, selected, connected, limits, o
           <div className={collapsed.has(key) ? 'wsg col' : 'wsg'} key={key}>
             <div className="wsh" data-ws={workspace} role="button" tabIndex={0} aria-expanded={!collapsed.has(key)}
               onClick={() => toggle(key)} onKeyDown={event => activateOnKey(event, () => toggle(key))}>
-              <span className="car">▾</span>📁 {workspace}<em>{entries.length}</em>
+              <span className="car">▾</span>📁 <span className="mono">{workspace}</span><em>{entries.length}</em>
             </div>
             <div className="wsl">
               {entries.map(entry => <SidebarSession key={entry.session.id} entry={entry} selected={selected} onPick={onPick} />)}

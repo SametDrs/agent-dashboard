@@ -1,0 +1,115 @@
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { fontDeclarations, hexLiterals, legacyVars, monoSelectors, rawColors } from './cssAudit';
+
+const UI = fileURLToPath(new URL('..', import.meta.url));
+const read = (rel: string) => readFileSync(join(UI, rel), 'utf8').replace(/\r\n/g, '\n');
+const STYLES = read('styles.css');
+
+/** The only selectors allowed to use the mono font: code, diffs, tool lines, paths, ids, kbd, tabular numbers. */
+const MONO_SELECTORS = [
+  '.mono', 'code', 'kbd', 'pre', '.diff', '.files', '.tool', '.cline',
+  '.approval .asummary', '.approval-detail', '.ashell-cmd', '.ashell-meta',
+  'table.tv', '.row span:last-child', '.stats b',
+  // transcript body of the session viewer (raw CLI output)
+  '.tbody',
+];
+
+const monoAllowed = (s: string) => MONO_SELECTORS.some((p) => s === p || s.endsWith(` ${p}`));
+
+const HEX_ALLOW = ['mascots.ts', 'office/render.ts', 'office/assets/', 'theme/tokens.ts'];
+
+function sources(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) return sources(full);
+    return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [full] : [];
+  });
+}
+
+describe('cssAudit', () => {
+  it('rawColors finds hex and rgb but not transparent', () => {
+    const css = 'a{color:#fff;background:rgba(0,0,0,.5);border-color:transparent}\nb{color:currentColor;fill:inherit;outline:1px solid red}';
+    expect(rawColors(css).map((f) => f.value)).toEqual(['#fff', 'rgba(', 'red']);
+    expect(rawColors(css)[2].line).toBe(2);
+  });
+
+  it('rawColors skips white-space, custom properties, ids and comments', () => {
+    const css = '#add{white-space:nowrap;--x:#000}\n/* #fff */\nc{background:hsl(0 0% 0%);color:white}';
+    expect(rawColors(css)).toEqual([{ line: 3, value: 'hsl(' }, { line: 3, value: 'white' }]);
+  });
+
+  it('fontDeclarations reads font-family and the family part of font', () => {
+    const css = 'a{font:600 12px/1.5 var(--font-mono)}\nb{font-family:Inter,sans-serif}\nc{font:inherit}\nd{font:var(--text-md)/var(--leading-normal) var(--font-ui)}';
+    expect(fontDeclarations(css)).toEqual([
+      { line: 1, selector: 'a', value: 'var(--font-mono)' },
+      { line: 2, selector: 'b', value: 'Inter,sans-serif' },
+      { line: 3, selector: 'c', value: 'inherit' },
+      { line: 4, selector: 'd', value: 'var(--font-ui)' },
+    ]);
+  });
+
+  it('monoSelectors lists every selector of a rule that uses the mono font, inside media blocks too', () => {
+    const css = 'a,.b c{font:11px var(--font-mono)}\n@media (max-width:9px){pre{font-family:var(--font-mono)}}\nd{font-family:var(--font-ui)}';
+    expect(monoSelectors(css)).toEqual(['a', '.b c', 'pre']);
+  });
+
+  it('legacyVars finds alias names but not --color-* tokens', () => {
+    expect(legacyVars('a{color:var(--muted);background:var(--color-bg);font-family:var(--mono)}')).toEqual(['muted', 'mono']);
+  });
+
+  it('hexLiterals finds hex colors but not entities', () => {
+    expect(hexLiterals("const c = '#d97757'; const d = \"#fff\"; const e = '&#123;';")).toEqual(['#d97757', '#fff']);
+  });
+});
+
+describe('styles.css', () => {
+  it('styles.css has no raw colors', () => {
+    expect(rawColors(STYLES)).toEqual([]);
+  });
+
+  it('styles.css uses no legacy token names', () => {
+    expect(legacyVars(STYLES)).toEqual([]);
+  });
+
+  it('every font family comes from --font-ui or --font-mono', () => {
+    const bad = fontDeclarations(STYLES).filter((f) => !['var(--font-ui)', 'var(--font-mono)', 'inherit'].includes(f.value));
+    expect(bad).toEqual([]);
+    expect(STYLES).toMatch(/body\{[^}]*font:var\(--text-md\)\/var\(--leading-normal\) var\(--font-ui\)/);
+  });
+
+  it('mono is used only by the pinned selectors', () => {
+    const used = monoSelectors(STYLES);
+    expect(used).toContain('.mono');
+    expect(used.filter((s) => !monoAllowed(s))).toEqual([]);
+    expect(STYLES).toMatch(/\.mono\{font-family:var\(--font-mono\);font-variant-numeric:tabular-nums\}/);
+  });
+
+  it('tokens.css has no legacy alias block', () => {
+    const tokens = read('theme/tokens.css');
+    expect(tokens).not.toContain('legacy');
+    for (const name of ['bg', 'panel', 'line', 'muted', 'dim', 'warn', 'mono']) expect(tokens).not.toContain(`--${name}:`);
+  });
+
+  it('no hex literals in ui/src .tsx files outside the allowlist', () => {
+    const found: string[] = [];
+    for (const file of sources(UI)) {
+      const rel = relative(UI, file).replace(/\\/g, '/');
+      if (HEX_ALLOW.some((a) => rel === a || rel.startsWith(a))) continue;
+      for (const hex of hexLiterals(readFileSync(file, 'utf8'))) found.push(`${rel}: ${hex}`);
+    }
+    expect(found).toEqual([]);
+  });
+
+  it('no legacy token names in ui/src sources', () => {
+    const found: string[] = [];
+    for (const file of sources(UI)) {
+      const src = readFileSync(file, 'utf8');
+      for (const name of legacyVars(src)) found.push(`${relative(UI, file)}: --${name}`);
+      if (/var\(--\$\{/.test(src)) found.push(`${relative(UI, file)}: var(--\${…})`);
+    }
+    expect(found).toEqual([]);
+  });
+});

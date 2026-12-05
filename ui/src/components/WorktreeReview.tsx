@@ -144,7 +144,7 @@ export function WorktreeReview({ run, connected, onClose, onBusyChange }: {
           {!!preview.unassigned.length && <section aria-labelledby={title + '-unassigned'}>
             {!!preview.submodulePaths?.length && <p role="status">{t('worktree.submodulePaths')}</p>}
             <h4 id={title + '-unassigned'}>{t('worktree.unassigned')}</h4>
-            <p style={{ color: 'var(--muted)' }}>{t('worktree.unassignedNote')}</p>
+            <p style={{ color: 'var(--color-text-muted)' }}>{t('worktree.unassignedNote')}</p>
             {!!unassignedFiles.length && <div style={{ height: 'min(50vh, 500px)' }}><DiffView files={unassignedFiles} /></div>}
             {!!pathsWithoutDiff.length && <ul>{pathsWithoutDiff.map(file => <li key={file}>{file}</li>)}</ul>}
           </section>}

@@ -40,7 +40,7 @@ export function AgentCard({ agent, project, now, onOpen }: {
         <Mascot provider={provider} />
         <div>
           <div className="prov">
-            <span className="card-text" title={providerModel}>{providerModel}</span>
+            <span className="card-text mono" title={providerModel}>{providerModel}</span>
             {agent.link === 'heuristic' && <span className="badge card-text" title={t('card.heuristic')}>{t('card.heuristic')}</span>}
           </div>
           <div className="task card-text" title={title}>{title}</div>

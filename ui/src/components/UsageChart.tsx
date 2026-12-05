@@ -4,7 +4,7 @@ import { providerName } from './SessionGrid';
 import { useT } from '../i18n';
 
 const order = ['claude', 'codex', 'agy'] as const;
-const colors = { claude: '#d97757', codex: '#6d8cff', agy: '#e6d3a8' };
+const colors = { claude: 'var(--color-claude)', codex: 'var(--color-codex)', agy: 'var(--color-agy)' };
 const dayKey = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' });
 const width = 760;
 const height = 220;
@@ -49,10 +49,10 @@ export function UsageChart({ daily, now }: { daily: DailyTokens[]; now: number }
   return (
     <section className="chartbox" ref={box} style={{ border: 0, borderRadius: 0 }}>
       <div className="ch">
-        <h3 style={{ color: 'var(--muted)', fontWeight: 500 }}>{t('usage.last7')}</h3>
+        <h3 style={{ color: 'var(--color-text-muted)', fontWeight: 500 }}>{t('usage.last7')}</h3>
         <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
           <div className="legend">
-            {order.map(provider => <span key={provider}><i style={{ background: `var(--${provider})` }} />{providerName[provider]}</span>)}
+            {order.map(provider => <span key={provider}><i style={{ background: `var(--color-${provider})` }} />{providerName[provider]}</span>)}
           </div>
           <button type="button" className="linkbtn" onClick={() => { setHover(null); setTableView(value => !value); }}>
             {t(tableView ? 'usage.chart' : 'usage.table')}
@@ -74,8 +74,8 @@ export function UsageChart({ daily, now }: { daily: DailyTokens[]; now: number }
               const y = bottom - value * scale;
               return (
                 <g key={value}>
-                  <line x1={left} x2={right} y1={y} y2={y} stroke="#232836" />
-                  <text x={left - 8} y={y + 4} textAnchor="end" fill="#5b6274" fontSize="11" fontFamily="JetBrains Mono">{shortTokens(value)}</text>
+                  <line x1={left} x2={right} y1={y} y2={y} style={{ stroke: 'var(--color-border)' }} />
+                  <text x={left - 8} y={y + 4} textAnchor="end" fontSize="11" className="mono" style={{ fill: 'var(--color-text-subtle)' }}>{shortTokens(value)}</text>
                 </g>
               );
             })}
@@ -95,12 +95,12 @@ export function UsageChart({ daily, now }: { daily: DailyTokens[]; now: number }
                     base = y;
                     hasLowerSegment ||= segmentHeight > 0;
                     return provider === topProvider
-                      ? <path key={provider} data-provider={provider} fill={colors[provider]} d={roundedBar(x, y, segmentBase)} />
-                      : <rect key={provider} data-provider={provider} fill={colors[provider]} x={x} y={y} width={barWidth} height={segmentBase - y} />;
+                      ? <path key={provider} data-provider={provider} style={{ fill: colors[provider] }} d={roundedBar(x, y, segmentBase)} />
+                      : <rect key={provider} data-provider={provider} style={{ fill: colors[provider] }} x={x} y={y} width={barWidth} height={segmentBase - y} />;
                   })}
-                  <text x={x + barWidth / 2} y={height - 8} textAnchor="middle" fill="#8a91a3" fontSize="11" fontFamily="JetBrains Mono">{row.label}</text>
+                  <text x={x + barWidth / 2} y={height - 8} textAnchor="middle" fontSize="11" style={{ fill: 'var(--color-text-muted)' }}>{row.label}</text>
                   <rect x={startX} y={top} width={groupWidth} height={plotHeight} className="hit" data-i={index}
-                    fill={hover?.index === index ? '#ffffff08' : 'transparent'} onMouseLeave={() => setHover(null)}
+                    style={{ fill: hover?.index === index ? 'color-mix(in srgb, var(--color-text) 3%, transparent)' : 'transparent' }} onMouseLeave={() => setHover(null)}
                     onMouseMove={event => {
                       const bounds = box.current?.getBoundingClientRect();
                       if (!bounds) return;
@@ -116,11 +116,11 @@ export function UsageChart({ daily, now }: { daily: DailyTokens[]; now: number }
       </div>
       {hover && hovered && (
         <div className="tip" role="tooltip" style={{ left: hover.x, top: hover.y, opacity: 1 }}>
-          <div style={{ color: 'var(--muted)', marginBottom: 4 }}>{hovered.label}</div>
+          <div style={{ color: 'var(--color-text-muted)', marginBottom: 4 }}>{hovered.label}</div>
           {[...order].reverse().map(provider => (
             <div key={provider}><span><i style={{ background: colors[provider] }} />{providerName[provider]}</span><span>{shortTokens(hovered[provider])}</span></div>
           ))}
-          <div style={{ borderTop: '1px solid var(--line)', marginTop: 4, paddingTop: 4 }}><span>{t('usage.total')}</span><span>{shortTokens(hovered.total)}</span></div>
+          <div style={{ borderTop: '1px solid var(--color-border)', marginTop: 4, paddingTop: 4 }}><span>{t('usage.total')}</span><span>{shortTokens(hovered.total)}</span></div>
         </div>
       )}
     </section>

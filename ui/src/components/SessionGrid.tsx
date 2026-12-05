@@ -22,7 +22,7 @@ export function formatContext(value: number | null) {
 
 export function contextColor(value: number | null) {
   if (value === null) return undefined;
-  return value >= 80 ? 'var(--err)' : value >= 60 ? 'var(--warn)' : 'var(--run)';
+  return value >= 80 ? 'var(--color-danger)' : value >= 60 ? 'var(--color-warning)' : 'var(--color-success)';
 }
 
 export function projectName(cwd: string | null) {
@@ -60,10 +60,10 @@ export function countStatuses(agents: Agent[]): Record<AgentStatus, number> {
 
 const stateOrder = ['err', 'stuck', 'run', 'done'] as const;
 const statusCounts: [AgentStatus, string, 'status.run' | 'status.stuckShort' | 'status.done' | 'status.err'][] = [
-  ['run', 'var(--run)', 'status.run'],
-  ['stuck', 'var(--warn)', 'status.stuckShort'],
-  ['done', 'var(--done)', 'status.done'],
-  ['err', 'var(--err)', 'status.err'],
+  ['run', 'var(--color-success)', 'status.run'],
+  ['stuck', 'var(--color-warning)', 'status.stuckShort'],
+  ['done', 'var(--color-info)', 'status.done'],
+  ['err', 'var(--color-danger)', 'status.err'],
 ];
 
 /** reader session id -> controlled session id, for sessions this app started. */
@@ -92,7 +92,7 @@ function SessionCard({ entry, onPick, controlledId, onPickChat }: {
       <div className="head">
         <Mascot provider={provider} />
         <div>
-          <div className="prov">{providerName[provider]} · {model ?? '—'}</div>
+          <div className="prov">{providerName[provider]} · <span className="mono">{model ?? '—'}</span></div>
           <div className="task">{project || '—'}{controlledId && <> <span className="badge ctlbadge">{t('session.controlled')}</span></>}</div>
         </div>
         <span className={count.run ? 'badge hot' : 'badge'}>{t('session.agents', { n: agents.length })}</span>
@@ -119,7 +119,7 @@ export function SessionGrid({ entries, onPick, controlled, onPickChat }: {
     <section className="grid" id="grid">
       {Array.from(groupSessions(entries), ([key, { workspace, entries }]) => (
         <Fragment key={key}>
-          <div className="gh">📁 {workspace}</div>
+          <div className="gh">📁 <span className="mono">{workspace}</span></div>
           {entries.map(entry => <SessionCard key={entry.session.id} entry={entry} onPick={onPick}
             controlledId={controlled?.get(entry.session.id)} onPickChat={onPickChat} />)}
         </Fragment>

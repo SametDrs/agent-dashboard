@@ -50,7 +50,7 @@
   --color-border-strong:#687083;
   --color-text:#e6e8ee;
   --color-text-muted:#8a91a3;
-  --color-text-subtle:#7d8597;
+  --color-text-subtle:#888fa2;
   --color-accent:#38bdf8;
   --color-on-accent:#0b0d12;
   --color-focus:#38bdf8;
@@ -128,24 +128,4 @@
   --shadow-2:0 4px 16px #10182824;
   --shadow-3:0 12px 40px #10182833;
   color-scheme:light;
-}
-
-/* legacy aliases: removed in design Task 3 */
-
-:root{
-  --bg:var(--color-bg);
-  --panel:var(--color-surface);
-  --panel2:var(--color-surface-2);
-  --line:var(--color-border);
-  --text:var(--color-text);
-  --muted:var(--color-text-muted);
-  --dim:var(--color-text-subtle);
-  --claude:var(--color-claude);
-  --codex:var(--color-codex);
-  --agy:var(--color-agy);
-  --warn:var(--color-warning);
-  --err:var(--color-danger);
-  --run:var(--color-success);
-  --done:var(--color-info);
-  --mono:var(--font-mono);
 }

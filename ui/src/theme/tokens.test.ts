@@ -76,20 +76,34 @@ describe('design tokens', () => {
     expect(file, 'tokens.css is stale: run npm run tokens').toBe(tokensCss());
   });
 
-  it('tokensCss keeps the legacy aliases', () => {
+  it('tokensCss has theme blocks and no legacy aliases', () => {
     const css = tokensCss();
-    for (const [legacy, token] of [
-      ['bg', 'color-bg'], ['panel', 'color-surface'], ['panel2', 'color-surface-2'], ['line', 'color-border'],
-      ['text', 'color-text'], ['muted', 'color-text-muted'], ['dim', 'color-text-subtle'], ['claude', 'color-claude'],
-      ['codex', 'color-codex'], ['agy', 'color-agy'], ['warn', 'color-warning'], ['err', 'color-danger'],
-      ['run', 'color-success'], ['done', 'color-info'], ['mono', 'font-mono'],
-    ]) {
-      expect(css).toContain(`--${legacy}:var(--${token});`);
-    }
+    expect(css).not.toContain('legacy');
+    expect(css).not.toMatch(/--(?:panel|panel2|line|muted|dim|warn|err|run|done|mono):/);
     expect(css).toContain(':root[data-theme="light"]{');
     expect(css).toContain('color-scheme:dark');
     expect(css).toContain('color-scheme:light');
     expect(tokensCss()).toBe(css);
+  });
+
+  it('every pair with a translucent bg names its base', () => {
+    const missing: string[] = [];
+    for (const theme of THEME_NAMES) {
+      for (const pair of CONTRAST_PAIRS) {
+        if (THEMES[theme][pair.bg].length === 9 && !pair.over) missing.push(`${theme}: ${pair.fg} on ${pair.bg}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('pairs cover real text uses: accent, status on bg, subtle on surface-3, office accent', () => {
+    const has = (fg: string, bg: string) => CONTRAST_PAIRS.some((p) => p.fg === fg && p.bg === bg);
+    for (const [fg, bg] of [
+      ['accent', 'bg'], ['accent', 'surface'], ['text-subtle', 'surface-3'],
+      ['office-accent', 'office-bg'], ['office-accent', 'office-surface'], ['office-accent', 'office-surface-2'],
+      ['office-text', 'office-surface-2'], ['danger', 'office-surface'],
+      ['success', 'bg'], ['warning', 'bg'], ['danger', 'bg'], ['info', 'bg'],
+    ]) expect(has(fg, bg), `${fg} on ${bg}`).toBe(true);
   });
 
   it('scale and shadows cover both themes', () => {
