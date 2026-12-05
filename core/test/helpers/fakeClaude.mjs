@@ -29,6 +29,10 @@ if (argv.at(-1) === '--version') {
   console.log('9.9.9 (Claude Code)')
   process.exit(0)
 }
+if (argv.slice(-2).join(' ') === 'auth login') {
+  console.log('ad-fake-login-ok')
+  process.exit(0)
+}
 if (argv.slice(-2).join(' ') === 'auth status') {
   console.log('{"loggedIn":true}')
   process.exit(0)

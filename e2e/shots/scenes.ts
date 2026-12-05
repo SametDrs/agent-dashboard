@@ -44,7 +44,7 @@ async function pickProvider(page: Page, provider: 'Claude' | 'Codex' | 'agy') {
   return dialog;
 }
 
-async function seedOffice(page: Page, opts: { codexCwd?: string; role?: boolean } = {}) {
+export async function seedOffice(page: Page, opts: { codexCwd?: string; role?: boolean } = {}) {
   const home = fixtureHome(page);
   await page.evaluate(async ({ cwd, codexCwd, role }) => {
     const core = window.core!;
@@ -80,7 +80,7 @@ async function seedOffice(page: Page, opts: { codexCwd?: string; role?: boolean 
   }, { cwd: home, codexCwd: opts.codexCwd ?? home, role: opts.role ?? true });
 }
 
-async function echoInTerminal(page: Page) {
+export async function echoInTerminal(page: Page) {
   const input = page.locator('.pty-host:visible .xterm-helper-textarea');
   await input.focus();
   await page.keyboard.type('echo Ready');
@@ -213,6 +213,16 @@ export const SCENES: Scene[] = [
       const approvals = dialog.getByRole('checkbox', { name: /^(Approvals|Onaylar)$/ });
       await approvals.scrollIntoViewIfNeeded();
       await expect(approvals).toBeInViewport();
+    },
+    // Each size resizes the dialog, so scroll its own scroller per shot and check what the PNG will show.
+    async beforeShot(page) {
+      const dialog = page.getByRole('dialog', { name: /^(Settings|Ayarlar)$/ });
+      const heading = dialog.getByRole('heading', { name: /^(Notifications|Bildirimler)$/ });
+      await heading.evaluate(element => element.scrollIntoView({ block: 'start' }));
+      await expect(heading).toBeInViewport({ ratio: 0.95 });
+      for (const name of [/^(Approvals|Onaylar)$/, /^(Stuck agents|Takılan ajanlar)$/]) {
+        await expect(dialog.getByRole('checkbox', { name })).toBeInViewport();
+      }
     },
   },
   {

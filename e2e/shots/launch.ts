@@ -27,7 +27,7 @@ export function fixtureHome(page: Page): string {
 }
 
 /** `home` and `userData` reuse existing folders (a relaunch); the caller then owns and removes them. */
-export async function launchApp(opts?: { lang?: 'en' | 'tr'; theme?: ThemePref; fixture?: 'office'; onboarding?: boolean; home?: string; userData?: string }): Promise<{
+export async function launchApp(opts?: { lang?: 'en' | 'tr'; theme?: ThemePref; fixture?: 'office'; onboarding?: boolean; wizard?: boolean; home?: string; userData?: string }): Promise<{
   app: ElectronApplication; page: Page; home: string; userData: string; close(): Promise<void>;
 }> {
   const home = opts?.home ?? await makeFixtureHome();
@@ -74,7 +74,8 @@ export async function launchApp(opts?: { lang?: 'en' | 'tr'; theme?: ThemePref; 
     await expect(page.locator('.ws')).toHaveText('connected');
     await expect(page.locator('[data-panel="office"]')).toBeVisible();
     const lang = opts?.lang ?? 'en';
-    if (opts?.onboarding) {
+    // `wizard: false` relaunches an onboarded profile without --skip-onboarding: no wizard is expected.
+    if (opts?.onboarding && opts.wizard !== false) {
       await expect(page.getByRole('dialog', { name: 'Agent Dashboard' })).toBeVisible();
       const theme = opts.theme ?? 'dark';
       await page.evaluate(settings => window.core!.send({ type: 'settings', settings }), { ...DEFAULT_SETTINGS, language: lang, theme });

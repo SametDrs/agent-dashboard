@@ -156,6 +156,8 @@ Use an MIT-compatible docking library. Templates live in code and user layouts i
 
 Design phase note (2026-12-05): design tokens (color, type, spacing, radius, elevation, motion) live only in `ui/src/theme/tokens.ts`; `tokens.css` is generated from it. Themes are System / Dark / Light (`ServerSettings.theme`, default System, which follows the OS through `nativeTheme`). Only system fonts are used (Segoe UI Variable / Cascadia Mono stacks, no remote fonts); mono is limited to code, paths, ids and numbers. A unit test checks that every text/background token pair meets WCAG AA in both themes. At widths of 900 px or less the sidebar becomes a rail with a Sessions overlay. Recent folders, History, Rename and Archive sit in the top bar's Workspace menu.
 
+Phase 9 note (2026-12-05, §2.13 / §6.8): terminals are real PTYs in the core process (`node-pty` 1.1.0, ConPTY), opened only from a `workspaceId` or the frozen `CLI_SETUP` table, never from a renderer command string. The dock Terminal panel and the office drawer attach to the same core terminals; output is replayed after a renderer reload. Closing a terminal kills its process tree, and quitting the app ends every terminal (`closeAll` in `CoreHub.stop()`, the Job Object as backstop).
+
 ### 6.10 Kalıcılık
 
 SQLite (`core` içinde): roller, kullanıcı düzenleri, ofis düzeni, uygulamanın başlattığı oturumların kaydı (sağlayıcı, yerel oturum id, çalışma alanı, ebeveyn), ayarlar. v1'deki `node:sqlite` kuralı (`util/sqlite.ts` üzerinden) geçerli; Electron'un gömülü Node sürümü `node:sqlite` desteklemiyorsa builder alternatifi seçer.
@@ -180,6 +182,9 @@ Samet uygulamayı **açık kaynak (MIT)** yayınlayacak. İsteyen kurulum dosyas
 - **Yayından önce:** git geçmişi kişisel veri/sır taraması (kullanıcı adı içeren yollar, `HANDOFF` notları, test fixture'larındaki transkript parçaları). Fixture'lar anonimleştirilmiş/sentetik olmalı.
 - **Sağlayıcı kullanım koşulları:** Samet, benzer çok sayıda açık kaynak proje olduğu için sorun görmüyor; ayrı bir kontrol aşaması yok. Uygulama yalnızca kullanıcının kendi kurduğu CLI'ları kendi girişiyle çalıştırır; kimlik bilgisi okumaz, saklamaz, taşımaz.
 - **Belgeler:** README, katkı rehberi ve kod yorumları İngilizce. Tasarım/plan belgeleri (`docs/superpowers`) Türkçe kalabilir.
+
+
+Phase 9 note (2026-12-05): install and sign-in commands come from the providers' official docs and are recorded with sources in `docs/superpowers/research/2026-12-05-cli-setup-probe.md` (frozen in `core/src/onboarding/cliSetup.ts`). Vendors document no minimum versions, so the app minimums are the probed versions (Claude 2.1.332, Codex 0.172.0, agy 1.5.20); an older CLI shows a warning but stays usable. Sign-in state is read only from documented status commands (`claude auth status`, `codex login status`); agy has none and shows "unknown". Install runs only after a confirmation, in a visible terminal.
 
 ## 7. Kısıtlar
 

@@ -651,7 +651,7 @@
   /* ---------- approvals ---------- */
   /* In the top bar next to the Layout button; no z-index, so modal backdrops cover it (and .app is inert behind modals). */
   .pendbadge{white-space:nowrap;background:var(--color-warning-bg);border:1px solid var(--color-warning);color:var(--color-warning);font:600 12px var(--font-ui);padding:3px 10px;border-radius:var(--radius-pill);cursor:pointer;animation:p var(--motion-pulse) infinite}
-  .chat-approvals{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-height:min(calc(2 * var(--control-h) + 3 * var(--space-4) + var(--space-5)),45%);max-height:45%;overflow:auto}
+  .chat-approvals{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-height:min(calc(2 * var(--control-h) + 4 * var(--space-4) + var(--space-5) + 1lh),45%);max-height:45%;overflow:auto}
   .approval{background:linear-gradient(var(--color-warning-bg),var(--color-warning-bg)),var(--color-surface);border:1px solid var(--color-warning);border-radius:var(--radius-xl);padding:10px 14px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;overflow-wrap:anywhere}
   .approval .atitle{font-weight:600;font-size:13px;color:var(--color-warning)}
   .approval .asummary{font:12px var(--font-mono);overflow-wrap:anywhere;white-space:pre-wrap}
@@ -660,7 +660,18 @@
   .approval .aq legend{font-size:12px;padding:0 4px}
   .approval .aopt{display:flex;gap:6px;align-items:center;font-size:13px}
   /* The action bar sticks to the bottom of the approvals scroller, so Allow/Deny stay reachable without scrolling (760x500). */
-  .approval>.cbar{padding-top:var(--space-3);padding-bottom:var(--space-2);margin-bottom:calc(-1 * var(--space-2));border-top:1px solid var(--color-border);position:sticky;bottom:0;background:linear-gradient(var(--color-warning-bg),var(--color-warning-bg)),var(--color-surface)}
+  .approval>.cbar{padding-top:var(--space-3);padding-bottom:var(--space-3);margin-bottom:calc(-1 * var(--space-3));border-top:1px solid var(--color-border);position:sticky;bottom:0;z-index:1;background-color:var(--color-surface);background-image:linear-gradient(var(--color-warning-bg),var(--color-warning-bg))}
+  /* The title stays above the content while the action bar is pinned below it (short chat panels). */
+  .approval>.atitle{position:sticky;top:0;z-index:1;margin-top:calc(-1 * var(--space-3));padding-block:var(--space-3) var(--space-1);background-color:var(--color-surface);background-image:linear-gradient(var(--color-warning-bg),var(--color-warning-bg))}
+  /* Short windows: compact chat header and approval card so the title and Allow/Deny fit together. */
+  @media (max-height:600px){
+    .chatview{gap:var(--space-3)}
+    .chathead{padding:var(--space-2) var(--space-5)}
+    .chathead h2{font-size:14px}
+    .chathead .meta{column-gap:var(--space-5);row-gap:0;margin-top:0}
+    .approval{padding:var(--space-3) var(--space-5);gap:var(--space-2)}
+    .approval .cbar{gap:var(--space-2) var(--space-4)}
+  }
   .approval .reason{flex:1;min-width:min(120px,100%);width:auto}
   .ashell{display:grid;gap:4px}
   .ashell-cmd{font:12px var(--font-mono);background:var(--color-surface-2);border:1px solid var(--color-border);border-radius:var(--radius-lg);padding:6px 10px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--color-text)}

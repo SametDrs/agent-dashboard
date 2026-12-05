@@ -8,7 +8,7 @@ Desktop app (Electron + TypeScript) to run Claude Code, Codex and Antigravity (`
 2. `BACKLOG.md` — where work stopped and what is next.
 3. The spec and the current phase plan:
    - Spec: `docs/superpowers/specs/2026-11-30-agent-dashboard-v2-design.md`
-   - Plan: `docs/superpowers/plans/2026-12-05-v2-phase-design.md` (visual design phase, done; phases 1-8 in the same folder, done; phase 9 plan next)
+   - Plan: `docs/superpowers/plans/2026-12-05-v2-phase-9.md` (phase 9: terminal, wizard, notifications, polish; done). Phases 1-8 and the visual design phase are in the same folder, done; phase 10 (distribution) plan next
 
 ## Project map
 
@@ -30,23 +30,28 @@ Layout after phase 1 Task 5.
   - `office/` — `repo.ts`, `schema.ts` (per-workspace office layouts in `office_layouts`, `officeLayoutSchema`)
   - `sessions/` — `repo.ts` (controlled sessions + chat items in `app.db`), `manager.ts` (`SessionManager`: status machine, lazy resume, approvals, delta coalescing), `clientMsg.ts` (zod schemas for ctl/chat client messages)
   - `util/` — `jsonlTail`, `protobuf`, `sqlite` (the only `node:sqlite` entry), `workspace`
+  - `terminal/` — `pty.ts` (`loadPty`, the only `node-pty` import), `manager.ts` (`createTerminalManager`: open, attach, replay ring, close/closeAll), `shell.ts` (`resolveShell`)
+  - `onboarding/` — `cliSetup.ts` (frozen `CLI_SETUP` table: version, status, install, login), `detect.ts` (`detectCli`), `searchPath.ts`
 - `core/test/` — Vitest suites and protocol fixtures. `helpers/fakeClaude.mjs` replays `fixtures/claude-stream/`. `helpers/fakeJsonRpc.mjs` replays `fixtures/codex-app-server/` and `fixtures/agy-acp/`. `boundary.test.ts` checks core import boundaries and `acpTypeOnly.test.ts` guards type-only ACP SDK imports.
 - `core/scripts/unbridge.ts` — restores the statusline from backup
 - `core/scripts/` — also probes (`probe-claude-stream`, `probe-codex-app-server`, `probe-agy-resume`), `redact-fixture.ts <raw> <out> [claude|codex|agy]` (+ `redactStream.ts`), `synth-codex-fixtures.ts` (synthetic Codex turn fixtures); `probe-agy-acp`; fixtures in `core/test/fixtures/{claude-stream,codex-app-server,agy-acp}/`
 - `e2e/` — Playwright + Electron smoke tests (`app.spec.ts`, `design.spec.ts` themes/rail/focus/workspace menu, `fixtureHome.ts`); config in `playwright.config.ts`; run by `npm run e2e`, excluded from vitest
-  - `AD_E2E=1` enables main-process test hooks (`AD_E2E_HOME`, `AD_E2E_CLAUDE_COMMAND` → core `--claude-command`, `globalThis.__corePid`, `__coreSnapshot`)
+  - `AD_E2E=1` enables main-process test hooks (`AD_E2E_HOME`, `AD_E2E_CLAUDE_COMMAND` → core `--claude-command`, `AD_E2E_ONBOARDING=1` keeps the wizard, `globalThis.__corePid`, `__coreSnapshot`, `__adForceBackground`, `__adNotifications`, `__adTray`, `__adClickNotification`)
+  - phase 9 specs: `terminal.spec.ts`, `setup.spec.ts`, `notifications.spec.ts` (reuse `e2e/shots/launch.ts` `launchApp`)
 - `e2e/shots/` — screenshot scenes, isolated Electron launch, and PNG/index checks; config in `playwright.shots.config.ts`, output in `shots/`
 - `ui/src/` — React 18 renderer: `App.tsx`, `coreStore.ts` (state store over `window.core`), `i18n/` (en/tr dictionaries, `useT`), `components/`, `sound.ts`, `mascots`, `styles.css`
   - theme: `theme/` (`tokens.ts` the only token source, generated `tokens.css`, `applyTheme` (`useAppliedTheme`, `cachedTheme`), `useMediaQuery` (`NARROW_QUERY`, `SHORT_QUERY`), `cssAudit` (raw color, font, mono, outline and radius audits)); shared primitives in `components/ui/` (`State.tsx`: `EmptyState`, `ErrorNote`)
   - controlled sessions: `components/NewSession`, `ChatView` (+ `ChatItems`), `Composer`, `BypassConfirm`, `ApprovalCard`; `coreStore` has `controlled`, `chat`, `request()`
   - roles and child agents: `components/RoleSettings`, `RoleLauncher`, `ChildAgentTree`; `coreStore` tracks `roles` and `agentRuns`
   - office: `components/panels/OfficePanel`, `office/` (`atlas` + `assets/`, `furniture`, `floor`, `layout` (`templateLayout`, `buildFloor`, `validateLayout`), `seats`, `sim`, `render`, `actors`, `prefs`, `FloorStrip`; editor: `editModel` (pure reducer, undo/redo), `editorState` (drafts), `OfficeEditor`, `EditorInspector` (+ hidden `FurnitureList`))
+  - terminal and setup: `components/term/` (`TermView`, `xtermTheme`), `components/panels/TerminalPanel`, `components/setup/` (`SetupWizard`, `ProviderSetupCard`); `notify.ts` (`planNotifications`, `trayState`)
   - layouts: `layout/` (`DockHost` dockview host with portals, `DockContext`/`usePanelVisible`, `panels`, `templates`, `sanitize`, `persist`), `components/panels/` (Chat, Diff, Agents, Limits, Placeholder), `components/LayoutMenu`, `components/approvalState` (approval drafts above the dock)
 - `app/main/` — Electron main: `index.ts` (single instance, quit flow), `coreProcess.ts` (utilityProcess + Job Object, one restart), `window.ts` (sandboxed window, new MessageChannel per load)
 - `app/main/pickFolder.ts` — `pick-folder` IPC handler (top-frame check)
+- `app/main/notify.ts` (OS notifications: foreground check, repeat and burst limits), `app/main/tray.ts` (tray icon, badge, Show/Quit); icons from `scripts/gen-tray-icons.mjs` (`npm run tray:icons`)
 - `app/preload/index.ts` — builds to CJS `out/preload/index.cjs`; exposes `window.core`
 - `electron.vite.config.ts` — builds main, `core.js`, preload and renderer into `out/`
-- `shared/` — `coreControl.ts` (main↔core control messages), `types.ts` (protocol types: `ServerMsg`, `ClientMsg`, settings), `appInfo.ts` (`APP_NAME`)
+- `shared/` — `coreControl.ts` (main↔core control messages), `types.ts` (protocol types: `ServerMsg`, `ClientMsg`, settings), `appInfo.ts` (`APP_NAME`, `APP_DISPLAY_NAME`, `APP_ID`), `notifyIpc.ts` (notify/tray IPC channels and parsers)
 - `referans/mockup.html` — visual reference: colors, fonts, mascot style
 - `docs/superpowers/` — specs, plans, research (may be Turkish); product docs and the README are English
 

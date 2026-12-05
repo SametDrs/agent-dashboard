@@ -3,9 +3,9 @@ import { app, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, Tra
 import { createThemeSaver, handleSetTheme, isAppUrl, readThemePref, watchSystemTheme, THEME_CHANNEL, THEME_FILE, windowBackground } from './theme';
 import path from 'node:path';
 import { APP_ID, APP_NAME } from '../../shared/appInfo';
-import { NOTIFY_CHANNEL, TRAY_CHANNEL, type NotifyPayload, type TrayState } from '../../shared/notifyIpc';
+import { NOTIFY_CHANNEL, NOTIFY_CLICK_CHANNEL, TRAY_CHANNEL, type NotifyPayload, type TrayState } from '../../shared/notifyIpc';
 import { startCore, testHooks, type CoreHandle } from './coreProcess';
-import { createNotifier, handleNotify, isForeground } from './notify';
+import { createNotifier, handleNotify, isForeground, revealWindow } from './notify';
 import { createTray, handleTrayState } from './tray';
 import trayIcon from './assets/tray.png?asset';
 import trayIcon2x from './assets/tray@2x.png?asset';
@@ -95,6 +95,12 @@ if (!app.requestSingleInstanceLock()) {
     const notifier = createNotifier({
       create: opts => new Notification(opts), win: liveWindow, foreground: () => isForeground(liveWindow(), testHooks()),
     });
+    if (testHooks()) {
+      // Test hook: the same path as a notification click (reveal the window, send the id to the renderer).
+      (globalThis as { __adClickNotification?: (id: string) => void }).__adClickNotification = id => {
+        revealWindow(liveWindow())?.webContents.send(NOTIFY_CLICK_CHANNEL, id);
+      };
+    }
     ipcMain.on(NOTIFY_CHANNEL, (event, value: unknown) => {
       handleNotify(event, liveWindow(), value, { isAppUrl: url => isAppUrl(url, devUrl), notifier: {
         show(p: NotifyPayload) {
