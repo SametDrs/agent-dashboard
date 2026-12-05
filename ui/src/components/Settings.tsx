@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { EventKind, Provider, RoleView, ServerSettings, SpawnApprovalMode } from '@shared/types';
 import { DEFAULT_SETTINGS, MAX_SIDEBAR_FOLDERS, MAX_SIDEBAR_FOLDER_LENGTH, sidebarFolderKey } from '@shared/types';
 import { beep, type SoundSettings } from '../sound';
+import { DEFAULT_OFFICE_PREFS, type OfficePrefs } from '../office/prefs';
 import { send } from '../coreStore';
 import { useT } from '../i18n';
 import type { MessageKey } from '../i18n';
@@ -21,6 +22,8 @@ interface SettingsProps {
   roles?: RoleView[];
   sound: SoundSettings;
   onSoundChange: (sound: SoundSettings) => void;
+  office?: OfficePrefs;
+  onOfficeChange?: (office: OfficePrefs) => void;
   onClose: () => void;
   onUsage: () => void;
 }
@@ -79,7 +82,8 @@ function sameSettings(a: ServerSettings, b: ServerSettings) {
   });
 }
 
-export function Settings({ settings, connected, roles = [], sound, onSoundChange, onClose, onUsage }: SettingsProps) {
+export function Settings({ settings, connected, roles = [], sound, onSoundChange, office = DEFAULT_OFFICE_PREFS, onOfficeChange,
+  onClose, onUsage }: SettingsProps) {
   const t = useT();
   const pending = useRef<ServerSettings[]>([]);
   const latestSettings = useRef(connected ? settings : null);
@@ -245,6 +249,12 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
               <option value="en">{t('lang.en')}</option>
               <option value="tr">{t('lang.tr')}</option>
             </select>
+          </div>
+          <h5>{t('settings.appearance')}</h5>
+          <div className="opt">
+            <label htmlFor="office-elevator">{t('settings.elevator')}<small>{t('settings.elevatorHint')}</small></label>
+            <Switch id="office-elevator" label={t('settings.elevator')} value={office.elevator}
+              onChange={elevator => onOfficeChange?.({ ...office, elevator })} />
           </div>
           <h5>{t('settings.integrations')}</h5>
           <div className="opt">

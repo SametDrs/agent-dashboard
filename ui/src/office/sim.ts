@@ -290,7 +290,11 @@ export class OfficeSim {
     const skipped = Math.min(Math.floor(elapsed / stepMs) * stepMs, beforeEvent);
     this.now += skipped;
     this.remainder = 0;
-    return this.tick(elapsed - skipped);
+    return this.tick(Math.min(elapsed - skipped, maxCatchUpMs));
+  }
+
+  isSettled(): boolean {
+    return [...this.actors.values()].every(state => !state.leaving && !moving(state));
   }
 
   view(): ActorView[] {

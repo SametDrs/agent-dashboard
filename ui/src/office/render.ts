@@ -14,6 +14,10 @@ function bubble(actor: ActorView): Rect {
   return { x: actor.x, y: actor.y - bubbleLift, w: tile, h: tile + bubbleBob };
 }
 
+function monitor(desk: FloorMap['desks'][number]): Rect {
+  return { x: desk.seat.x * tile, y: desk.y * tile + 1, w: tile, h: tile };
+}
+
 function backingRect({ x, y, w, h }: Rect, scale: number): Rect {
   const left = Math.round(x * scale);
   const top = Math.round(y * scale);
@@ -45,8 +49,10 @@ export function drawScene(ctx: CanvasRenderingContext2D, atlas: { image: CanvasI
   for (const item of floor.furniture) sprite(sprites[item.sprite], item.x * tile, item.y * tile);
   const activeDesks = new Set(actors.filter(actor => actor.deskId && !actor.leaving &&
     (actor.mood === 'work' || actor.mood === 'approval')).map(actor => actor.deskId));
-  for (const desk of floor.desks) sprite(activeDesks.has(desk.id) ? sprites.monitorOn : sprites.monitorOff,
-    desk.seat.x * tile, desk.y * tile + 1);
+  for (const desk of floor.desks) {
+    const { x, y } = monitor(desk);
+    sprite(activeDesks.has(desk.id) ? sprites.monitorOn : sprites.monitorOff, x, y);
+  }
 
   const sorted = [...actors].sort(byDepth);
   for (const actor of sorted) {
@@ -77,6 +83,7 @@ export function hitTest(floor: FloorMap, actors: ActorView[], px: number, py: nu
   if (approving) return { actorId: approving.id, part: 'bubble' };
   const actor = frontFirst.find(actor => contains(body(actor)));
   if (actor) return { actorId: actor.id, part: 'body' };
-  const desk = floor.desks.find(desk => contains({ x: desk.x * tile, y: desk.y * tile, w: 2 * tile, h: tile }));
+  const desk = floor.desks.find(desk => contains({ x: desk.x * tile, y: desk.y * tile, w: 2 * tile, h: tile }) ||
+    contains(monitor(desk)));
   return desk ? { deskId: desk.id } : null;
 }

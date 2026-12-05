@@ -75,7 +75,7 @@ test('child selection stays under the parent tab and native children remain read
   vi.mocked(useCore).mockReturnValue(snapshot);
   const { rerender } = render(<App />);
   expect(screen.queryByRole('tab', { name: /Child chat/ })).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: /editor/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^editor · Edit the guide/ }));
   expect(screen.getByRole('tab', { name: /Parent/ }).getAttribute('aria-selected')).toBe('true');
   expect(within(screen.getByRole('region', { name: 'Child chat' })).getByRole('textbox')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'View file changes' }));

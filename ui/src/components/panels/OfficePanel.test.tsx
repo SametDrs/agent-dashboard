@@ -5,6 +5,7 @@ import type { Agent, PendingApproval } from '@shared/types';
 import { OfficePanel } from './OfficePanel';
 import { DockContext, type DockView } from '../../layout/DockContext';
 import { controlledSession } from '../testSession';
+import { OfficeSim } from '../../office/sim';
 
 const panel = vi.hoisted(() => ({ visible: true }));
 vi.mock('../../layout/DockContext', async importOriginal => ({
@@ -30,6 +31,7 @@ let visibility: DocumentVisibilityState;
 let atlasImage: EventTarget;
 let viewportWidth: number;
 let viewportHeight: number;
+let drawImage: ReturnType<typeof vi.fn>;
 
 function element() { return <DockContext.Provider value={view}><OfficePanel /></DockContext.Provider>; }
 function canvas() { return screen.getByRole('img') as HTMLCanvasElement; }
@@ -55,12 +57,13 @@ beforeEach(() => {
   visibility = 'visible';
   viewportWidth = 500;
   viewportHeight = 300;
+  drawImage = vi.fn();
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => viewportWidth);
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => viewportHeight);
   vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 384, 224));
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-    clearRect: vi.fn(), drawImage: vi.fn(), fillRect: vi.fn(),
+    clearRect: vi.fn(), drawImage, fillRect: vi.fn(),
     save: vi.fn(), restore: vi.fn(), translate: vi.fn(), scale: vi.fn(),
   } as unknown as CanvasRenderingContext2D);
   vi.stubGlobal('Image', class extends EventTarget {
@@ -82,6 +85,20 @@ beforeEach(() => {
 });
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+test('shows an atlas error and retries when the panel mounts again', () => {
+  const first = render(element());
+  const failedImage = atlasImage;
+  act(() => { failedImage.dispatchEvent(new Event('error')); });
+  const error = screen.queryByRole('alert')?.textContent;
+  first.unmount();
+  mount();
+  expect(error).toMatch(/office artwork/i);
+  expect(atlasImage).not.toBe(failedImage);
+  expect(screen.queryByRole('alert')).toBeNull();
+  advance(0);
+  expect(drawImage).toHaveBeenCalled();
+});
 
 test.each([
   { width: 750, height: 500, backing: [1344, 784] },
@@ -233,4 +250,155 @@ test('hidden action list has one button per actor', () => {
   view.office.native = [{ agent: native, parentSessionId: root.id }];
   mount();
   expect(within(screen.getByRole('list', { name: 'Office actors' })).getAllByRole('button')).toHaveLength(2);
+});
+
+function walkToDesk() {
+  for (let time = 0; time <= 8000; time += 50) advance(time);
+}
+
+test('keeps the seated actor and its open drawer when unchanged desk definitions are republished', () => {
+  const { rerender } = mount();
+  walkToDesk();
+  fireEvent.click(screen.getByRole('button', { name: /Root chat/ }));
+  const drawer = screen.getByRole('dialog');
+  view = { ...view, office: { ...view.office, roles: [] } };
+  rerender(element());
+  expect(screen.getByRole('dialog')).toBe(drawer);
+  expect(canvas().dataset.settled).toBe('true');
+});
+
+test('other floors and unrelated record changes do not wake the canvas', () => {
+  view.office.sessions = [];
+  const { rerender } = mount();
+  [0, 1000, 2001].forEach(advance);
+  expect(frames.size).toBe(0);
+  view = { ...view, office: { ...view.office, sessions: [{ ...root, workspaceId: 'elsewhere' }] } };
+  rerender(element());
+  expect(frames.size).toBe(0);
+});
+
+test('caps the delta passed to the simulation after a renderer stall', () => {
+  const tick = vi.spyOn(OfficeSim.prototype, 'tick');
+  mount();
+  advance(0);
+  advance(30000);
+  expect(tick.mock.lastCall?.[0]).toBeLessThanOrEqual(1000);
+});
+
+test('re-measures DPR on resolution changes and re-subscribes at the new DPR', () => {
+  const resolution = new EventTarget();
+  vi.stubGlobal('matchMedia', vi.fn(() => resolution));
+  mount();
+  const originalWidth = canvas().width;
+  vi.stubGlobal('devicePixelRatio', 2);
+  act(() => { resolution.dispatchEvent(new Event('change')); });
+  expect(canvas().width).toBe(originalWidth * 2);
+  expect(matchMedia).toHaveBeenCalledWith('(resolution: 2dppx)');
+});
+
+test('Escape from the actor list closes the drawer and returns focus to its opener', () => {
+  mount();
+  const opener = screen.getByRole('button', { name: /Root chat/ });
+  fireEvent.click(opener);
+  opener.focus();
+  fireEvent.keyDown(opener, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.activeElement).toBe(opener);
+});
+
+test('outside dismissal restores focus to the keyboard opener', () => {
+  mount();
+  const opener = screen.getByRole('button', { name: /Root chat/ });
+  fireEvent.click(opener);
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.activeElement).toBe(opener);
+});
+
+test('a tall drawer stays within the viewport and follows the actor as it enters', () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(200);
+  mount();
+  advance(0);
+  fireEvent.click(screen.getByRole('button', { name: /Root chat/ }));
+  const drawer = screen.getByRole('dialog');
+  expect(drawer.style.top).toBe('0px');
+  for (let time = 50; time <= 5000; time += 50) advance(time);
+  expect(parseFloat(drawer.style.top)).toBeGreaterThan(0);
+  expect(parseFloat(drawer.style.top) + 200).toBeLessThanOrEqual(viewportHeight);
+});
+
+test('scene readiness follows actor positions and the empty hint waits for departures', () => {
+  const { rerender } = mount();
+  advance(0);
+  expect(canvas().dataset.settled).toBe('false');
+  walkToDesk();
+  expect(canvas().dataset.settled).toBe('true');
+  view = { ...view, office: { ...view.office, sessions: [] } };
+  rerender(element());
+  advance(8050);
+  expect(canvas().dataset.settled).toBe('false');
+  expect(screen.queryByText('No agents on this floor yet.')).toBeNull();
+  for (let time = 8100; time <= 16000; time += 50) advance(time);
+  expect(canvas().dataset.settled).toBe('true');
+  expect(screen.getByText('No agents on this floor yet.')).toBeTruthy();
+});
+
+test('a seated typing actor repaints only when its 4 fps sprite changes', () => {
+  view.office.sessions = [{ ...root, pending: [] }];
+  mount();
+  walkToDesk();
+  const before = Number(canvas().dataset.frames);
+  for (let time = 8007; time <= 9000; time += 7) advance(time);
+  expect(Number(canvas().dataset.frames) - before).toBe(4);
+});
+
+const secondFloor = { id: 'second', name: 'Quiet Room', archived: false } as DockView['workspaces'][number];
+
+test('counts every pending approval on other floors without switching floors', () => {
+  view.workspaces.push(secondFloor);
+  const { rerender } = mount();
+  const second = screen.getByRole('button', { name: /^Quiet Room/ });
+  expect(within(second).queryByText('2 approvals')).toBeNull();
+  view = { ...view, office: { ...view.office, sessions: [{ ...root, workspaceId: secondFloor.id }] } };
+  rerender(element());
+  expect(within(second).getByText('2 approvals')).toBeTruthy();
+  expect(screen.getByRole('button', { name: /^Studio/ }).getAttribute('aria-current')).toBe('true');
+  expect(canvas().getAttribute('aria-label')).toMatch(/^Studio/);
+});
+
+test.each([
+  { elevator: true, reduced: false, calls: 1 },
+  { elevator: false, reduced: false, calls: 0 },
+  { elevator: true, reduced: true, calls: 0 },
+])('elevator follows elevator=$elevator and reduced motion=$reduced', ({ elevator, reduced, calls }) => {
+  const animate = vi.fn(() => ({ cancel: vi.fn() }));
+  vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: query.includes('reduced') && reduced,
+    addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'animate');
+  Object.defineProperty(Element.prototype, 'animate', { configurable: true, value: animate });
+  try {
+    view = { ...view, workspaces: [...view.workspaces, secondFloor], ...{ officeElevator: elevator } };
+    const { rerender } = mount();
+    expect(animate).not.toHaveBeenCalled();
+    view = { ...view, officeFloorId: secondFloor.id };
+    rerender(element());
+    expect(animate).toHaveBeenCalledTimes(calls);
+    if (calls) expect(animate.mock.lastCall).toEqual([expect.any(Array), expect.objectContaining({ duration: 400 })]);
+  } finally {
+    if (descriptor) Object.defineProperty(Element.prototype, 'animate', descriptor);
+    else Reflect.deleteProperty(Element.prototype, 'animate');
+  }
+});
+
+test('the strip collapses to name initials below 520 px of panel width', () => {
+  viewportWidth = 520;
+  view.workspaces.push(secondFloor);
+  mount();
+  const strip = screen.getByRole('navigation', { name: 'Office floors' });
+  expect(strip.closest('.office-compact')).toBeNull();
+  viewportWidth = 519;
+  fireEvent(window, new Event('resize'));
+  expect(strip.closest('.office-compact')).toBeTruthy();
+  expect(within(strip).getByText('QR')).toBeTruthy();
+  expect(within(strip).getByRole('button', { name: /^Quiet Room/ })).toBeTruthy();
 });

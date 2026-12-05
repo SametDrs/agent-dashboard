@@ -7,6 +7,7 @@ import { deriveActors, type OfficeActor } from '../../office/actors';
 import { parseAtlas, type AtlasDef } from '../../office/atlas';
 import atlasJson from '../../office/assets/atlas.json';
 import { floorTemplate, type FloorMap } from '../../office/floor';
+import { FloorStrip, type OfficeFloor } from '../../office/FloorStrip';
 import { drawScene, hitTest } from '../../office/render';
 import { OfficeSim, type ActorView } from '../../office/sim';
 import { providerName } from '../SessionGrid';
@@ -16,40 +17,84 @@ const tile = atlasJson.tile;
 const appearances = Object.keys(atlasJson.characters);
 const providers = Object.keys(providerName) as Provider[];
 const stillMs = 2000;
+const maxFrameDeltaMs = 1000;
+const bubbleFrameMs = 250;
 
 let image: HTMLImageElement | undefined;
 let loadedAtlas: { image: HTMLImageElement; def: AtlasDef } | undefined;
 
 function useAtlas() {
   const [atlas, setAtlas] = useState(loadedAtlas);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
+    if (loadedAtlas) {
+      setAtlas(loadedAtlas);
+      return;
+    }
     if (!image) {
       const pending = new Image();
       image = pending;
       pending.addEventListener('load', () => {
-        const def = parseAtlas(atlasJson, { width: pending.naturalWidth, height: pending.naturalHeight });
-        loadedAtlas = { image: pending, def };
+        try {
+          const def = parseAtlas(atlasJson, { width: pending.naturalWidth, height: pending.naturalHeight });
+          loadedAtlas = { image: pending, def };
+        } catch { image = undefined; }
       }, { once: true });
-      pending.src = atlasUrl;
+      pending.addEventListener('error', () => { image = undefined; }, { once: true });
     }
     const current = image;
-    const ready = () => setAtlas(loadedAtlas);
-    if (loadedAtlas) ready();
-    else current.addEventListener('load', ready, { once: true });
-    return () => current.removeEventListener('load', ready);
+    const ready = () => { setAtlas(loadedAtlas); setFailed(!loadedAtlas); };
+    current.addEventListener('load', ready, { once: true });
+    current.addEventListener('error', ready, { once: true });
+    if (!current.src) current.src = atlasUrl;
+    return () => {
+      current.removeEventListener('load', ready);
+      current.removeEventListener('error', ready);
+    };
   }, []);
-  return atlas;
+  return { atlas, failed };
+}
+
+function sameDesks(a: FloorMap, b: FloorMap) {
+  return a === b || (a.cols === b.cols && a.rows === b.rows && a.desks.length === b.desks.length && a.desks.every((desk, i) => {
+    const next = b.desks[i];
+    return desk.id === next.id && desk.x === next.x && desk.y === next.y &&
+      desk.seat.x === next.seat.x && desk.seat.y === next.seat.y;
+  }));
+}
+
+function sameActors(a: OfficeActor[], b: OfficeActor[]) {
+  return a === b || (a.length === b.length && a.every((actor, i) => {
+    const next = b[i];
+    return actor.id === next.id && actor.kind === next.kind && actor.provider === next.provider &&
+      actor.workspaceId === next.workspaceId && actor.roleId === next.roleId && actor.parentId === next.parentId &&
+      actor.label === next.label && actor.mood === next.mood && actor.sessionId === next.sessionId &&
+      actor.agentId === next.agentId && actor.appearance === next.appearance &&
+      actor.approval?.id === next.approval?.id && actor.approval?.sessionId === next.approval?.sessionId;
+  }));
+}
+
+function sameActorViews(a: ActorView[], b: ActorView[]) {
+  return a.length === b.length && a.every((actor, i) => {
+    const next = b[i];
+    return actor.id === next.id && actor.x === next.x && actor.y === next.y && actor.facing === next.facing &&
+      actor.frame === next.frame && actor.mood === next.mood && actor.leaving === next.leaving &&
+      actor.appearance === next.appearance && actor.deskId === next.deskId;
+  });
 }
 
 function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: OfficeActor[], visible: boolean) {
-  const atlas = useAtlas();
+  const { atlas, failed } = useAtlas();
   const viewport = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const drawnActors = useRef<ActorView[]>([]);
   const hover = useRef<string | null>(null);
   const wake = useRef((update?: () => void) => update?.());
+  const onPaint = useRef<(() => void) | undefined>(undefined);
   const frames = useRef(0);
   const sim = useMemo(() => new OfficeSim(floor, 1), [floor, floorId]);
+  const applied = useRef<{ sim: OfficeSim; actors: OfficeActor[] }>();
+  const [hasDrawnActors, setHasDrawnActors] = useState(false);
   const [surface, setSurface] = useState({ scale: 1, dpr: 1 });
   const { scale, dpr } = surface;
   const width = floor.cols * tile * scale;
@@ -57,22 +102,35 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
 
   useLayoutEffect(() => {
     const element = viewport.current!;
+    let resolution: MediaQueryList | undefined;
     const measure = () => {
       const fit = Math.min(element.clientWidth / (floor.cols * tile), element.clientHeight / (floor.rows * tile));
       const scale = fit >= 2 ? Math.floor(fit) : Math.max(1, Math.floor(fit * 4) / 4);
       const dpr = window.devicePixelRatio || 1;
       setSurface(previous => previous.scale === scale && previous.dpr === dpr ? previous : { scale, dpr });
     };
+    const watchResolution = () => {
+      resolution?.removeEventListener('change', watchResolution);
+      measure();
+      resolution = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      resolution?.addEventListener('change', watchResolution);
+    };
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
     observer?.observe(element);
     window.addEventListener('resize', measure);
-    measure();
-    return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
+    watchResolution();
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+      resolution?.removeEventListener('change', watchResolution);
+    };
   }, [floor]);
 
   useLayoutEffect(() => {
     drawnActors.current = [];
     hover.current = null;
+    setHasDrawnActors(false);
+    if (canvas.current) canvas.current.dataset.settled = 'false';
   }, [sim]);
 
   useEffect(() => {
@@ -86,7 +144,9 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let lastTime: number | undefined;
     let lastMotion: number | undefined;
-    let dirty = true;
+    let needsPaint = true;
+    let paintedHover: string | null = null;
+    let paintedBubbleFrame: number | undefined;
     let sleeping = false;
     const canDraw = () => document.visibilityState !== 'hidden';
 
@@ -98,14 +158,24 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
       frameRequest = undefined;
       if (!canDraw()) return;
       const moving = advanceTime(time);
-      if (moving || dirty || lastMotion === undefined) lastMotion = time;
-      if (moving || dirty) {
-        drawnActors.current = sim.view();
-        drawScene(ctx, sprites, floor, drawnActors.current,
-          { scale: scale * dpr, frame: frames.current, hoverId: hover.current });
+      const next = sim.view();
+      const bubbleFrame = Math.floor(time / bubbleFrameMs) % 2;
+      const hasBubble = next.some(actor => !actor.leaving && actor.mood === 'approval');
+      if (moving || lastMotion === undefined) lastMotion = time;
+      if (needsPaint || paintedHover !== hover.current || (hasBubble && paintedBubbleFrame !== bubbleFrame) ||
+        !sameActorViews(drawnActors.current, next)) {
+        const populationChanged = Boolean(drawnActors.current.length) !== Boolean(next.length);
+        drawnActors.current = next;
+        paintedHover = hover.current;
+        paintedBubbleFrame = bubbleFrame;
+        drawScene(ctx, sprites, floor, next, { scale: scale * dpr, frame: bubbleFrame * 16, hoverId: paintedHover });
         element.dataset.frames = String(++frames.current);
-        dirty = false;
+        if (populationChanged) setHasDrawnActors(Boolean(next.length));
+        needsPaint = false;
+        onPaint.current?.();
       }
+      const settled = String(sim.isSettled());
+      if (element.dataset.settled !== settled) element.dataset.settled = settled;
       if (time - lastMotion < stillMs) schedule();
       else sleep();
     }
@@ -113,7 +183,8 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
     function advanceTime(time: number) {
       const elapsed = Math.max(0, time - (lastTime ?? time));
       lastTime = Math.max(lastTime ?? time, time);
-      return sleeping ? sim.tickWhileStill(elapsed) : sim.tick(elapsed);
+      // Sleeping time skips unchanged steps and still reaches the next lounge deadline.
+      return sleeping ? sim.tickWhileStill(elapsed) : sim.tick(Math.min(elapsed, maxFrameDeltaMs));
     }
 
     function sleep() {
@@ -130,7 +201,6 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
       if (!canDraw()) return;
       if (advanceTime(performance.now())) {
         sleeping = false;
-        dirty = true;
         schedule();
       } else sleep();
     }
@@ -141,7 +211,7 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
       clearTimeout(idleTimer);
       idleTimer = undefined;
       sleeping = false;
-      dirty = true;
+      lastMotion = undefined;
       schedule();
     }
 
@@ -165,37 +235,126 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
   }, [atlas, floor, scale, sim, visible, dpr]);
 
   useEffect(() => {
-    wake.current(() => sim.update(actors));
+    if (applied.current?.sim === sim && sameActors(applied.current.actors, actors)) return;
+    applied.current = { sim, actors };
+    wake.current(() => {
+      sim.update(actors);
+      if (canvas.current && !sim.isSettled()) canvas.current.dataset.settled = 'false';
+    });
   }, [actors, sim]);
 
-  return { viewport, canvas, drawnActors, hover, wake, scale, dpr, width, height };
+  return { viewport, canvas, drawnActors, hover, wake, onPaint, scale, dpr, width, height, failed, hasDrawnActors };
 }
 
 export function OfficePanel() {
   const t = useT();
-  const { office, officeFloorId, workspaces, limitCards, openApproval, pickSession, changeDialog } = useDockView();
+  const { office, officeFloorId, officeElevator, pickFloor, workspaces, limitCards, openApproval, pickSession, changeDialog } = useDockView();
   const visible = usePanelVisible('office');
   const providerSettings = limitCards.enabledProviders;
   const enabled = useMemo(() => providers.filter(provider => providerSettings?.[provider] !== false), [providerSettings]);
-  const floor = useMemo(() => floorTemplate({ providers: enabled, roleIds: office.roles.map(role => role.id) }), [enabled, office.roles]);
-  const actors = useMemo(() => deriveActors({ ...office, appearances, enabledProviders: new Set(enabled) })
-    .filter(actor => actor.workspaceId === officeFloorId), [office, enabled, officeFloorId]);
-  const scene = useOfficeCanvas(floor, officeFloorId, actors, visible);
-  const [selection, setSelection] = useState<{ actorId?: string; deskId?: string; x: number; y: number } | null>(null);
+  const template = useMemo(() => floorTemplate({ providers: enabled, roleIds: office.roles.map(role => role.id) }), [enabled, office.roles]);
+  const [floor, setFloor] = useState(template);
+  if (!sameDesks(floor, template)) setFloor(template);
+  const allActors = useMemo(() => deriveActors({ ...office, appearances, enabledProviders: new Set(enabled) }), [office, enabled]);
+  const floors = useMemo(() => {
+    const open = workspaces.filter(workspace => !workspace.archived).map(({ id, name }): OfficeFloor =>
+      ({ id, name, running: 0, approvals: 0 }));
+    const byId = new Map(open.map(floor => [floor.id, floor]));
+    const pending = new Map(office.sessions.map(session => [session.id, session.pending.length]));
+    for (const actor of allActors) {
+      const floor = byId.get(actor.workspaceId);
+      if (!floor) continue;
+      if (actor.mood === 'work') floor.running++;
+      if (actor.sessionId) floor.approvals += pending.get(actor.sessionId) ?? 0;
+    }
+    return open;
+  }, [workspaces, allActors, office.sessions]);
+  const floorIndex = floors.findIndex(floor => floor.id === officeFloorId);
+  const workspace = floors[floorIndex];
+  const currentId = workspace?.id ?? null;
+  const actors = useMemo(() => allActors.filter(actor => actor.workspaceId === currentId), [allActors, currentId]);
+  const scene = useOfficeCanvas(floor, currentId, actors, visible);
+  const [selection, setSelection] = useState<{ actorId?: string; deskId?: string } | null>(null);
+  const [compact, setCompact] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const room = useRef<HTMLDivElement>(null);
   const drawer = useRef<HTMLElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
+  const previousFloor = useRef({ id: currentId, index: floorIndex });
   const heading = useId();
   const actor = actors.find(actor => actor.id === selection?.actorId);
   const desk = floor.desks.find(desk => desk.id === selection?.deskId);
-  const workspace = workspaces.find(workspace => workspace.id === officeFloorId);
   const drawerOpen = !!(actor || desk);
 
-  useEffect(() => { setSelection(null); }, [floor, officeFloorId, visible]);
+  useLayoutEffect(() => {
+    const element = panel.current!;
+    const measure = () => setCompact(element.clientWidth < 520);
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(element);
+    window.addEventListener('resize', measure);
+    measure();
+    return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
+  }, []);
+
+  useLayoutEffect(() => {
+    const previous = previousFloor.current;
+    previousFloor.current = { id: currentId, index: floorIndex };
+    if (!visible || !officeElevator || previous.id === currentId || previous.id === null || currentId === null) return;
+    const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (motion?.matches) return;
+    const direction = floorIndex < previous.index ? -1 : 1;
+    const animation = room.current?.animate?.([
+      { transform: `translateY(${direction * 100}%)` }, { transform: 'translateY(0)' },
+    ], { duration: 400, easing: 'ease-out' });
+    const change = () => { if (motion?.matches) animation?.cancel(); };
+    motion?.addEventListener('change', change);
+    return () => { motion?.removeEventListener('change', change); animation?.cancel(); };
+  }, [currentId, floorIndex, officeElevator, visible]);
+
+  useLayoutEffect(() => { setSelection(null); }, [floor, currentId, visible]);
+  useLayoutEffect(() => {
+    const element = drawer.current;
+    const bounds = stage.current;
+    const canvas = scene.canvas.current;
+    if (!element || !bounds || !canvas) return;
+    const position = () => {
+      const anchor = scene.drawnActors.current.find(item => item.id === actor?.id);
+      const x = anchor ? anchor.x + tile / 2 : desk ? (desk.x + 1) * tile : floor.cols * tile / 2;
+      const y = anchor ? anchor.y : desk ? desk.y * tile : tile;
+      const roomRect = canvas.getBoundingClientRect();
+      const stageRect = bounds.getBoundingClientRect();
+      // Use the displayed canvas size so the drawer matches what hit testing sees.
+      const shown = roomRect.width > 0 ? roomRect.width / (floor.cols * tile) : scene.scale;
+      const anchorX = roomRect.left - stageRect.left + x * shown;
+      const anchorY = roomRect.top - stageRect.top + y * shown;
+      const top = anchorY < bounds.clientHeight / 2 ? anchorY + tile * shown
+        : anchorY - tile * shown - element.offsetHeight;
+      element.style.left = `${Math.max(0, Math.min(anchorX - element.offsetWidth / 2, bounds.clientWidth - element.offsetWidth))}px`;
+      element.style.top = `${Math.max(0, Math.min(top, bounds.clientHeight - element.offsetHeight))}px`;
+    };
+    scene.onPaint.current = position;
+    position();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(position);
+    observer?.observe(bounds);
+    observer?.observe(element);
+    const viewport = scene.viewport.current;
+    viewport?.addEventListener('scroll', position);
+    return () => {
+      scene.onPaint.current = undefined;
+      observer?.disconnect();
+      viewport?.removeEventListener('scroll', position);
+    };
+  }, [actor?.id, desk, floor, scene.canvas, scene.drawnActors, scene.onPaint, scene.scale, scene.viewport, selection]);
+
   useEffect(() => {
     if (!drawerOpen) return;
-    drawer.current?.focus();
+    drawer.current?.focus({ preventScroll: true });
     function outside(event: PointerEvent) {
-      if (!drawer.current?.contains(event.target as Node)) setSelection(null);
+      const target = event.target as Element;
+      if (drawer.current?.contains(target)) return;
+      if (!target.closest?.('a[href], button, input, select, textarea, [tabindex], [contenteditable]')) event.preventDefault();
+      closeDrawer();
     }
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
@@ -203,13 +362,12 @@ export function OfficePanel() {
 
   function closeDrawer() {
     setSelection(null);
-    previousFocus.current?.focus();
+    previousFocus.current?.focus({ preventScroll: true });
   }
 
   function showActor(actor: OfficeActor, trigger: HTMLElement) {
-    const shown = scene.drawnActors.current.find(item => item.id === actor.id && !item.leaving);
     previousFocus.current = trigger;
-    setSelection({ actorId: actor.id, x: (shown?.x ?? 0) + tile / 2, y: shown?.y ?? tile });
+    setSelection({ actorId: actor.id });
   }
 
   function hit(event: MouseEvent<HTMLCanvasElement>) {
@@ -230,14 +388,14 @@ export function OfficePanel() {
       return;
     }
     const desk = target && floor.desks.find(desk => desk.id === target.deskId);
-    if (!desk) { setSelection(null); return; }
+    if (!desk) { closeDrawer(); return; }
     const seated = scene.drawnActors.current.find(item => item.deskId === desk.id && !item.leaving &&
       item.x === desk.seat.x * tile && item.y === desk.seat.y * tile);
     const occupant = actors.find(actor => actor.id === seated?.id);
     if (occupant) showActor(occupant, event.currentTarget);
     else {
       previousFocus.current = event.currentTarget;
-      setSelection({ deskId: desk.id, x: (desk.x + 1) * tile, y: desk.y * tile });
+      setSelection({ deskId: desk.id });
     }
   }
 
@@ -255,9 +413,14 @@ export function OfficePanel() {
   const roleName = (id?: string | null) => office.roles.find(role => role.id === id)?.name;
   const deskLabel = desk?.provider ? providerName[desk.provider] : roleName(desk?.roleId) ?? t('office.spareDesk');
   const canDiff = actor?.kind === 'native' || office.sessions.some(session => session.id === actor?.sessionId && session.nativeId);
-  return <div className="office-panel" ref={scene.viewport}>
-    <div className="office-scene" style={{ width: scene.width, height: scene.height }}>
-      <canvas ref={scene.canvas} role="img" tabIndex={-1} data-frames="0"
+  return <div className={`office-panel${compact ? ' office-compact' : ''}`} ref={panel} onKeyDown={event => {
+    if (drawerOpen && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeDrawer(); }
+  }}>
+    {floors.length > 0 && <FloorStrip floors={floors} currentId={currentId} onPick={pickFloor} />}
+    <div className="office-stage" ref={stage}>
+      <div className="office-viewport" ref={scene.viewport}>
+        <div className="office-scene" ref={room} style={{ width: scene.width, height: scene.height }}>
+          <canvas ref={scene.canvas} role="img" tabIndex={-1} data-frames="0" data-settled="false"
         aria-label={t('office.summary', { floor: floorName, n: actors.length })}
         width={Math.round(scene.width * scene.dpr)} height={Math.round(scene.height * scene.dpr)}
         onClick={clickCanvas}
@@ -268,13 +431,12 @@ export function OfficePanel() {
           scene.wake.current();
         }}
         onPointerLeave={event => { event.currentTarget.style.cursor = ''; scene.hover.current = null; scene.wake.current(); }} />
-      {!actors.length && <p className="office-empty">{t(officeFloorId === null ? 'office.noFloor' : 'office.empty')}</p>}
+        </div>
+      </div>
+      {scene.failed ? <p className="office-empty" role="alert">{t('office.atlasError')}</p>
+        : !actors.length && !scene.hasDrawnActors && <p className="office-empty">{t(currentId === null ? 'office.noFloor' : 'office.empty')}</p>}
       {selection && drawerOpen && <section className="office-drawer" ref={drawer} role="dialog" aria-labelledby={heading}
-        tabIndex={-1} style={{
-          left: `clamp(0px, ${selection.x * scene.scale}px - 110px, 100% - 220px)`,
-          ...(selection.y * scene.scale < scene.height / 2 ? { top: (selection.y + tile) * scene.scale }
-            : { bottom: scene.height - (selection.y - tile) * scene.scale }),
-        }} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); closeDrawer(); } }}>
+        tabIndex={-1}>
         <header><strong id={heading}>{actor?.label ?? deskLabel}</strong>
           <button type="button" className="btn" aria-label={t('terminal.close')} onClick={closeDrawer}>×</button></header>
         {actor && <>

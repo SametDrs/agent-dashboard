@@ -24,6 +24,7 @@ import { createLayoutPersister } from './layout/persist';
 import { layoutOrigin, sameLayout, withLayoutOrigin } from './layout/persistable';
 import type { PanelId } from './layout/panels';
 import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
+import { loadOfficePrefs, saveOfficePrefs, type OfficePrefs } from './office/prefs';
 import { onEvent, onHandoffDone, requestLayout, send, useCore } from './coreStore';
 import { LanguageContext, useT } from './i18n';
 import type { MessageKey, T } from './i18n';
@@ -210,6 +211,7 @@ function AppBody() {
   const background = useRef<HTMLDivElement>(null);
   const historyBackground = useRef<HTMLDivElement>(null);
   const [sound, setSound] = useState(loadSoundSettings);
+  const [officePrefs, setOfficePrefs] = useState(loadOfficePrefs);
   const soundRef = useRef(sound);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -460,17 +462,18 @@ function AppBody() {
   const rootSessions = useMemo(() => visibleSessions.filter(item => !item.parentId), [visibleSessions]);
   const officeRoles = useMemo(() => roles.filter(role => enabledProviders[role.provider] !== false), [roles, enabledProviders]);
   const office = useMemo<DockView['office']>(() => {
-    const rootIds = new Set(rootSessions.map(session => session.id));
+    // Native agents belong to any controlled session on a floor, including role sessions.
+    const parentIds = new Set(visibleSessions.map(session => session.id));
     const native = nativeChildren.flatMap(agent => {
       const parentSessionId = agent.sessionId && links.get(agent.sessionId);
-      return parentSessionId && rootIds.has(parentSessionId) ? [{ agent, parentSessionId }] : [];
+      return parentSessionId && parentIds.has(parentSessionId) ? [{ agent, parentSessionId }] : [];
     });
     return {
       sessions: visibleSessions, native,
       runs: agentRuns.filter(run => enabledProviders[run.provider] !== false),
       roles: officeRoles,
     };
-  }, [rootSessions, nativeChildren, links, visibleSessions, agentRuns, officeRoles, enabledProviders]);
+  }, [nativeChildren, links, visibleSessions, agentRuns, officeRoles, enabledProviders]);
   const activeWorkspaces = useMemo(() => workspaces.filter(item => !item.archived), [workspaces]);
   const historyWorkspace = dialog?.type === 'history' ? activeWorkspaces.find(item => item.id === dialog.workspaceId) : undefined;
   const requestedSession = requestedTab?.type === 'session' ? controlled.find(item => item.id === requestedTab.id) : undefined;
@@ -515,7 +518,8 @@ function AppBody() {
   const staleDialog = dialog?.type === 'role' ? !launcherParent : dialog?.type === 'worktree' ? !worktreeRun || worktreeResolved
     : dialog && 'tab' in dialog && (
     !target || (dialog.closeOnEnd && readerTarget?.endedAt != null) ||
-    (dialog.parentId !== undefined && !rootSessions.some(root => root.id === dialog.parentId))
+    // A native agent's parent can be a root or a role session.
+    (dialog.parentId !== undefined && !visibleSessions.some(item => item.id === dialog.parentId))
   );
   // Explicit navigation invalidates the current chat before React commits the next view.
   const visibleChat = useRef({ id: chatId });
@@ -531,9 +535,9 @@ function AppBody() {
     setShowReader(true);
     setSelectedId(id);
   }
-  function pickWorkspace(id: string) {
+  function pickWorkspace(id: string, { revealChat = true }: { revealChat?: boolean } = {}) {
     clearRequestedApproval();
-    dock.current?.reveal('chat');
+    if (revealChat) dock.current?.reveal('chat');
     if (connected && id === workspaceId) send({ type: 'refreshWorktreeAvailability', workspaceId: id });
     external.leave();
     endedChat.current = null;
@@ -815,12 +819,18 @@ function AppBody() {
     saveSoundSettings(next);
   }
 
+  function updateOfficePrefs(next: OfficePrefs) {
+    setOfficePrefs(next);
+    saveOfficePrefs(next);
+  }
+
   const limitCards = { limits, now, threshold, agyIntervalMin: settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin,
     connected, claudeActive, codexActive, enabledProviders: settings ? enabledProviders : null };
   const dockView: DockView = {
     chatId, activeSessionId, chatSession, chatRoot, approvalToShow: restored || !snapshotEpoch ? approvalToShow : null,
     approvalShown, openApproval, setChatPanelMounted, selected, active, links, today, workspaces,
-    office, officeFloorId: workspaceId, pickFloor: pickWorkspace,
+    office, officeFloorId: workspaceId, pickFloor: id => pickWorkspace(id, { revealChat: false }),
+    officeElevator: officePrefs.elevator,
     visibleSessions, nativeChildren, worktreeReaders, agentRuns, orphanedRuns, limitCards, daily, snapshotEpoch,
     readerActions: readerActions(dialog || selected?.virtual ? undefined : selected?.session),
     terminalTargetId: !staleDialog && dialog && 'tab' in dialog ? target?.id : undefined,
@@ -859,6 +869,7 @@ function AppBody() {
         onClose={closeDialog} externalActions={readerActions(terminalSession)} />}
       {dialog?.type === 'settings' && <WorkspaceWorktreeContext.Provider value={workspace?.worktreeAvailable}>
         <Settings settings={settings} connected={connected} sound={sound} onSoundChange={updateSound}
+          office={officePrefs} onOfficeChange={updateOfficePrefs}
           roles={roles} onClose={closeDialog} onUsage={() => changeDialog({ type: 'usage' })} />
       </WorkspaceWorktreeContext.Provider>}
       {dialog?.type === 'new' && <NewSession connected={connected} providers={providerInfo} enabledProviders={enabledProviders} initialCwd={dialog.initialCwd}

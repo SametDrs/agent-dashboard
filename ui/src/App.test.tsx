@@ -972,6 +972,66 @@ function controlledWith(id: string, title: string, pending: { id: string; create
   });
 }
 
+test('Office includes a native agent linked to a controlled role session and opens its chat', () => {
+  const parent = controlledWith('parent', 'Parent', []);
+  const role = { ...controlledWith('role', 'Role', []), provider: 'codex' as const, parentId: parent.id };
+  const native = agent('Inspect role files', role.cwd, `codex:${role.nativeId}`);
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, connected: true, settings,
+    workspaces: [firstWorkspace], controlled: [parent, role], agents: [native] });
+  const { container } = render(<App />);
+  const office = within(container.querySelector('[data-panel="office"]')!);
+  fireEvent.click(office.getByRole('button', { name: /Inspect role files/ }));
+  fireEvent.click(office.getByRole('button', { name: 'Chat' }));
+  expect(screen.getByRole('dialog')).toBeTruthy();
+  expect(screen.getByRole('dialog').textContent).toContain(native.task);
+});
+
+test('floor picking selects the workspace without revealing chat, and the workspace tab changes the floor', () => {
+  localStorage.setItem(selectionKey, JSON.stringify({ workspaceId: firstWorkspace.id, sessionIds: {} }));
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, settings, connected: true,
+    workspaces: [firstWorkspace, secondWorkspace] });
+  const { container } = render(<App />);
+  act(() => layoutDock().getPanel('chat')!.api.close());
+  const office = within(container.querySelector('[data-panel="office"]')!);
+  fireEvent.click(office.getByRole('button', { name: /^Second folder/ }));
+  expect(screen.getByRole('tab', { name: 'Second folder' }).getAttribute('aria-selected')).toBe('true');
+  expect(layoutDock().getPanel('chat')).toBeUndefined();
+  fireEvent.click(screen.getByRole('tab', { name: 'First folder' }));
+  expect(office.getByRole('button', { name: /^First folder/ }).getAttribute('aria-current')).toBe('true');
+  expect(layoutDock().getPanel('chat')).toBeDefined();
+});
+
+test('archiving the current floor falls back to the active workspace and then to the empty office', () => {
+  localStorage.setItem(selectionKey, JSON.stringify({ workspaceId: secondWorkspace.id, sessionIds: {} }));
+  const snapshot = { ...initialDashState, settings, connected: true, workspaces: [firstWorkspace, secondWorkspace] };
+  vi.mocked(useCore).mockReturnValue(snapshot);
+  const { container, rerender } = render(<App />);
+  const office = within(container.querySelector('[data-panel="office"]')!);
+  expect(office.getByRole('button', { name: /^Second folder/ }).getAttribute('aria-current')).toBe('true');
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, workspaces: [firstWorkspace, { ...secondWorkspace, archived: true }] });
+  rerender(<App />);
+  expect(office.queryByRole('button', { name: /^Second folder/ })).toBeNull();
+  expect(office.getByRole('button', { name: /^First folder/ }).getAttribute('aria-current')).toBe('true');
+  vi.mocked(useCore).mockReturnValue({ ...snapshot, workspaces: [] });
+  rerender(<App />);
+  expect(office.getByText('Open a workspace to see its office floor.')).toBeTruthy();
+});
+
+test('the appearance checkbox persists the elevator preference', () => {
+  vi.mocked(useCore).mockReturnValue({ ...initialDashState, settings });
+  const { unmount } = render(<App />);
+  fireEvent.keyDown(document, { key: ',' });
+  const checkbox = screen.getByRole<HTMLInputElement>('checkbox', { name: 'Elevator animation' });
+  expect(checkbox.checked).toBe(true);
+  fireEvent.click(checkbox);
+  expect(checkbox.checked).toBe(false);
+  unmount();
+  render(<App />);
+  fireEvent.keyDown(document, { key: ',' });
+  expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Elevator animation' }).checked).toBe(false);
+  localStorage.setItem('ad-office', 'null');
+});
+
 function handoffFixture() {
   const source = controlledWith('c1', 'Source', []);
   const other = controlledWith('c2', 'Other', []);

@@ -32,6 +32,7 @@ export interface DockView {
   office: { sessions: ControlledSession[]; runs: AgentRunView[]; native: { agent: Agent; parentSessionId: string }[]; roles: RoleView[] };
   officeFloorId: string | null;
   pickFloor: (id: string) => void;
+  officeElevator: boolean;
   visibleSessions: ControlledSession[];
   nativeChildren: Agent[];
   worktreeReaders: Session[];

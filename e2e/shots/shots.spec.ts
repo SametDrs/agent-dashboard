@@ -48,6 +48,12 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
     for (const size of sizes) {
       const [width, height] = size;
       await page.setViewportSize({ width, height });
+      // The stacked layout at small sizes puts the dock below the fold; bring the office canvas into view.
+      if (scene.name.startsWith('office')) {
+        const canvas = page.locator('[data-panel="office"] canvas');
+        await canvas.scrollIntoViewIfNeeded();
+        await expect(canvas, fileName(scene.name, size, lang)).toBeInViewport();
+      }
       const metrics = await page.evaluate(async () => {
         await document.fonts.ready;
         await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));

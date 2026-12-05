@@ -92,4 +92,11 @@ describe('office renderer', () => {
     expect(hitTest(floor, [approving], 38 * 2, 56 * 2, 2)).toEqual({ actorId: 'approval', part: 'body' });
     expect(hitTest(floor, [], 38 * 2, 56 * 2, 2)).toEqual({ deskId: 'main:claude' });
   });
+
+  it('hits the visible monitor wherever it extends beyond the desk', () => {
+    const desk = floor.desks[0];
+    const monitor = record([]).calls.find(([, sx, sy, , , x]) =>
+      sx === def.sprites.monitorOff.x && sy === def.sprites.monitorOff.y && x === desk.seat.x * 32)!;
+    expect(hitTest(floor, [], monitor[5], monitor[6] + monitor[8] - 1, 2)).toEqual({ deskId: desk.id });
+  });
 });

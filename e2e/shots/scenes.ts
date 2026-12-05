@@ -1,4 +1,6 @@
 import { expect, type Page } from '@playwright/test';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
 import type { ClientMsg, ServerMsg } from '../../shared/types';
 import { fixtureHome, openSettings } from './launch';
 
@@ -39,8 +41,9 @@ async function pickProvider(page: Page, provider: 'Claude' | 'Codex' | 'agy') {
   return dialog;
 }
 
-async function seedOffice(page: Page) {
-  await page.evaluate(async cwd => {
+async function seedOffice(page: Page, opts: { codexCwd?: string; role?: boolean } = {}) {
+  const home = fixtureHome(page);
+  await page.evaluate(async ({ cwd, codexCwd, role }) => {
     const core = window.core!;
     let requestId = 10_000;
     function request(message: ClientMsg & { requestId: number }): Promise<Extract<ServerMsg, { type: 'ctlReply' }>> {
@@ -56,20 +59,22 @@ async function seedOffice(page: Page) {
         core.send(message);
       });
     }
-    const create = (provider: 'claude' | 'codex') => request({ type: 'ctlCreate', requestId: ++requestId,
-      provider, cwd, model: null, effort: null, permissionMode: 'ask' });
+    const create = (provider: 'claude' | 'codex', folder: string) => request({ type: 'ctlCreate', requestId: ++requestId,
+      provider, cwd: folder, model: null, effort: null, permissionMode: 'ask' });
 
-    const claude = await create('claude');
-    const codex = await create('codex');
+    if (codexCwd !== cwd) await request({ type: 'ctlWorkspaceAdd', requestId: ++requestId, path: codexCwd });
+    const claude = await create('claude', cwd);
+    const codex = await create('codex', codexCwd);
     await request({ type: 'ctlSend', requestId: ++requestId, sessionId: claude.sessionId!, text: 'Check the build' });
     await request({ type: 'ctlSend', requestId: ++requestId, sessionId: codex.sessionId!, text: 'Review workspace files' });
+    if (!role) return;
     await request({ type: 'ctlRoleSave', requestId: ++requestId, id: null, role: {
       name: 'Summarizer', provider: 'agy', model: 'gemini-3.8-flash-low', effort: null, instructions: '',
       allowedTools: null, permissionMode: 'ask', workingFolder: 'shared', appearanceId: 'a2',
     } });
     await request({ type: 'ctlRoleSpawn', requestId: ++requestId, sessionId: claude.sessionId!,
       role: 'Summarizer', task: 'Summarize the notes' });
-  }, fixtureHome(page));
+  }, { cwd: home, codexCwd: opts.codexCwd ?? home, role: opts.role ?? true });
 }
 
 export const SCENES: Scene[] = [
@@ -162,7 +167,33 @@ export const SCENES: Scene[] = [
       const canvas = office.getByRole('img');
       await canvas.focus();
       await expect(canvas).toBeVisible();
-      await expect.poll(async () => Number(await canvas.getAttribute('data-frames')), { timeout: 15_000 }).toBeGreaterThan(250);
+      // Ready once every actor has reached its seat or lounge tile.
+      await expect(canvas).toHaveAttribute('data-settled', 'true', { timeout: 15_000 });
+    },
+  },
+  {
+    name: 'office-floors', fixture: 'office',
+    async run(page) {
+      const home = fixtureHome(page);
+      const lab = path.join(home, 'lab');
+      await mkdir(lab, { recursive: true });
+      await seedOffice(page, { codexCwd: lab, role: false });
+      await layoutButton(page).click();
+      await page.getByRole('button', { name: /^(Office|Ofis)$/ }).click();
+      const office = page.locator('[data-panel="office"]');
+      const strip = office.getByRole('navigation', { name: /^(Office floors|Ofis katları)$/ });
+      await expect(strip.getByRole('button')).toHaveCount(2);
+      const second = strip.getByRole('button', { name: /^lab,/ });
+      const first = strip.getByRole('button').filter({ hasNot: page.getByText('lab', { exact: true }) });
+      await first.click();
+      await expect(first).toHaveAttribute('aria-current', 'true');
+      // The approval waits on the second floor: only its badge shows, the floor stays put.
+      await expect(second.getByText(/^1 (approval|onay)$/)).toBeVisible();
+      await expect(first).toHaveAttribute('aria-current', 'true');
+      const list = office.getByRole('list', { name: /^(Office actors|Ofisteki ajanlar)$/ });
+      await expect(list.getByRole('button')).toHaveCount(1);
+      const canvas = office.getByRole('img');
+      await expect(canvas).toHaveAttribute('data-settled', 'true', { timeout: 15_000 });
     },
   },
 ];

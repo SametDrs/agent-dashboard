@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 7 Task 5: floor strip, workspace sync, elevator (+ Task 4 review fixes)
+
+- `ui/src/office/FloorStrip.tsx`, `prefs.ts` (`ad-office`, elevator on by default), `pickWorkspace(id, { revealChat })`, `DockView.officeElevator`, Settings "Appearance" → "Elevator animation", strip initials below 520 px, height-capped drawer that follows its actor; Task 4 review fixes (atlas load error + retry, sim kept when desks are unchanged, wake only on this floor's changes, frame delta cap, native agents of role sessions shown, DPR listener, Escape anywhere in the panel, focus return, monitor hit area, hint hidden while actors leave, 4 fps typing redraw, shots wait on `data-settled`). New `office-floors` shots scene.
+- Writers: Codex Sol high started it and ran out of credits mid-way ("Your workspace is out of credits"); Claude Opus (high) coder finished it. Manager removed a shots wait on `document.getAnimations()` (never 0 because of looping CSS animations).
+- Tests: focused vitest 474 passed (27 files); `tsc -b` clean; shots `office` + `office-floors` checked (strip, badge, no floor switch on approval). Minor: the compact strip badge text is cut ("1 on…").
+
 ## 2026-12-05 — Phase 7 fix round 1 (Task 3 review + office shots)
 
 - `sim.ts`: catch-up capped at 1 s, new actors start fresh, occupants keep their tiles, leaving actors capped at 16, initial facing from the path; `OfficeSim.nextEventIn()` + panel wake-up timer for scheduled idle moves; `parseAtlas` image size required; scale = integer from 2x, quarter steps below (1.75x at 1400x900); seated actors drawn on the chair facing the monitor. Writer Codex Sol high.
