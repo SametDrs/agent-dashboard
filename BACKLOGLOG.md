@@ -2,6 +2,11 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 7 plan
+
+- Plan `docs/superpowers/plans/2026-12-05-v2-phase7-office-scene.md` written by Claude (6 tasks: atlas + floor template, actors + seat rules, pathfinding + sim, office panel, floor strip + workspace sync, e2e + docs). Renderer only; no core/DB change in this phase (floor layouts derive from the template; saved layouts are phase 8).
+- Phase 7 = spec §8 stage 7 (office scene). The general visual redesign stays a separate phase; Samet picks its order against phase 8.
+
 ## 2026-12-05 — Phase 6.5 phase-end e2e
 
 - First run: 16 failed, 29 passed, 5 skipped. No product bug found; specs were outdated: `getByLabel(/^Model/)` matched combobox + listbox; limits are compact rows / "No data yet" in the sidebar; model probe launches of the fake CLIs counted as session launches (probe launches now reported separately, liveness/ID lookups use the session report); singular "1 folder" label. Fixed by Codex Sol high (specs + `core/test/helpers/fakeMcpClient.mjs`).
