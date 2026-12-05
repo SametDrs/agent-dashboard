@@ -91,6 +91,7 @@ const schemas = {
     type: z.literal('ctlSet'), sessionId, model: model.optional(), effort: effort.optional(),
     permissionMode: permissionMode.optional(), requestId: requestId.optional(),
   }),
+  ctlSetupDetect: z.strictObject({ type: z.literal('ctlSetupDetect'), requestId }),
   ctlTermOpen: z.strictObject({ type: z.literal('ctlTermOpen'), requestId, open: termOpen, cols: termCols, rows: termRows }),
   ctlTermClose: z.strictObject({ type: z.literal('ctlTermClose'), requestId: requestId.optional(), terminalId }),
   chatSubscribe: z.object({ type: z.literal('chatSubscribe'), sessionId }),

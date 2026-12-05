@@ -76,6 +76,7 @@ export async function startCore(dataDir: string, events: CoreEvents = {}, signal
   const spawn = (isRestart: boolean) => new Promise<void>((resolve, reject) => {
     const job = createProcessJob();
     const args = [`--data-dir=${dataDir}`];
+    if (testHooks() && process.env['AD_E2E_ONBOARDING'] !== '1') args.push('--skip-onboarding');
     if (testHooks() && process.env['AD_E2E_HOME']) args.push(`--home=${home}`);
     // e2e only: fake provider commands (JSON arrays); core validates them.
     for (const [env, flag] of [['AD_E2E_CLAUDE_COMMAND', 'claude-command'], ['AD_E2E_CODEX_COMMAND', 'codex-command'], ['AD_E2E_AGY_COMMAND', 'agy-command']] as const) {

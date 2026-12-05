@@ -25,6 +25,14 @@ import { spawn } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 
 const argv = process.argv.slice(2)
+if (argv.at(-1) === '--version') {
+  console.log('9.9.9 (Claude Code)')
+  process.exit(0)
+}
+if (argv.slice(-2).join(' ') === 'auth status') {
+  console.log('{"loggedIn":true}')
+  process.exit(0)
+}
 const flag = (name) => {
   const i = argv.indexOf(name)
   return i >= 0 ? argv[i + 1] : undefined

@@ -89,9 +89,22 @@ test('theme round-trips', () => {
   }
 });
 
-test.each(['{"stuckMinutes":', 'null', '{"stuckMinutes":"5"}'])('falls back to defaults for invalid settings %s', content => {
+test.each(['{"stuckMinutes":', 'null'])('falls back to defaults for invalid settings %s', content => {
   db.setSetting('server', content);
   expect(loadSettings(db)).toEqual(DEFAULT_SETTINGS);
+});
+
+test('fresh db reads onboardingDone false unless skipped', () => {
+  expect(loadSettings(db).onboardingDone).toBe(false);
+  expect(loadSettings(db, true).onboardingDone).toBe(true);
+  saveSettings(db, DEFAULT_SETTINGS);
+  expect(loadSettings(db, true).onboardingDone).toBe(false);
+});
+
+test('existing settings without onboardingDone read as done', () => {
+  db.setSetting('server', '{"stuckMinutes":"5"}');
+  expect(loadSettings(db)).toEqual({ ...DEFAULT_SETTINGS, onboardingDone: true });
+  expect(() => parseSettings({ ...DEFAULT_SETTINGS, onboardingDone: 'true' }, 'reject')).toThrow('onboardingDone');
 });
 
 test.each([
@@ -100,7 +113,7 @@ test.each([
   [{ stuckMinutes: 0, limitPct: 0, agyIntervalMin: 1.5, language: 'tr' }, { agyIntervalMin: 1.5, language: 'tr' }],
 ])('defaults only missing and invalid fields in %j', (saved, valid) => {
   db.setSetting('server', JSON.stringify(saved));
-  expect(loadSettings(db)).toEqual({ ...DEFAULT_SETTINGS, ...valid });
+  expect(loadSettings(db)).toEqual({ ...DEFAULT_SETTINGS, onboardingDone: true, ...valid });
 });
 
 test('saves and replaces settings', () => {

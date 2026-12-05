@@ -1,4 +1,17 @@
 export type Provider = 'claude' | 'codex' | 'agy';
+export type SignInState = 'signed-in' | 'signed-out' | 'unknown';
+export interface CliStatus {
+  provider: Provider;
+  installed: boolean;
+  version: string | null;
+  minVersion: string;
+  versionOk: boolean | null;
+  signIn: SignInState;
+  signInReason?: 'no-status-command' | 'timeout' | 'failed' | 'not-installed';
+  installCommand: string | null;
+  canSignIn: boolean;
+  docsUrl: string;
+}
 export interface ModelOption { value: string; label: string; efforts?: string[]; isDefault?: boolean }
 export type ModelSource = 'live' | 'cache' | 'static' | 'none';
 export type AgentStatus = 'run' | 'done' | 'err' | 'stuck';
@@ -85,6 +98,7 @@ export interface ServerSettings {
   spawnApprovalMode: SpawnApprovalMode;
   concurrentAgentLimit: number;
   nativeSubagents: boolean;
+  onboardingDone: boolean;
   terminalShell: string;         // '' = auto-detect; else an absolute path to an existing shell (.exe on Windows)
 }
 export type EventKind = 'done' | 'err' | 'stuck' | 'limit';
@@ -163,6 +177,7 @@ export interface CtlReplyMsg<ErrorCode extends string = CtlError> {
   layoutId?: string; layout?: LayoutDoc; officeLayout?: OfficeLayout | null;
   preview?: WorktreePreview; conflictPaths?: string[];
   terminalId?: string;
+  setup?: CliStatus[];
   /** Spawn refusals outside the generic control error vocabulary carry their precise code here. */
   spawnError?: SpawnError;
 }
@@ -227,6 +242,7 @@ export type ClientMsg =
   | { type: 'chatSubscribe' | 'chatUnsubscribe'; sessionId: string }
   | { type: 'chatOlder'; sessionId: string; beforeSeq: number; requestId?: number }
   // Terminals: open/close are ctl requests; input, resize, attach and detach are fire-and-forget.
+  | { type: 'ctlSetupDetect'; requestId: number }
   | { type: 'ctlTermOpen'; requestId: number; open: TermOpen; cols: number; rows: number }
   | { type: 'ctlTermClose'; requestId?: number; terminalId: string }
   | { type: 'termInput'; terminalId: string; data: string }
@@ -346,7 +362,7 @@ export const DEFAULT_SETTINGS: ServerSettings = {
   stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,
   sidebarFolders: [], language: 'en', theme: 'system', statuslineBridge: false, claudePath: '', codexPath: '', agyPath: '',
   enabledProviders: { claude: true, codex: true, agy: true },
-  spawnApprovalMode: 'never', concurrentAgentLimit: 5, nativeSubagents: true, terminalShell: '',
+  spawnApprovalMode: 'never', concurrentAgentLimit: 5, nativeSubagents: true, terminalShell: '', onboardingDone: false,
 };
 
 /** Persisted chat timeline entry of a controlled session. seq is assigned by the caller (previous max + 1). */

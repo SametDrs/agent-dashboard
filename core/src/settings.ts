@@ -63,20 +63,24 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
     concurrentAgentLimit: typeof concurrentAgentLimit === 'number' && Number.isInteger(concurrentAgentLimit)
       && concurrentAgentLimit >= 1 && concurrentAgentLimit <= 20 ? concurrentAgentLimit : invalid('concurrentAgentLimit'),
     nativeSubagents: typeof nativeSubagents === 'boolean' ? nativeSubagents : invalid('nativeSubagents'),
+    onboardingDone: typeof fields.onboardingDone === 'boolean' ? fields.onboardingDone : invalid('onboardingDone'),
     // Settings saved before phase 9 lack it ('' = auto). A path must be absolute and exist (.exe on Windows).
     terminalShell: terminalShell === undefined && mode === 'default' ? ''
       : isValidShellSetting(terminalShell) ? terminalShell : invalid('terminalShell'),
   };
 }
 
-export function loadSettings(db: AppDb): ServerSettings {
+export function loadSettings(db: AppDb, skipOnboarding = false): ServerSettings {
   let value: unknown;
   try {
     const raw = db.getSetting(settingsKey);
-    if (raw === undefined) return parseSettings(undefined, 'default');
+    if (raw === undefined) return parseSettings({ onboardingDone: skipOnboarding }, 'default');
     value = JSON.parse(raw);
   } catch {
     return parseSettings(undefined, 'default');
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value) && !Object.hasOwn(value, 'onboardingDone')) {
+    return parseSettings({ ...value, onboardingDone: true }, 'default');
   }
   return parseSettings(value, 'default');
 }

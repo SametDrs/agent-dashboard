@@ -2254,11 +2254,40 @@ test('hub stop closes every terminal', async () => {
   expect(ptyMock.ptys.map(p => p.kills)).toEqual([0, 0]);
 });
 
-test('install and login reply setup-unavailable', async () => {
-  const { client } = await termHub();
-  for (const [i, kind] of (['install', 'login'] as const).entries()) {
-    client.send({ type: 'ctlTermOpen', requestId: i, open: { kind, provider: 'codex' }, cols: 80, rows: 24 });
-    expect(await client.next('ctlReply')).toEqual({ type: 'ctlReply', requestId: i, ok: false, error: 'setup-unavailable' });
+test('ctlSetupDetect replies a status per provider and setup terminals use the home folder', async () => {
+  const rpc = join(__dirname, 'helpers', 'fakeJsonRpc.mjs');
+  hub = new CoreHub({ home, dataDir, claudeCommand: [process.execPath, fakeClaude],
+    codexCommand: [process.execPath, rpc], agyCommand: [process.execPath, rpc, '--provider', 'agy'] });
+  await hub.start();
+  const client = await connect();
+  const { settings } = await client.next('snapshot');
+  client.send({ type: 'settings', settings: { ...settings, enabledProviders: { claude: false, codex: false, agy: false } } });
+  client.send({ type: 'ctlSetupDetect', requestId: 1 });
+  const { setup } = await client.next('ctlReply', 7000);
+  expect(setup?.map(s => [s.provider, s.version, s.signIn])).toEqual([
+    ['claude', '9.9.9', 'signed-in'], ['codex', '9.9.9', 'signed-in'], ['agy', '9.9.9', 'unknown'],
+  ]);
+  for (const kind of ['install', 'login'] as const) {
+    client.send({ type: 'ctlTermOpen', requestId: 2, open: { kind, provider: 'claude' }, cols: 80, rows: 24 });
+    expect(await client.next('ctlReply')).toMatchObject({ ok: true });
+    expect((await client.next('terminals')).terminals.at(-1)).toMatchObject({ kind, provider: 'claude', workspaceId: null, cwd: home });
   }
+  expect(ptyMock.ptys[0].args.at(-1)).toBe(setup![0].installCommand);
+  expect(ptyMock.ptys[1]).toMatchObject({ file: process.execPath, args: [fakeClaude, 'auth', 'login'] });
+});
+
+test('login open without a binary is cli-not-found', async () => {
+  vi.spyOn(binaries, 'resolveCodexBinary').mockReturnValue(null);
+  const { client } = await termHub();
+  client.send({ type: 'ctlTermOpen', requestId: 1, open: { kind: 'login', provider: 'codex' }, cols: 80, rows: 24 });
+  expect(await client.next('ctlReply')).toMatchObject({ ok: false, error: 'cli-not-found' });
+  expect(ptyMock.ptys).toHaveLength(0);
+});
+
+test('install without a verified launch is setup-unavailable', async () => {
+  vi.spyOn(await import('../src/onboarding/cliSetup'), 'installLaunch').mockReturnValueOnce(null);
+  const { client } = await termHub();
+  client.send({ type: 'ctlTermOpen', requestId: 1, open: { kind: 'install', provider: 'codex' }, cols: 80, rows: 24 });
+  expect(await client.next('ctlReply')).toMatchObject({ ok: false, error: 'setup-unavailable' });
   expect(ptyMock.ptys).toHaveLength(0);
 });

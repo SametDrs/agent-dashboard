@@ -37,6 +37,7 @@ function run() {
   if (!dataDir) throw new Error('missing --data-dir=<path>');
   const hub = new CoreHub({
     home: arg('home') || os.homedir(), dataDir,
+    skipOnboarding: process.env['AD_E2E'] === '1' && process.argv.includes('--skip-onboarding'),
     claudeCommand: fixedCommand('claude-command'), codexCommand: fixedCommand('codex-command'), agyCommand: fixedCommand('agy-command'),
   });
   const abort = new AbortController();

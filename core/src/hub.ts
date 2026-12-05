@@ -31,6 +31,10 @@ import { Store } from './store';
 import { createTerminalManager, type TerminalManager } from './terminal/manager';
 import { loadPty } from './terminal/pty';
 import { resolveShell, scrubTerminalEnv } from './terminal/shell';
+import { installLaunch, loginLaunch } from './onboarding/cliSetup';
+import { detectCli, runProbe } from './onboarding/detect';
+import type { CliStatus } from '../../shared/types';
+import type { TermLaunch, TermMeta } from './terminal/manager';
 import { DashboardWatcher, localDay } from './watcher';
 import { existingWorkspacePath, normalizeWorkspacePath } from './workspaces/path';
 import { createWorkspaceRepo, type WorkspaceRepo } from './workspaces/repo';
@@ -43,6 +47,7 @@ export interface CoreClient {
   close(): void;
 }
 export interface HubOptions {
+  skipOnboarding?: boolean;
   home: string;
   dataDir: string;
   /** Fixed Claude command (`[command, ...prefixArgs]`), e2e only; otherwise resolved from settings.claudePath. */
@@ -87,6 +92,8 @@ function lowerBound(lines: ConvLine[], seq: number) {
 export class CoreHub {
   readonly store: Store;
   private readonly home: string;
+  private readonly skipOnboarding: boolean;
+  private detecting?: Promise<CliStatus[]>;
   private readonly dataDir: string;
   private readonly claudeMcpTempDir: string;
   private readonly roots: Paths;
@@ -149,6 +156,7 @@ export class CoreHub {
   };
 
   constructor(opts: HubOptions) {
+    this.skipOnboarding = opts.skipOnboarding === true;
     this.home = path.resolve(opts.home);
     this.dataDir = opts.dataDir;
     this.claudeMcpTempDir = path.resolve(this.dataDir, 'tmp', 'claude-mcp');
@@ -377,6 +385,22 @@ export class CoreHub {
     const fixed = provider === 'claude' ? this.claudeCommand : this.fixedCommands[provider];
     const command = fixed?.[0] ?? this.providerBinary(provider);
     return command ? { command, prefixArgs: fixed?.slice(1) ?? [] } : null;
+  }
+
+  private setupCommand(provider: Provider): string[] | null {
+    const resolved = this.providerCommand(provider);
+    return resolved ? [resolved.command, ...resolved.prefixArgs] : null;
+  }
+
+  private detectSetup(): Promise<CliStatus[]> {
+    if (!this.detecting) {
+      // Installation can change the filesystem without changing PATH or the settings.
+      this.binaries.clear();
+      this.detecting = Promise.all(PROVIDERS.map(provider =>
+        detectCli(provider, { command: this.setupCommand(provider), run: runProbe })))
+        .finally(() => { this.detecting = undefined; });
+    }
+    return this.detecting;
   }
 
   /** The Claude adapter for a create/resume: the fixed e2e command, else the binary from settings (null = not found). */
@@ -703,17 +727,36 @@ export class CoreHub {
     const reply = { type: 'ctlReply', requestId: msg.requestId } as const;
     const fail = (error: NonNullable<TerminalReplyMsg['error']>) => { this.send(client, { ...reply, ok: false, error }); };
     const { open } = msg;
-    if (open.kind !== 'shell') return fail('setup-unavailable');
-    const workspace = this.workspaces!.get(open.workspaceId);
-    if (!workspace || workspace.archived) return fail('unknown-workspace');
-    const folder = existingWorkspacePath(workspace.path);
-    if (!folder) return fail('invalid-cwd');
+    let launch: TermLaunch | null;
+    let meta: TermMeta;
+    if (open.kind === 'shell') {
+      const workspace = this.workspaces!.get(open.workspaceId);
+      if (!workspace || workspace.archived) return fail('unknown-workspace');
+      const folder = existingWorkspacePath(workspace.path);
+      if (!folder) return fail('invalid-cwd');
+      const shell = resolveShell(this.settings!.terminalShell, process.env);
+      if (!shell) return fail('shell-not-found');
+      launch = { ...shell, cwd: folder.path, title: workspace.name };
+      meta = { kind: 'shell', provider: null, workspaceId: workspace.id };
+    } else {
+      const { kind, provider } = open;
+      meta = { kind, provider, workspaceId: null };
+      if (kind === 'install') {
+        // Only system PowerShell may interpret the fixed Windows installer, independent of terminalShell and PATH.
+        const shell = process.platform === 'win32'
+          ? resolveShell('', { SystemRoot: process.env['SystemRoot'], windir: process.env['windir'] }) : null;
+        launch = installLaunch(provider, process.platform, shell, this.home);
+      } else {
+        this.binaries.delete(provider);
+        const binary = this.setupCommand(provider);
+        if (!binary) return fail('cli-not-found');
+        launch = loginLaunch(provider, binary, this.home);
+      }
+      if (!launch) return fail('setup-unavailable');
+    }
     const terminals = this.terminalManager();
     if (!this.terminalsAvailable) return fail('terminal-unavailable');
-    const shell = resolveShell(this.settings!.terminalShell, process.env);
-    if (!shell) return fail('shell-not-found');
-    const result = terminals.open({ kind: 'shell', provider: null, workspaceId: workspace.id },
-      { file: shell.file, args: shell.args, cwd: folder.path, title: workspace.name }, { cols: msg.cols, rows: msg.rows });
+    const result = terminals.open(meta, launch, { cols: msg.cols, rows: msg.rows });
     if (!result.ok) return fail(result.error);
     this.send(client, { ...reply, ok: true, terminalId: result.view.id });
     this.attachTerminal(client, result.view.id);
@@ -862,6 +905,10 @@ export class CoreHub {
           confirmed(msg.requestId, msg.sessionId, manager.setConfirmed(msg.sessionId, { model, effort, permissionMode }));
           return;
         }
+        case 'ctlSetupDetect':
+          void this.detectSetup().then(setup => answer({ type: 'ctlReply', requestId: msg.requestId, ok: true, setup }),
+            () => answer({ type: 'ctlReply', requestId: msg.requestId, ok: false }));
+          return;
         case 'ctlTermOpen':
           this.openTerminal(client, msg);
           return;
@@ -971,7 +1018,7 @@ export class CoreHub {
     this.roles = createRoleRepo(this.db);
     this.layouts = createLayoutRepo(this.db);
     this.officeLayouts = createOfficeLayoutRepo(this.db);
-    this.settings = loadSettings(this.db);
+    this.settings = loadSettings(this.db, this.skipOnboarding);
     const catalog = this.catalog = createModelCatalog({
       db: this.db, now: Date.now,
       resolveCommand: provider => this.settings?.enabledProviders[provider] ? this.providerCommand(provider) : null,

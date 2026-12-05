@@ -34,6 +34,15 @@ const flag = name => {
   return index === -1 ? undefined : argv[index + 1]
 }
 const fixture = flag('--fixture')
+if (argv.at(-1) === '--version') {
+  const agy = flag('--provider') === 'agy' || /(?:^|[\\/])agy-acp[\\/]/.test(fixture ?? '')
+  console.log(agy ? '9.9.9' : 'codex-cli 9.9.9')
+  process.exit(0)
+}
+if (argv.slice(-2).join(' ') === 'login status') {
+  console.error('Logged in using ChatGPT')
+  process.exit(0)
+}
 if (!fixture) {
   process.stderr.write('fakeJsonRpc: --fixture missing\n')
   process.exit(2)
