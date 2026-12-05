@@ -147,6 +147,7 @@ v1 kaynakları: Claude statusline köprüsü (v1 kuralları aynen), Codex rate l
 - **Düzenleyici:** mobilya yerleştir/taşı/döndür/sil, zemin ve duvar boyama, masa ↔ rol eşleme, karakter görünümü seçimi; ofis düzeni kaydedilir. Geri al/yinele.
 - **Varlıklar:** önce Samet telifsiz paketlere bakacak; lisans **değiştirme ve dağıtım** izni vermeli (ör. CC0). Bulunamayan kısımlar kendimiz üretilir. Varlıklar tek bir sprite atlası + JSON tanım biçiminde yüklenir, böylece paket değiştirmek kod değiştirmez.
 - Pencere gizli/simge durumunda veya Ofis paneli kapalıyken çizim döngüsü durur.
+- **Faz 7 notu:** katlar şablondan türetilir (`floorTemplate`); her katın kendi kayıtlı düzeni ve düzenleyici faz 8'de gelir.
 
 ### 6.9 Layout system
 

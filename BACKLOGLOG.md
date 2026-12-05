@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 7 Task 6: office e2e + docs
+
+- `e2e/office.spec.ts` (character for a started session, real canvas click on the approval bubble opens the approval card, floor strip switch and back, closed panel stops drawing via `data-frames`); spec §6.8 note (floors from `floorTemplate`, saved layouts + editor in phase 8); `CONST.md` office facts. Writer Claude Sonnet (high) coder.
+- Tests: `npm run build && npx playwright test e2e/office.spec.ts` 4 passed. The hidden-but-mounted panel path is not covered yet (fix round).
+- Task 5 review (Claude Opus medium): 1 medium (elevator slide adds a scrollbar and flips the scale for 400 ms), 4 low (focus restore after outside click, compact badge text cut, shots settle wait only once, no prefs parse-error tests). All 15 Task 4 findings verified fixed.
+
 ## 2026-12-05 — Phase 7 Task 5: floor strip, workspace sync, elevator (+ Task 4 review fixes)
 
 - `ui/src/office/FloorStrip.tsx`, `prefs.ts` (`ad-office`, elevator on by default), `pickWorkspace(id, { revealChat })`, `DockView.officeElevator`, Settings "Appearance" → "Elevator animation", strip initials below 520 px, height-capped drawer that follows its actor; Task 4 review fixes (atlas load error + retry, sim kept when desks are unchanged, wake only on this floor's changes, frame delta cap, native agents of role sessions shown, DPR listener, Escape anywhere in the panel, focus return, monitor hit area, hint hidden while actors leave, 4 fps typing redraw, shots wait on `data-settled`). New `office-floors` shots scene.
