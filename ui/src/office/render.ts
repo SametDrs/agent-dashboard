@@ -37,6 +37,8 @@ export interface EditOverlay {
   selectedId: string | null;
   ghost: { sprite: string; x: number; y: number; ok: boolean } | null;
   issueTiles: Point[];
+  /** Keyboard cursor tile, outlined. */
+  cursor?: Point | null;
 }
 
 export function drawScene(ctx: CanvasRenderingContext2D, atlas: { image: CanvasImageSource; def: AtlasDef },
@@ -85,7 +87,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, atlas: { image: CanvasI
     ctx.fillRect(dest.x, dest.y, Math.max(1, dest.w), Math.max(1, dest.h));
   }
 
-  function drawEdit({ grid, selectedId, ghost, issueTiles }: EditOverlay) {
+  function drawEdit({ grid, selectedId, ghost, issueTiles, cursor }: EditOverlay) {
     const width = floor.cols * tile;
     const height = floor.rows * tile;
     const line = 1 / scale;
@@ -112,6 +114,15 @@ export function drawScene(ctx: CanvasRenderingContext2D, atlas: { image: CanvasI
       sprite(rect, ghost.x * tile, ghost.y * tile);
       ctx.restore();
       if (!ghost.ok) fill({ x: ghost.x * tile, y: ghost.y * tile, w: rect.w, h: rect.h }, '#e0483880');
+    }
+    if (cursor) {
+      const x = cursor.x * tile;
+      const y = cursor.y * tile;
+      const edge = 1 / scale;
+      fill({ x, y, w: tile, h: edge }, '#7fd6ff');
+      fill({ x, y: y + tile - edge, w: tile, h: edge }, '#7fd6ff');
+      fill({ x, y, w: edge, h: tile }, '#7fd6ff');
+      fill({ x: x + tile - edge, y, w: edge, h: tile }, '#7fd6ff');
     }
   }
 

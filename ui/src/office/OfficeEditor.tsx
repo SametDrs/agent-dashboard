@@ -1,5 +1,5 @@
 import { useContext, useMemo } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, KeyboardEvent } from 'react';
 import type { Provider, RoleView } from '@shared/types';
 import { LanguageContext, useT } from '../i18n';
 import type { FurnitureCatalog, Rect } from './atlas';
@@ -12,6 +12,19 @@ const atlasUrl = new URL('./assets/atlas.png', import.meta.url).href;
 const spriteRects = atlasJson.sprites as Record<string, Rect>;
 const thumb = 28;
 
+/** Arrow keys, Home and End move focus between the enabled toolbar buttons. */
+function toolbarKey(event: KeyboardEvent<HTMLDivElement>) {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+  const edge = event.key === 'Home' || event.key === 'End';
+  if (step === undefined && !edge) return;
+  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+  const index = buttons.indexOf(event.target as HTMLButtonElement);
+  if (index < 0) return;
+  const next = edge ? (event.key === 'Home' ? 0 : buttons.length - 1) : (index + step! + buttons.length) % buttons.length;
+  event.preventDefault();
+  buttons[next].focus();
+}
+
 interface OfficeEditorProps {
   state: EditState;
   dispatch: (action: EditAction) => void;
@@ -23,6 +36,8 @@ interface OfficeEditorProps {
   error: string | null;
   /** False while the stored layout is unknown; Save then stays off whatever the draft says. */
   canSave?: boolean;
+  /** True while the stored layout is unknown (loading or failed): Save explains why it is off. */
+  saveUnavailable?: boolean;
   roles?: RoleView[];
   /** Enabled providers. */
   providers?: Provider[];
@@ -43,7 +58,7 @@ function Thumb({ sprite }: { sprite: string | undefined }) {
 }
 
 export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onReset, saving, error, canSave = true,
-  roles = [], providers = [], characters = [], onPickIssue }: OfficeEditorProps) {
+  saveUnavailable = false, roles = [], providers = [], characters = [], onPickIssue }: OfficeEditorProps) {
   const t = useT();
   const lang = useContext(LanguageContext);
   const name = (names: { en: string; tr?: string }) => (lang === 'tr' && names.tr) || names.en;
@@ -69,7 +84,8 @@ export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onRes
       onClick={() => dispatch({ type: 'tool', tool: value })}>{label}</button>;
 
   return <section className="office-editor" aria-label={t('office.editor')}>
-    <div className="office-editor-tools" role="toolbar" aria-label={t('office.editor')}>
+    <div className="office-editor-tools" role="toolbar" aria-label={t('office.editor')}
+      onKeyDown={toolbarKey}>
       {toolButton('select', t('office.tool.select'))}
       {toolButton('paint', t('office.tool.paint'))}
       <button type="button" className="btn" disabled={!selectedId && !brush.kind}
@@ -84,10 +100,12 @@ export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onRes
       <span className="office-editor-gap" />
       <button type="button" className="btn" onClick={onCancel}>{t('office.cancel')}</button>
       {blocking && <span className="office-blocking-count">{t('office.blockingCount', { n: blockingCount })}</span>}
-      <button type="button" className="btn primary" disabled={saving || blocking || !canSave} onClick={onSave}>
+      <button type="button" className="btn primary" disabled={saving || blocking || !canSave}
+        title={saveUnavailable ? t('office.saveUnavailable') : undefined} onClick={onSave}>
         {saving ? t('office.saving') : t('office.save')}</button>
     </div>
     {blocking && <p className="office-editor-hint" role="status">{t('office.blocking')}</p>}
+    {saveUnavailable && <p className="office-editor-hint" role="status">{t('office.saveUnavailable')}</p>}
     {error && <p className="office-editor-error" role="alert">{error}</p>}
     <EditorInspector state={state} dispatch={dispatch} catalog={catalog} roles={roles} providers={providers} characters={characters}
       issues={issues} onPickIssue={pickIssue} />

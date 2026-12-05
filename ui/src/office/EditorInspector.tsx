@@ -156,7 +156,8 @@ export function FurnitureList({ layout, selectedId, catalog, onSelect }: {
 }) {
   const t = useT();
   const name = useName();
-  return <ul className="office-actor-list" aria-label={t('office.editList')}>
+  // data-edit-keys: editor keys (R, Delete, arrows) still apply while a list button has focus.
+  return <ul className="office-actor-list" aria-label={t('office.editList')} data-edit-keys="">
     {layout.furniture.map(item => {
       const def = defOf(catalog, item.kind);
       return <li key={item.id}><button type="button" className="btn" aria-pressed={selectedId === item.id} onClick={() => onSelect(item.id)}>
