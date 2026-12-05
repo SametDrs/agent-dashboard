@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Provider } from '@shared/types';
 import { floorTemplate, type FloorMap } from './floor';
+import atlasJson from './assets/atlas.json';
 
 const providers: Provider[] = ['codex', 'claude', 'agy'];
 const roleIds = ['reviewer', 'builder'];
@@ -62,6 +63,11 @@ describe('floorTemplate', () => {
     expect(floorTemplate(input).desks.map(desk => desk.id)).toEqual(expected);
   });
 
+  it('creates one desk when a role id is repeated', () => {
+    const { desks } = floorTemplate({ ...input, roleIds: ['reviewer', 'reviewer'] });
+    expect(desks.filter(desk => desk.kind === 'role').map(desk => desk.id)).toEqual(['role:reviewer']);
+  });
+
   it('grid is at least 24x14 and grows by rows for many roles', () => {
     const small = floorTemplate(input);
     const large = floorTemplate({ ...input, roleIds: Array.from({ length: 20 }, (_, i) => `role-${i}`) });
@@ -73,17 +79,36 @@ describe('floorTemplate', () => {
     expect(large.tiles).toHaveLength(large.cols * large.rows);
   });
 
-  it('waiting spots are walkable and not seats', () => {
-    const floor = floorTemplate(input);
+  it.each([
+    { roles: roleIds },
+    { roles: Array.from({ length: 25 }, (_, i) => `role-${i}`) },
+  ])('provides enough distinct, reachable waiting spots for $roles.length roles', ({ roles }) => {
+    const floor = floorTemplate({ providers, roleIds: roles });
     const reached = reachableFromDoor(floor);
     const seats = floor.desks.map(desk => desk.seat);
 
-    expect(floor.waiting.length).toBeGreaterThan(0);
+    expect(floor.waiting.length).toBeGreaterThanOrEqual(providers.length * 3 + roles.length);
     expect(new Set(floor.waiting.map(({ x, y }) => y * floor.cols + x)).size).toBe(floor.waiting.length);
     for (const spot of floor.waiting) {
       expect(reached.has(spot.y * floor.cols + spot.x)).toBe(true);
       expect(seats).not.toContainEqual(spot);
       expect(floor.lounge).not.toContainEqual(spot);
+    }
+  });
+
+  it.each(['desk', 'sofa', 'table', 'plant'] as const)('blocks every tile in the %s footprint', sprite => {
+    const floor = floorTemplate(input);
+    const { w, h } = atlasJson.sprites[sprite];
+    const pieces = floor.furniture.filter(piece => piece.sprite === sprite);
+    expect(pieces.length).toBeGreaterThan(0);
+    for (const piece of pieces) {
+      for (let y = piece.y; y < piece.y + Math.ceil(h / atlasJson.tile); y++) {
+        for (let x = piece.x; x < piece.x + Math.ceil(w / atlasJson.tile); x++) {
+          expect(floor.tiles[y * floor.cols + x]).toBe('blocked');
+          expect(floor.lounge).not.toContainEqual({ x, y });
+          expect(floor.waiting).not.toContainEqual({ x, y });
+        }
+      }
     }
   });
 });

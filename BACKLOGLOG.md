@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 7 Task 3: pathfinding + sim (+ Task 1 review fixes)
+
+- `ui/src/office/sim.ts`: `findPath` (BFS), `OfficeSim` (fixed 50 ms step, seeded RNG, door entry/exit, idle → lounge, standing overflow placed on distinct free tiles). Task 1 fixes: `parseAtlas` checks rects against the image size, more waiting spots, furniture-footprint and duplicate-roleId tests. Writer Codex Sol high; review Codex Astra medium in parallel with Task 4.
+- Tests: `npx vitest run ui/src/office` 48 passed; `npx tsc -b` clean.
+- Task 2 review (Astra medium): disabled provider only detected via roles; appearance may be missing from the atlas; weak approval-priority, appearance and stale-seat tests. Fixed together with Task 4.
+
 ## 2026-12-05 — Phase 7 Task 2: actors + seat rules
 
 - `ui/src/office/actors.ts` (`deriveActors`: mood from approval/status, finished sessions and done native agents dropped) and `seats.ts` (`assignSeats`: main/spare/role desks, beside-parent for native agents, standing overflow indices past the template's waiting spots, keeps valid previous seats). Writer Codex Sol high; review Codex Astra medium in parallel with Task 3.

@@ -30,9 +30,11 @@ export function floorTemplate({ providers, roleIds, spares = 3 }: {
   roleIds: string[];
   spares?: number;
 }): FloorMap {
+  const mainProviders = new Set(providers);
+  const roles = new Set(roleIds);
   const deskSpecs: Omit<Desk, 'x' | 'y' | 'seat'>[] = [
-    ...Array.from(new Set(providers), provider => ({ id: `main:${provider}`, kind: 'main' as const, provider })),
-    ...Array.from(new Set(roleIds), roleId => ({ id: `role:${roleId}`, kind: 'role' as const, roleId })),
+    ...Array.from(mainProviders, provider => ({ id: `main:${provider}`, kind: 'main' as const, provider })),
+    ...Array.from(roles, roleId => ({ id: `role:${roleId}`, kind: 'role' as const, roleId })),
     ...Array.from({ length: spares }, (_, i) => ({ id: `spare:${i}`, kind: 'spare' as const })),
   ];
   const cols = 24;
@@ -66,9 +68,7 @@ export function floorTemplate({ providers, roleIds, spares = 3 }: {
   }
 
   const lounge: Point[] = [];
-  const waiting: Point[] = [];
   for (let y = loungeStart.y; y < loungeStart.y + 4; y++) {
-    waiting.push({ x: loungeStart.x - 1, y });
     for (let x = loungeStart.x; x < loungeStart.x + 5; x++) {
       if (tiles[y * cols + x] === 'floor') lounge.push({ x, y });
     }
@@ -83,5 +83,15 @@ export function floorTemplate({ providers, roleIds, spares = 3 }: {
     return { ...desk, x, y, seat };
   });
 
-  return { cols, rows, tiles, desks, lounge, waiting, door, furniture };
+  // The two columns between the desks and lounge are clear on every interior row.
+  const waitingCount = Math.max(4, mainProviders.size * 3 + roles.size);
+  const waiting = Array.from({ length: rows - 2 }, (_, i) => [
+    { x: loungeStart.x - 1, y: i + 1 },
+    { x: loungeStart.x - 2, y: i + 1 },
+  ]).flat();
+  const distanceToLounge = ({ x, y }: Point) => loungeStart.x - x +
+    Math.max(loungeStart.y - y, y - (loungeStart.y + 3), 0);
+  waiting.sort((a, b) => distanceToLounge(a) - distanceToLounge(b));
+
+  return { cols, rows, tiles, desks, lounge, waiting: waiting.slice(0, waitingCount), door, furniture };
 }
