@@ -9,6 +9,7 @@ import { OfficeSim } from '../../office/sim';
 import { getDraft, pruneDrafts } from '../../office/editorState';
 import atlasJson from '../../office/assets/atlas.json';
 
+vi.mock('../term/TermView', () => ({ TermView: ({ terminalId }: { terminalId: string }) => <div role="group" aria-label={terminalId} /> }));
 const panel = vi.hoisted(() => ({ visible: true }));
 vi.mock('../../layout/DockContext', async importOriginal => ({
   ...await importOriginal<typeof import('../../layout/DockContext')>(),
@@ -79,6 +80,7 @@ beforeEach(() => {
   }));
   vi.stubGlobal('cancelAnimationFrame', vi.fn((id: number) => frames.delete(id)));
   view = {
+    terminal: { list: [], open: vi.fn(), close: vi.fn(), activeWorkspaceId: 'other' },
     office: { sessions: [root], native: [], roles: [], runs: [], layouts: {},
       loadOfficeLayout: vi.fn(() => Promise.resolve()), saveOfficeLayout: vi.fn(), resetOfficeLayout: vi.fn() },
     officeFloorId: 'floor', workspaces: [{ id: 'floor', name: 'Studio', archived: false }],
@@ -125,14 +127,40 @@ test('bubble click opens that approval', () => {
   expect(view.openApproval).toHaveBeenCalledExactlyOnceWith({ id: pending.id, sessionId: root.id });
 });
 
-test('clicking an actor opens the drawer with Chat, Terminal (disabled) and Diff', () => {
+function clickDrawerTerminal() {
+  mount();
+  fireEvent.click(screen.getByRole('button', { name: /Root chat/ }));
+  fireEvent.click(screen.getByRole('button', { name: 'Terminal' }));
+}
+
+test("drawer terminal opens a shell for the actor's workspace", async () => {
+  vi.mocked(view.terminal.open).mockImplementation(async () => {
+    view.terminal.list = [{ id: 'new', kind: 'shell', workspaceId: 'floor', cwd: '/floor', title: 'Floor', provider: null,
+      cols: 80, rows: 24, createdAt: 1, exited: false, exitCode: null }];
+    return { type: 'ctlReply', requestId: 1, ok: true, terminalId: 'new' };
+  });
+  clickDrawerTerminal();
+  expect(view.terminal.open).toHaveBeenCalledWith({ kind: 'shell', workspaceId: 'floor' }, { cols: 80, rows: 24 });
+  expect(await screen.findByRole('group', { name: 'new' })).toBeDefined();
+});
+
+test('drawer reuses a live terminal of that workspace', () => {
+  const shell = { id: 'existing', kind: 'shell' as const, workspaceId: 'floor', cwd: '/floor', title: 'Floor', provider: null,
+    cols: 80, rows: 24, createdAt: 1, exited: false, exitCode: null };
+  view.terminal.list = [{ ...shell, id: 'ended', exited: true }, { ...shell, id: 'other', workspaceId: 'other' }, shell];
+  clickDrawerTerminal();
+  expect(screen.getByRole('group', { name: 'existing' })).toBeDefined();
+  expect(view.terminal.open).not.toHaveBeenCalled();
+});
+
+test('clicking an actor opens the drawer with Chat, Terminal and Diff', () => {
   mount();
   advance(0);
   fireEvent.click(canvas(), { clientX: 200, clientY: 202 });
   const drawer = screen.getByRole('dialog', { name: root.title });
   expect(within(drawer).getByText('Claude')).toBeDefined();
   expect(within(drawer).getByRole('button', { name: 'Chat' })).toBeDefined();
-  expect((within(drawer).getByRole('button', { name: 'Terminal' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((within(drawer).getByRole('button', { name: 'Terminal' }) as HTMLButtonElement).disabled).toBe(false);
   expect(within(drawer).getByRole('button', { name: 'Diff' })).toBeDefined();
   // The actor's own desk, numbered like the editor inspector.
   expect(within(drawer).getByText('Desk 1')).toBeDefined();

@@ -2,7 +2,10 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, us
 import type { KeyboardEvent, MouseEvent } from 'react';
 import type { OfficeReplyMsg, Provider } from '@shared/types';
 import { useT, type T } from '../../i18n';
-import { useDockView, usePanelVisible } from '../../layout/DockContext';
+import { TerminalHostContext, useDockView, usePanelVisible } from '../../layout/DockContext';
+import { TermView } from '../term/TermView';
+import { ErrorNote } from '../ui/State';
+import type { TerminalReplyMsg } from '@shared/types';
 import { deriveActors, type OfficeActor } from '../../office/actors';
 import { parseAtlas, type AtlasDef } from '../../office/atlas';
 import atlasJson from '../../office/assets/atlas.json';
@@ -296,6 +299,35 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
   }, [actors, sim, floor]);
 
   return { viewport, canvas, drawnActors, hover, wake, onPaint, scale, dpr, width, height, failed, hasDrawnActors };
+}
+
+function DrawerTerminal({ workspaceId }: { workspaceId: string | null }) {
+  const { terminal } = useDockView();
+  const t = useT();
+  const [id, setId] = useState<string>();
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<TerminalReplyMsg['error'] | 'failure'>();
+  const selected = terminal.list.find(term => term.id === id);
+  async function show() {
+    if (!workspaceId || opening) return;
+    setError(undefined);
+    const live = terminal.list.find(term => term.kind === 'shell' && term.workspaceId === workspaceId && !term.exited);
+    if (live) { setId(live.id); return; }
+    setOpening(true);
+    try {
+      const reply = await terminal.open({ kind: 'shell', workspaceId }, { cols: 80, rows: 24 });
+      if (reply.ok && reply.terminalId) setId(reply.terminalId);
+      else setError(reply.error ?? 'failure');
+    } catch { setError('failure'); }
+    finally { setOpening(false); }
+  }
+  return <>
+    <button className="btn" type="button" data-terminal-toggle disabled={!workspaceId || opening} onClick={() => void show()}>{t('panel.terminal')}</button>
+    {error && <ErrorNote>{t(`pty.${error}`)}</ErrorNote>}
+    {selected && <TerminalHostContext.Provider value="office">
+      <TermView terminalId={selected.id} active label={selected.title} />
+    </TerminalHostContext.Provider>}
+  </>;
 }
 
 export function OfficePanel() {
@@ -846,7 +878,7 @@ export function OfficePanel() {
           </dl>
           <div className="office-actions">
             <button className="btn" type="button" onClick={() => actorAction(actor, 'conv')}>{t('panel.chat')}</button>
-            <button className="btn" type="button" disabled title={t('office.terminalLater')}>{t('panel.terminal')}</button>
+            <DrawerTerminal key={actor.id} workspaceId={actor.workspaceId} />
             <button className="btn" type="button" disabled={!canDiff} onClick={() => actorAction(actor, 'diff')}>{t('panel.diff')}</button>
             {actor.approval && <button className="btn office-approval" type="button" onClick={() => {
               setSelection(null);

@@ -25,7 +25,7 @@ import { layoutOrigin, sameLayout, withLayoutOrigin } from './layout/persistable
 import type { PanelId } from './layout/panels';
 import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings, unlockAudio, type SoundSettings } from './sound';
 import { loadOfficePrefs, saveOfficePrefs, type OfficePrefs } from './office/prefs';
-import { loadOfficeLayout, onEvent, onHandoffDone, requestLayout, resetOfficeLayout, saveOfficeLayout, send, useCore } from './coreStore';
+import { closeTerminal, loadOfficeLayout, onEvent, onHandoffDone, openTerminal, requestLayout, resetOfficeLayout, saveOfficeLayout, send, useCore } from './coreStore';
 import { LanguageContext, useT } from './i18n';
 import { useAppliedTheme } from './theme/applyTheme';
 import { NARROW_QUERY, useMediaQuery } from './theme/useMediaQuery';
@@ -179,7 +179,7 @@ function AppBody() {
   const tRef = useRef(t);
   tRef.current = t;
   const { agents, sessions, limits, daily, settings, connected, snapshotEpoch, controlled, providers: providerInfo, workspaces,
-    roles: storedRoles, agentRuns, layouts, currentLayout, currentLayoutCorrupt, officeLayouts } = useCore();
+    roles: storedRoles, agentRuns, layouts, currentLayout, currentLayoutCorrupt, officeLayouts, terminals } = useCore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [childId, setChildId] = useState<string | null>(null);
   const [showReader, setShowReader] = useState(false);
@@ -833,6 +833,7 @@ function AppBody() {
   const limitCards = { limits, now, threshold, agyIntervalMin: settings?.agyIntervalMin ?? DEFAULT_SETTINGS.agyIntervalMin,
     connected, claudeActive, codexActive, enabledProviders: settings ? enabledProviders : null };
   const dockView: DockView = {
+    terminal: { list: terminals, open: openTerminal, close: closeTerminal, activeWorkspaceId: workspaceId },
     chatId, activeSessionId, chatSession, chatRoot, approvalToShow: restored || !snapshotEpoch ? approvalToShow : null,
     approvalShown, openApproval, setChatPanelMounted, selected, active, links, today, workspaces,
     office, officeFloorId: workspaceId, pickFloor: id => pickWorkspace(id, { revealChat: false }),

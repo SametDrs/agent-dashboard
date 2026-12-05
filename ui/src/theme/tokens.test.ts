@@ -19,7 +19,7 @@ const HEX = /^#(?:[0-9a-f]{6}|[0-9a-f]{8})$/i;
 function failures(min: 4.5 | 3): string[] {
   const out: string[] = [];
   for (const theme of THEME_NAMES) {
-    for (const pair of CONTRAST_PAIRS.filter((p) => p.min === min)) {
+    for (const pair of CONTRAST_PAIRS.filter(p => p.min === min && (!p.theme || p.theme === theme))) {
       const ratio = ratioOf(theme, pair);
       if (ratio < pair.min) {
         out.push(`${theme}: ${pair.fg} on ${pair.bg}${pair.over ? ` over ${pair.over}` : ''} = ${ratio.toFixed(2)} (< ${pair.min})`);
@@ -33,6 +33,18 @@ function ratioOf(theme: ThemeName, pair: ContrastPair): number {
   const c = THEMES[theme];
   return contrastRatio(c[pair.fg], c[pair.bg], pair.over ? c[pair.over] : undefined);
 }
+
+it('terminal colors exist in both themes and meet their pairs', () => {
+  const colors = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white'];
+  for (const theme of THEME_NAMES) {
+    const palette: Record<string, string> = THEMES[theme];
+    for (const key of ['bg', 'fg', 'cursor', 'selection', ...colors, ...colors.map(c => 'bright-' + c)]) {
+      expect(palette['term-' + key]).toMatch(HEX);
+      if (['bg', 'cursor', 'selection', ...(theme === 'dark' ? ['black'] : ['white', 'bright-white'])].includes(key)) continue;
+      expect(contrastRatio(palette['term-' + key], palette['term-bg'])).toBeGreaterThanOrEqual(key === 'fg' ? 4.5 : 3);
+    }
+  }
+});
 
 describe('design tokens', () => {
   it('contrastRatio of black on white is 21 and of a color on itself is 1', () => {

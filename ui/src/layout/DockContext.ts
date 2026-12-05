@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useSyncExternalStore } from 're
 import type { ComponentProps } from 'react';
 import type { DockviewApi } from 'dockview';
 import type { Agent, AgentRunView, ControlledSession, DailyTokens, OfficeLayout, OfficeReplyMsg, RoleView, Session, Workspace } from '@shared/types';
-import type { OfficeLayoutState } from '../coreStore';
+import type { OfficeLayoutState, openTerminal, closeTerminal } from '../coreStore';
+import type { TerminalView } from '@shared/types';
 import type { ExternalActions } from '../components/composerState';
 import type { LimitCards } from '../components/LimitCards';
 import type { ControlledLinks, SessionEntry } from '../components/SessionGrid';
@@ -15,7 +16,10 @@ export type Dialog = { type: 'settings' | 'usage' } | { type: 'new'; initialCwd:
 
 export interface ApprovalReveal { id: string; sessionId: string }
 
+export const TerminalHostContext = createContext<'terminal' | 'office'>('terminal');
+
 export interface DockView {
+  terminal: { list: TerminalView[]; open: typeof openTerminal; close: typeof closeTerminal; activeWorkspaceId: string | null };
   chatId: string | null;
   activeSessionId: string | null;
   chatSession: ControlledSession | undefined;

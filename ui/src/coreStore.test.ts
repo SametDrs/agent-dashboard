@@ -58,6 +58,54 @@ function fakeTransport() {
   };
 }
 
+function terminalStore() {
+  const port = fakeTransport();
+  const store = createCoreStore(port.transport);
+  store.subscribe(vi.fn());
+  port.receive(snapshot);
+  const sink = { replay: vi.fn(), data: vi.fn(), exit: vi.fn() };
+  return { ...port, store, sink };
+}
+
+test('attach is ref-counted and sends attach and detach once', () => {
+  const { store, sent, sink, receive } = terminalStore();
+  const leave = store.attachTerminal('term', sink);
+  receive({ type: 'termReplay', terminalId: 'term', data: 'tail', truncated: true });
+  const second = { ...sink, replay: vi.fn() };
+  const last = store.attachTerminal('term', second);
+  expect(second.replay).toHaveBeenCalledWith('tail', true);
+  leave();
+  expect(sent.map(m => m.type)).toEqual(['termAttach']);
+  last();
+  expect(sent.map(m => m.type)).toEqual(['termAttach', 'termDetach']);
+});
+
+test('reconnect re-attaches live sinks', () => {
+  const { store, sent, sink, connection, receive } = terminalStore();
+  store.attachTerminal('term', sink);
+  connection(false);
+  connection(true);
+  receive(snapshot);
+  expect(sent.map(m => m.type)).toEqual(['termAttach', 'termAttach']);
+});
+
+test('termData goes to sinks, not React state', () => {
+  const { store, receive, sink } = terminalStore();
+  store.attachTerminal('term', sink);
+  const state = store.getSnapshot();
+  receive({ type: 'termData', terminalId: 'term', data: 'output' });
+  expect(sink.data).toHaveBeenCalledWith('output');
+  expect(store.getSnapshot()).toBe(state);
+});
+
+test('snapshot replaces terminals', () => {
+  const terminal = { id: 'one', kind: 'shell' as const, workspaceId: 'w', provider: null, title: 'Shell', cwd: '/w',
+    cols: 80, rows: 24, createdAt: 0, exited: false, exitCode: null };
+  const state = dashReducer(initialDashState, { type: 'terminals', terminals: [terminal] });
+  expect(state.terminals).toEqual([terminal]);
+  expect(dashReducer(state, snapshot).terminals).toEqual([]);
+});
+
 test('a snapshot and a later agent update merge by id', () => {
   const other = { ...agent, id: 'codex:other' };
   const state = dashReducer(initialDashState, { ...snapshot, agents: [agent, other] });

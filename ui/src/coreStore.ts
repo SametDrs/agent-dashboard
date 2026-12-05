@@ -3,7 +3,7 @@ import { DEFAULT_SETTINGS, migrateProjectsRoot, SELF_HANDOFF_REQUEST_ID } from '
 import type {
   Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, ExternalSessionReplyMsg, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
   AgentRunView, CurrentLayout, HandoffDoneMsg, LayoutReplyMsg, LayoutStorageError, LayoutView, OfficeLayout, OfficeReplyMsg, RoleView, Workspace,
-  TerminalReplyMsg, WorktreeReplyMsg,
+  TerminalReplyMsg, TerminalView, TermOpen, WorktreeReplyMsg,
 } from '@shared/types';
 
 type DashEvent = { kind: EventKind; msg: string };
@@ -29,7 +29,14 @@ type OfficeRequest = DistributiveOmit<Extract<ClientMsg, { type: `ctlOffice${str
 type TerminalRequest = DistributiveOmit<Extract<ClientMsg, { type: 'ctlTermOpen' | 'ctlTermClose' }>, 'requestId'>;
 const requestTimeoutMs = 15_000;
 
+interface TerminalSink {
+  replay(data: string, truncated: boolean): void;
+  data(data: string): void;
+  exit(code: number | null): void;
+}
+
 export interface DashState {
+  terminals: TerminalView[];
   sessions: Session[];
   agents: Agent[];
   limits: Limits;
@@ -54,6 +61,7 @@ export interface DashState {
 }
 
 export const initialDashState: DashState = {
+  terminals: [],
   sessions: [],
   agents: [],
   limits: {
@@ -114,8 +122,10 @@ export function dashReducer(state: DashState, message: ServerMsg): DashState {
       // chat is dropped: the new port has no chat subscriptions, the views subscribe again.
       return { ...initialDashState, sessions, agents, limits, daily, settings: withSettingsDefaults(settings),
         controlled, providers, workspaces, roles, agentRuns, layouts, currentLayout, currentLayoutCorrupt,
-        connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
+        terminals: message.terminals, connected: true, snapshotEpoch: state.snapshotEpoch + 1 };
     }
+    case 'terminals':
+      return { ...state, terminals: message.terminals };
     case 'session':
       return { ...state, sessions: upsert(state.sessions, message.session) };
     case 'sessionRemoved':
@@ -188,6 +198,9 @@ export function createCoreStore(transport: Transport) {
   const subscribers = new Set<() => void>();
   const events = new Set<(event: DashEvent, state: DashState) => void>();
   const terminals = new Set<(message: TerminalMessage) => void>();
+  const streams = new Map<string, {
+    sinks: Set<TerminalSink>; chunks: string[]; length: number; truncated: boolean; exitCode?: number | null;
+  }>();
   const handoffs = new Set<(message: HandoffDoneMsg) => void>();
   // Outstanding `older` requests: requestId -> targetId. A reset for the target forgets them,
   // so a late `older` reply (which carries no reset generation) is dropped.
@@ -227,6 +240,51 @@ export function createCoreStore(transport: Transport) {
 
   function handleMessage(message: ServerMsg) {
     if (!message || (!state.connected && message.type !== 'snapshot')) return;
+    if (message.type === 'termReplay' || message.type === 'termData' || message.type === 'termExit') {
+      const stream = streams.get(message.terminalId);
+      if (!stream) return;
+      if (message.type === 'termExit') {
+        stream.exitCode = message.exitCode;
+        stream.sinks.forEach(sink => sink.exit(message.exitCode));
+      } else if (message.type === 'termReplay') {
+        stream.chunks = [message.data];
+        stream.length = message.data.length;
+        stream.truncated = message.truncated;
+        delete stream.exitCode;
+        stream.sinks.forEach(sink => sink.replay(message.data, message.truncated));
+      } else {
+        // A drawer can join an already visible panel without a second core attachment.
+        const last = stream.chunks.length - 1;
+        if (last >= 0 && stream.chunks[last].length + message.data.length <= 8192) {
+          stream.chunks[last] += message.data;
+        } else if (message.data) {
+          stream.chunks.push(message.data);
+        }
+        stream.length += message.data.length;
+        const limit = 512 * 1024;
+        const trimming = stream.length > limit;
+        while (stream.length > limit) {
+          const first = stream.chunks[0];
+          const count = Math.min(stream.length - limit, first.length);
+          if (count === first.length) stream.chunks.shift();
+          else stream.chunks[0] = first.slice(count);
+          stream.length -= count;
+          stream.truncated = true;
+        }
+        if (trimming) {
+          const head = stream.chunks[0].charCodeAt(0);
+          if (head >= 0xdc00 && head <= 0xdfff) {
+            stream.chunks[0] = stream.chunks[0].slice(1);
+            stream.length--;
+          }
+        }
+        stream.sinks.forEach(sink => sink.data(message.data));
+      }
+      return;
+    }
+    if (message.type === 'snapshot') {
+      for (const terminalId of streams.keys()) transport.send({ type: 'termAttach', terminalId });
+    }
     if (message.type === 'ctlReply') {
       const entry = pendingRequests.get(message.requestId);
       if (!entry) return;
@@ -283,6 +341,43 @@ export function createCoreStore(transport: Transport) {
 
   const store = {
     getSnapshot: () => state,
+    async openTerminal(open: TermOpen, size: { cols: number; rows: number }): Promise<TerminalReplyMsg> {
+      const reply = await store.request({ type: 'ctlTermOpen', open, ...size });
+      // Open auto-attaches the port. A visible view owns the explicit subscription.
+      if (reply.ok && reply.terminalId && !streams.has(reply.terminalId)) {
+        transport.send({ type: 'termDetach', terminalId: reply.terminalId });
+      }
+      return reply;
+    },
+    closeTerminal(terminalId: string) { transport.send({ type: 'ctlTermClose', terminalId }); },
+    writeTerminal(terminalId: string, data: string) {
+      for (let start = 0; start < data.length;) {
+        let end = Math.min(start + 65536, data.length);
+        if (data.charCodeAt(end) >= 0xdc00 && data.charCodeAt(end) <= 0xdfff) end--;
+        transport.send({ type: 'termInput', terminalId, data: data.slice(start, end) });
+        start = end;
+      }
+    },
+    resizeTerminal(terminalId: string, cols: number, rows: number) {
+      transport.send({ type: 'termResize', terminalId, cols, rows });
+    },
+    attachTerminal(terminalId: string, sink: TerminalSink) {
+      const stream = streams.get(terminalId);
+      if (stream) {
+        stream.sinks.add(sink);
+        sink.replay(stream.chunks.join(''), stream.truncated);
+        if (stream.exitCode !== undefined) sink.exit(stream.exitCode);
+      } else {
+        streams.set(terminalId, { sinks: new Set([sink]), chunks: [], length: 0, truncated: false });
+        if (state.connected) transport.send({ type: 'termAttach', terminalId });
+      }
+      return () => {
+        const current = streams.get(terminalId);
+        if (!current?.sinks.delete(sink) || current.sinks.size) return;
+        streams.delete(terminalId);
+        if (state.connected) transport.send({ type: 'termDetach', terminalId });
+      };
+    },
     subscribe(notify: () => void) {
       subscribers.add(notify);
       if (!detach) {
@@ -386,6 +481,11 @@ function appStore() {
   return store ??= createCoreStore(window.core ?? offline);
 }
 
+export const openTerminal: CoreStore['openTerminal'] = (open, size) => appStore().openTerminal(open, size);
+export const closeTerminal: CoreStore['closeTerminal'] = id => appStore().closeTerminal(id);
+export const writeTerminal: CoreStore['writeTerminal'] = (id, data) => appStore().writeTerminal(id, data);
+export const resizeTerminal: CoreStore['resizeTerminal'] = (id, cols, rows) => appStore().resizeTerminal(id, cols, rows);
+export const attachTerminal: CoreStore['attachTerminal'] = (id, sink) => appStore().attachTerminal(id, sink);
 export const send = (message: ClientMsg) => appStore().send(message);
 export const request = (message: CtlRequest) => appStore().request(message);
 export const requestWorktree = (message: WorktreeRequest) => appStore().request(message);

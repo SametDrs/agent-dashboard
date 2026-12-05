@@ -79,7 +79,42 @@ async function seedOffice(page: Page, opts: { codexCwd?: string; role?: boolean 
   }, { cwd: home, codexCwd: opts.codexCwd ?? home, role: opts.role ?? true });
 }
 
+async function echoInTerminal(page: Page) {
+  const input = page.locator('.pty-host:visible .xterm-helper-textarea');
+  await input.focus();
+  await page.keyboard.type('echo Ready');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.pty-host:visible .xterm-rows > div').filter({ hasText: /^Ready\s*$/ })).toBeVisible();
+}
+
 export const SCENES: Scene[] = [
+  {
+    name: 'terminal', fixture: 'office',
+    async run(page) {
+      await seedOffice(page, { role: false });
+      await page.locator('.dv-tab').filter({ hasText: /^Terminal$/ }).click();
+      const create = page.getByRole('button', { name: /^(New terminal|Yeni terminal)$/ });
+      await create.click();
+      await expect(page.locator('.pty-tabs [role="tab"]')).toHaveCount(1);
+      await create.click();
+      await expect(page.locator('.pty-tabs [role="tab"]')).toHaveCount(2);
+      await echoInTerminal(page);
+    },
+  },
+  {
+    name: 'office-drawer-terminal', fixture: 'office',
+    async run(page) {
+      await seedOffice(page, { role: false });
+      await layoutButton(page).click();
+      await page.getByRole('button', { name: /^(Office|Ofis)$/ }).click();
+      const office = page.locator('[data-panel="office"]');
+      const actor = office.getByRole('list').getByRole('button', { name: / · Claude$/ });
+      await actor.focus();
+      await actor.press('Enter');
+      await office.getByRole('dialog').getByRole('button', { name: 'Terminal' }).click();
+      await echoInTerminal(page);
+    },
+  },
   {
     name: 'start',
     async run(page) {

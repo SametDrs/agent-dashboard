@@ -289,6 +289,11 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
             <SettingInput id="agypath" label={t('settings.agyPath')} value={fields.agyPath} disabled={serverDisabled} allowEmpty
               onCommit={input => update({ agyPath: input.value.trim() })} />
           </div>
+          <div className="opt">
+            <label htmlFor="term-shell">{t('pty.shell')}<small>{t('pty.shellHint')}</small></label>
+            <SettingInput id="term-shell" label={t('pty.shell')} value={fields.terminalShell} disabled={serverDisabled} allowEmpty
+              onCommit={input => update({ terminalShell: input.value.trim() })} />
+          </div>
           <h5>{t('role.providers')}</h5>
           {providers.map(provider => {
             const id = `enable-${provider}`;

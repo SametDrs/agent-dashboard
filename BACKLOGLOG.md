@@ -872,3 +872,10 @@ The first regression run failed 17 new cases covering all 12 findings and passed
 
 - Codex addressed the Astra and Claude reviews of `6a74423` in the working tree. Terminal shutdown tracks descendants and kill failures, preserves late output and applies PTY backpressure. Shell probes reject Windows network and device paths. Snapshots require the terminal list and the Task 2 plan includes `spawn-failed`.
 - Verification on Windows: 172 targeted tests passed. Full Vitest passed 2,001 with six skipped. TypeScript and the production build passed. Vite reported inconsistent JSON import attributes for the office atlas.
+
+## 2026-12-05 — Phase 9 Task 3 · Terminal panel and office drawer
+
+- Writer: Codex. Based on `v2` at `978d848`. Working tree only. Independent review pending.
+- Added the themed xterm panel, workspace shells, office drawer reuse, shell setting and two screenshot scenes. Concurrent views share bounded replay and a core attachment.
+- TDD: targeted tests failed first, then all 179 passed, including cssAudit. Full Vitest timed out in two session-manager worktree tests on the first run. The isolated rerun passed 2,021 with six skipped and one five-second timeout in “rejects stale previews and preserves both folders on conflict.”
+- TypeScript and production build passed. Vite repeated the office atlas JSON import-attributes warning. Electron clipboard smoke, e2e and screenshot review remain with Samet.

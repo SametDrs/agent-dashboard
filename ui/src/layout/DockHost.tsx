@@ -9,7 +9,7 @@ import { ChatPanel } from '../components/panels/ChatPanel';
 import { DiffPanel } from '../components/panels/DiffPanel';
 import { LimitsPanel } from '../components/panels/LimitsPanel';
 import { OfficePanel } from '../components/panels/OfficePanel';
-import { PlaceholderPanel } from '../components/panels/PlaceholderPanel';
+import { TerminalPanel } from '../components/panels/TerminalPanel';
 import { EmptyState } from '../components/ui/State';
 import { DockApiContext } from './DockContext';
 import { PANEL_IDS, panelTitleKey, type PanelId } from './panels';
@@ -45,7 +45,7 @@ const components = {
   diff: DiffPanel,
   agents: AgentsPanel,
   limits: LimitsPanel,
-  terminal: PlaceholderPanel,
+  terminal: TerminalPanel,
 };
 
 function dockMessages(translate: () => T): DockviewMessages {

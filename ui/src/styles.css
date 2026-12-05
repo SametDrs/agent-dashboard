@@ -465,6 +465,18 @@
   .office-drawer header{display:flex;align-items:start;justify-content:space-between;gap:8px;overflow-wrap:anywhere}
   .office-drawer dl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0 10px;font-size:12px;overflow-wrap:anywhere}
   .office-drawer dt{color:var(--color-office-text-muted)}
+  .pty-panel,.pty-content,.pty-view{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+  .pty-panel{height:100%;gap:var(--space-3);padding:var(--space-3)}
+  .pty-toolbar,.pty-tabs,.pty-tab{display:flex;align-items:center;min-width:0;gap:var(--space-2)}
+  .pty-toolbar{flex-wrap:wrap}
+  .pty-tabs{max-width:100%;overflow-x:auto;flex-wrap:nowrap}
+  .pty-tab{flex:none}
+  .pty-tab .chip{margin-inline-start:var(--space-2)}
+  .pty-content,.pty-view,.pty-host{flex:1;min-height:0;min-width:0}
+  .pty-view{background:var(--color-term-bg);padding:var(--space-2)}
+  .office-drawer:has(.pty-view){width:min(36rem,100%)}
+  .office-actions .pty-view{order:1;flex:1 0 100%;height:clamp(7rem,22vh,16rem)}
+  .pty-host .xterm{height:100%}
   .office-drawer dd.claude{color:var(--color-claude)}
   .office-drawer dd.codex{color:var(--color-codex)}
   .office-drawer dd.agy{color:var(--color-agy)}
