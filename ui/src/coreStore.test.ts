@@ -14,7 +14,7 @@ const session = {
   startedAt: 1000, active: true, endedAt: null, contextPct: null, tokens: null, agentIds: [],
 } satisfies Session;
 const snapshot: Extract<ServerMsg, { type: 'snapshot' }> = {
-  type: 'snapshot', agents: [agent], sessions: [], limits: initialDashState.limits,
+  type: 'snapshot', terminals: [], agents: [agent], sessions: [], limits: initialDashState.limits,
   daily: [], settings: { ...DEFAULT_SETTINGS, sidebarFolders: ['C:/work/projects'] }, controlled: [], providers: [], workspaces: [], roles: [], agentRuns: [], layouts: [], currentLayout: null, currentLayoutCorrupt: false,
 };
 const line = (seq: number): ConvLine => ({ seq, kind: 'out', text: `l${seq}` } as ConvLine);

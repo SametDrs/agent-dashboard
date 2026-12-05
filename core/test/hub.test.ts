@@ -36,7 +36,14 @@ vi.mock('../src/agyUsage', async importOriginal => ({
   runAgyUsage: vi.fn(async () => ''),
 }));
 
-// Terminals use a fake pty: every fake exits on kill(), so no real tree kill ever targets its pid.
+// Fake terminal PIDs must never reach OS process management.
+const terminalCleanup = vi.hoisted(() => vi.fn<() => void>());
+vi.mock('../src/terminal/manager', async importOriginal => {
+  const manager = await importOriginal<typeof import('../src/terminal/manager')>();
+  return { ...manager, createTerminalManager: (options: Parameters<typeof manager.createTerminalManager>[0]) =>
+    manager.createTerminalManager({ ...options, killTree: async () => terminalCleanup(),
+      createJob: () => ({ assign() {}, close: terminalCleanup, terminate() {} }) }) };
+});
 const ptyMock = vi.hoisted(() => ({ ptys: [] as FakeHubPty[], available: true }));
 vi.mock('../src/terminal/pty', () => ({
   loadPty: () => (ptyMock.available ? fakeHubSpawn : null),
@@ -2160,6 +2167,8 @@ test('opener is attached and receives replay then data', async () => {
   expect(pty.written).toEqual(['dir\r']);
   // exit keeps it listed and tells attached clients
   pty.exit(7);
+  pty.emit('final bytes');
+  expect(await late.next('termData')).toMatchObject({ data: 'final bytes' });
   expect(await client.next('termExit')).toEqual({ type: 'termExit', terminalId: id, exitCode: 7 });
   expect(await late.next('termExit')).toEqual({ type: 'termExit', terminalId: id, exitCode: 7 });
   await vi.waitFor(() => expect(client.inbox.some(m => m.type === 'terminals' && m.terminals[0]?.exited)).toBe(true));
@@ -2220,6 +2229,17 @@ test('snapshot lists terminals', async () => {
   const id = await openShell(client, workspaceId);
   const snapshot = await connect().then(c => c.next('snapshot'));
   expect(snapshot.terminals).toEqual([expect.objectContaining({ id, kind: 'shell', provider: null, workspaceId, cols: 80, rows: 24 })]);
+});
+
+test('failed terminal close replies with an error and accepts a retry', async () => {
+  const { client, workspaceId } = await termHub();
+  const id = await openShell(client, workspaceId);
+  terminalCleanup.mockImplementationOnce(() => { throw new Error('access denied'); });
+  client.send({ type: 'ctlTermClose', terminalId: id, requestId: 1 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 1, ok: false, error: 'terminal-unavailable' });
+  expect((await (await connect()).next('snapshot')).terminals).toEqual([expect.objectContaining({ id })]);
+  client.send({ type: 'ctlTermClose', terminalId: id, requestId: 2 });
+  expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: true });
 });
 
 test('hub stop closes every terminal', async () => {

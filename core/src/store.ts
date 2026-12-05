@@ -128,6 +128,7 @@ export class Store extends EventEmitter<{ msg: [ServerMsg] }> {
     const providers = this.readProviders();
     return structuredClone({
       type: 'snapshot',
+      terminals: [],
       sessions: Array.from(this.sessions.values(), ({ session }) => session),
       agents: Array.from(this.agents.values(), ({ agent }) => agent),
       agentRuns: this.readAgentRuns(),

@@ -5,12 +5,12 @@ import { createTerminalManager, type TermLaunch } from '../src/terminal/manager'
 
 interface FakePty extends PtyProcess {
   written: string[]; sizes: [number, number][]; kills: number;
-  emit(data: string): void; exit(code: number): void;
+  emit(data: string): void; exit(code: number, signal?: number): void;
 }
 
 function fakePty(pid: number, exitOnKill: boolean): FakePty {
   let dataCb: ((d: string) => void) | null = null;
-  let exitCb: ((e: { exitCode: number }) => void) | null = null;
+  let exitCb: ((e: { exitCode: number; signal?: number }) => void) | null = null;
   const pty: FakePty = {
     pid, written: [], sizes: [], kills: 0,
     onData: cb => { dataCb = cb; return { dispose: () => { dataCb = null; } }; },
@@ -19,7 +19,8 @@ function fakePty(pid: number, exitOnKill: boolean): FakePty {
     resize: (c, r) => { pty.sizes.push([c, r]); },
     kill: () => { pty.kills++; if (exitOnKill) pty.exit(1); },
     emit: d => dataCb?.(d),
-    exit: code => exitCb?.({ exitCode: code }),
+    exit: (exitCode, signal) => exitCb?.({ exitCode, signal }),
+    pause: vi.fn(), resume: vi.fn(), release: vi.fn(),
   };
   return pty;
 }
@@ -42,7 +43,7 @@ function setup(over: Partial<Parameters<typeof createTerminalManager>[0]> = {}) 
   const manager = createTerminalManager({
     spawn, env: () => ({ PATH: '/usr/bin', AD_SECRET_TOKEN: 's', ELECTRON_RUN_AS_NODE: '1' }),
     onData: (id, d) => data.push([id, d]), onExit: (id, code) => exits.push([id, code]), onChange: list => changes.push(list),
-    now: () => 1234, killTree, ...over,
+    now: () => 1234, platform: 'linux', killTree, ...over,
   });
   return { manager, data, exits, changes, killTree };
 }
@@ -130,6 +131,8 @@ test('exit keeps the terminal as exited', () => {
   const { id } = openOk(manager);
   ptys[0].emit('tail');
   ptys[0].exit(3);
+  expect(exits).toEqual([]);
+  vi.advanceTimersByTime(16);
   // pending output is flushed before the exit
   expect(data).toEqual([[id, 'tail']]);
   expect(exits).toEqual([[id, 3]]);
@@ -156,16 +159,18 @@ test('close kills the tree after the grace period', async () => {
   expect(killTree).not.toHaveBeenCalled();
   expect(done).toBe(false);
   await vi.advanceTimersByTimeAsync(1);
-  expect(killTree).toHaveBeenCalledWith(1000);
+  expect(killTree).toHaveBeenCalledWith(1000, true);
   expect(await closing).toBe(true);
   expect(data).toEqual([]);
   expect(exits).toEqual([]);
   expect(await manager.close(id)).toBe(false);
-  // a pty that exits on kill needs no tree kill
+  // Synchronous exit still requires cleaning up the group, without another exit broadcast.
   exitOnKill = true;
   const second = openOk(manager);
   expect(await manager.close(second.id)).toBe(true);
-  expect(killTree).toHaveBeenCalledTimes(1);
+  expect(killTree).toHaveBeenLastCalledWith(1001, false);
+  expect(exits).toEqual([]);
+  expect(changes).toHaveLength(4);
 });
 
 test('closeAll waits for every terminal', async () => {
@@ -182,10 +187,86 @@ test('closeAll waits for every terminal', async () => {
   expect(done).toBe(false);
   await vi.advanceTimersByTimeAsync(1000);
   await all;
-  expect(killTree.mock.calls.map(c => c[0]).sort()).toEqual([1000, 1002]);
+  expect(killTree.mock.calls.map(c => c[0]).sort()).toEqual([1000, 1001, 1002]);
+  expect(ptys[1].kills).toBe(0);
   expect(manager.list()).toEqual([]);
   // no new terminal after closeAll
   expect(manager.open(meta, launch, { cols: 80, rows: 24 })).toEqual({ ok: false, error: 'terminal-unavailable' });
+});
+
+test('late output is drained before a signal exit', () => {
+  const { manager, exits, data } = setup();
+  const { id } = openOk(manager);
+  ptys[0].exit(0, 15);
+  vi.advanceTimersByTime(15);
+  ptys[0].emit('tail');
+  expect(exits).toEqual([]);
+  expect(manager.write(id, 'x')).toBe(false);
+  vi.advanceTimersByTime(1);
+  expect(data).toEqual([[id, 'tail']]);
+  expect(exits).toEqual([[id, null]]);
+});
+
+test('flood pauses once and delivers queued chunks together before resuming', () => {
+  const { manager, data } = setup({ limits: { ringCap: 4 } });
+  const { id } = openOk(manager);
+  ptys[0].emit('12345');
+  ptys[0].emit('6');
+  expect(data).toEqual([]);
+  expect(ptys[0].pause).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(16);
+  expect(data).toEqual([[id, '123456']]);
+  expect(ptys[0].resume).toHaveBeenCalledTimes(1);
+  expect(manager.replay(id)).toEqual({ data: '3456', truncated: true });
+});
+
+test('overlapping closes share termination and observed exit wins a failed live kill', async () => {
+  const { manager, killTree } = setup();
+  const { id } = openOk(manager);
+  let fail!: (error: Error) => void;
+  killTree.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+  const closing = manager.close(id);
+  expect(manager.close(id)).toBe(closing);
+  await vi.advanceTimersByTimeAsync(2000);
+  ptys[0].exit(0);
+  fail(new Error('process already gone'));
+  expect(await closing).toBe(true);
+  expect(killTree).toHaveBeenLastCalledWith(ptys[0].pid, false);
+});
+
+test('failed termination reserves its slot and close can be retried', async () => {
+  const { manager, killTree } = setup({ limits: { maxTerminals: 1 } });
+  const { id } = openOk(manager);
+  killTree.mockRejectedValueOnce(new Error('access denied'));
+  const failed = expect(manager.close(id)).rejects.toThrow('access denied');
+  await vi.advanceTimersByTimeAsync(2000);
+  await failed;
+  expect(manager.open(meta, launch, { cols: 80, rows: 24 })).toMatchObject({ error: 'terminal-limit' });
+  ptys[0].exit(0);
+  expect(await manager.close(id)).toBe(true);
+  expect(ptys[0].kills).toBe(1);
+});
+
+test('an exited POSIX group is cleaned up before its numeric ID can be reused', async () => {
+  const { manager, killTree } = setup();
+  const { id } = openOk(manager);
+  ptys[0].exit(0);
+  expect(killTree).toHaveBeenCalledWith(ptys[0].pid, false);
+  vi.advanceTimersByTime(60_000);
+  expect(await manager.close(id)).toBe(true);
+  expect(killTree).toHaveBeenCalledTimes(1);
+});
+
+test('Windows job owns descendants and exited ConPTY releases handles without signalling', async () => {
+  const job = { assign: vi.fn(), terminate: vi.fn(), close: vi.fn() };
+  const { manager } = setup({ platform: 'win32', createJob: () => job });
+  const { id } = openOk(manager);
+  expect(job.assign).toHaveBeenCalledWith(ptys[0].pid);
+  ptys[0].exit(0);
+  expect(await manager.close(id)).toBe(true);
+  expect(job.close).toHaveBeenCalledTimes(1);
+  expect(ptys[0].release).toHaveBeenCalledTimes(1);
+  expect(ptys[0].kills).toBe(0);
 });
 
 test('null spawn gives terminal-unavailable', () => {

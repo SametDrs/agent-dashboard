@@ -7,7 +7,11 @@ export interface PtyProcess {
   onExit(cb: (e: { exitCode: number; signal?: number }) => void): { dispose(): void };
   write(data: string): void;
   resize(cols: number, rows: number): void;
+  pause(): void;
+  resume(): void;
   kill(): void;
+  /** Release an exited ConPTY by its handle, without enumerating console PIDs. */
+  release?(): void;
 }
 
 export interface PtySpawnOptions {
@@ -40,10 +44,25 @@ export function loadPty(load: () => unknown = defaultLoad): PtySpawn | null {
     const raw = mod && typeof mod === 'object' ? mod.spawn : undefined;
     if (typeof raw !== 'function') throw new Error('node-pty has no spawn function');
     const nodeSpawn = raw as NodePtySpawn;
-    spawn = (file, args, opts) => nodeSpawn(file, args, {
-      cwd: opts.cwd, env: opts.env, cols: opts.cols, rows: opts.rows, name: opts.name,
-      ...(process.platform === 'win32' ? { useConpty: true } : {}),
-    });
+    spawn = (file, args, opts) => {
+      const pty = nodeSpawn(file, args, {
+        cwd: opts.cwd, env: opts.env, cols: opts.cols, rows: opts.rows, name: opts.name,
+        ...(process.platform === 'win32' ? { useConpty: true } : {}),
+      });
+      if (process.platform === 'win32') {
+        // node-pty 1.1.0 has no public handle-only disposal. Its kill() also looks up
+        // processes by PID, which is unsafe once the console leader has exited.
+        const { _agent } = pty as PtyProcess & { _agent: {
+          _pty: number; _ptyNative: { kill(handle: number, useConptyDll: boolean): void };
+          _conoutSocketWorker: { dispose(): void };
+        } };
+        pty.release = () => {
+          try { _agent._ptyNative.kill(_agent._pty, false); }
+          finally { _agent._conoutSocketWorker.dispose(); }
+        };
+      }
+      return pty;
+    };
   } catch (error) {
     console.error('terminal: node-pty unavailable:', error instanceof Error ? error.message : String(error));
     spawn = null;

@@ -50,6 +50,16 @@ test('shell setting must be an absolute exe', () => {
   expect(resolveShell('fish', {}, 'linux', all)).toBeNull();
 });
 
+test('Windows rejects UNC and device namespaces before probing files', () => {
+  const probes: string[] = [];
+  const file = (p: string) => { probes.push(p); return true; };
+  for (const path of ['//host/share/a.exe', '\\\\?\\C:\\a.exe', '\\\\.\\pipe\\a.exe']) {
+    expect(resolveShell(path, {}, 'win32', file)).toBeNull();
+    expect(resolveShell('', { PATH: path, ComSpec: path, SystemRoot: path }, 'win32', file)).toBeNull();
+  }
+  expect(probes).toEqual([]);
+});
+
 test('posix uses an absolute SHELL or /bin/sh', () => {
   expect(resolveShell('', { SHELL: '/bin/zsh' }, 'darwin', files('/bin/zsh', '/bin/sh'))).toEqual({ file: '/bin/zsh', args: [] });
   expect(resolveShell('', { SHELL: 'zsh' }, 'linux', () => true)).toEqual({ file: '/bin/sh', args: [] });

@@ -38,7 +38,7 @@ function fakePty() {
     pid: 1,
     onData(cb) { emitData = cb; return { dispose() {} }; },
     onExit(cb) { emitExit = cb; return { dispose() {} }; },
-    write() {}, resize() {}, kill: vi.fn(),
+    write() {}, resize() {}, pause() {}, resume() {}, kill: vi.fn(),
   };
   return { pty, data: (data: string) => emitData(data), exit: () => emitExit({ exitCode: 0 }) };
 }
@@ -91,6 +91,17 @@ test('loadPty returns null when spawn is missing', () => {
   const err = vi.spyOn(console, 'error').mockImplementation(() => {});
   expect(loadPty(() => ({}))).toBeNull();
   expect(err).toHaveBeenCalledTimes(1);
+});
+
+test.skipIf(process.platform !== 'win32')('ConPTY release uses its native handle without looking up a PID', () => {
+  const agent = { _pty: 17, _ptyNative: { kill: vi.fn() }, _conoutSocketWorker: { dispose: vi.fn() } };
+  const raw = { _agent: agent, kill: vi.fn() };
+  const spawn = loadPty(() => ({ spawn: () => raw }))!;
+  const pty = spawn('x.exe', [], { cwd: '.', env: {}, cols: 80, rows: 24, name: 'xterm-256color' });
+  pty.release!();
+  expect(agent._ptyNative.kill).toHaveBeenCalledWith(17, false);
+  expect(agent._conoutSocketWorker.dispose).toHaveBeenCalledOnce();
+  expect(raw.kill).not.toHaveBeenCalled();
 });
 
 test('loadPty loads once and caches', () => {

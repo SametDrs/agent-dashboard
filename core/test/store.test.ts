@@ -186,7 +186,7 @@ test('snapshot includes every session, agent and limit provider', () => {
 
   const { finished, openToolCall, ...agentFields } = agent;
   expect(store.snapshot()).toEqual({
-    type: 'snapshot', sessions: [session, secondSession],
+    type: 'snapshot', terminals: [], sessions: [session, secondSession],
     agents: [
       { ...agentFields, status: 'run', longToolCall: false },
       { ...agentFields, id: secondAgent.id, sessionId: null, link: 'none', status: 'run', longToolCall: false },

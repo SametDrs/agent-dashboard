@@ -119,7 +119,7 @@ export type OfficeCtlError = 'office-layout-too-large' | 'office-layout-corrupt'
 export type ServerMsg =
   | { type: 'snapshot'; sessions: Session[]; agents: Agent[]; limits: Limits; daily: DailyTokens[]; settings: ServerSettings;
       controlled: ControlledSession[]; providers: ProviderInfo[]; workspaces: Workspace[]; roles?: RoleView[]; agentRuns: AgentRunView[];
-      layouts: LayoutView[]; terminals?: TerminalView[] } & CurrentLayoutState
+      layouts: LayoutView[]; terminals: TerminalView[] } & CurrentLayoutState
   | { type: 'session'; session: Session } | { type: 'sessionRemoved'; id: string }
   | { type: 'agent'; agent: Agent } | { type: 'limits'; limits: Limits }
   | { type: 'event'; kind: EventKind; msg: string /* JSON of EventText */; agentId: string | null }

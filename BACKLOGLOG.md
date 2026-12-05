@@ -867,3 +867,8 @@ The first regression run failed 17 new cases covering all 12 findings and passed
 
 - Uncommitted. Writer: Codex. Review: `review-p9t1.md`, findings 1–6. Allowed only three Claude status fields, documented text redaction and unknown sign-in states, fixed PTY echo drain and cleanup, and extended the node-pty boundary to `app/`.
 - Targeted Vitest: 14 passed across 2 files, including the real Windows PTY echo. `npx tsc -b .` passed.
+
+## 2026-12-05 — Phase 9 Task 2 review fixes
+
+- Codex addressed the Astra and Claude reviews of `6a74423` in the working tree. Terminal shutdown tracks descendants and kill failures, preserves late output and applies PTY backpressure. Shell probes reject Windows network and device paths. Snapshots require the terminal list and the Task 2 plan includes `spawn-failed`.
+- Verification on Windows: 172 targeted tests passed. Full Vitest passed 2,001 with six skipped. TypeScript and the production build passed. Vite reported inconsistent JSON import attributes for the office atlas.

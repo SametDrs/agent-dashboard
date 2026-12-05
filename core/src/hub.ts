@@ -873,12 +873,14 @@ export class CoreHub {
           const { requestId: closeId, terminalId } = msg;
           const terminals = this.terminals;
           const unknown = { type: 'ctlReply', requestId: closeId ?? -1, ok: false, error: 'unknown-terminal' } as const;
-          if (!terminals?.list().some(t => t.id === terminalId)) {
+          if (!terminals) {
             if (closeId !== undefined) answer(unknown);
             return;
           }
           void terminals.close(terminalId).then(closed => {
             if (closeId !== undefined) answer(closed ? { type: 'ctlReply', requestId: closeId, ok: true, terminalId } : unknown);
+          }, () => {
+            if (closeId !== undefined) answer({ type: 'ctlReply', requestId: closeId, ok: false, error: 'terminal-unavailable' });
           });
           return;
         }

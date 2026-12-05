@@ -4,8 +4,8 @@ import { binarySearchPath } from '../providers/resolveBinary';
 
 export interface ShellLaunch { file: string; args: string[] }
 
-/** Windows: drive-absolute (`C:\…`) or UNC (`\\server\share…`). Rejects drive-relative `C:x` and rooted `\x`. */
-const WIN_ABSOLUTE = /^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/;
+/** Probe only local drive-absolute paths. UNC and device paths may initiate network I/O. */
+const WIN_ABSOLUTE = /^[a-zA-Z]:[\\/]/;
 const NUL = String.fromCharCode(0);
 export const MAX_SHELL_PATH = 1024;
 

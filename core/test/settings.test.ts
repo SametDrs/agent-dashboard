@@ -1,7 +1,12 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { statSync } from 'node:fs';
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, statSync: vi.fn(fs.statSync) };
+});
 import { openAppDb, type AppDb } from '../src/db';
 import { DEFAULT_SETTINGS, loadSettings, parseSettings, saveSettings } from '../src/settings';
 
@@ -176,6 +181,17 @@ test('provider and spawn settings round-trip at the concurrency bounds', () => {
   saveSettings(db, settings);
   expect(loadSettings(db)).toEqual(settings);
   expect(parseSettings({ ...settings, concurrentAgentLimit: 20 }, 'reject').concurrentAgentLimit).toBe(20);
+});
+
+test.skipIf(process.platform !== 'win32')('terminalShell rejects network paths before filesystem access', () => {
+  const probe = vi.mocked(statSync).mockImplementation(() => { throw new Error('unexpected stat'); });
+  try {
+    probe.mockClear();
+    const settings = { ...DEFAULT_SETTINGS, terminalShell: '//host/share/shell.exe' };
+    expect(() => parseSettings(settings, 'reject')).toThrow('Invalid setting: terminalShell');
+    expect(parseSettings(settings, 'default').terminalShell).toBe('');
+    expect(probe).not.toHaveBeenCalled();
+  } finally { probe.mockReset(); }
 });
 
 test('terminalShell defaults to empty and rejects relative paths', () => {

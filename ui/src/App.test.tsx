@@ -647,7 +647,7 @@ test('opening Limits after the startup snapshot shows stored windows and updates
     ...initialDashState.limits,
     claude: { fiveHour: { usedPct: 37, resetsAt: null }, weekly: null, updatedAt: now },
   };
-  act(() => receive({ ...layoutSnapshot, type: 'snapshot', currentLayout: { template: 'office' }, limits }));
+  act(() => receive({ ...layoutSnapshot, type: 'snapshot', terminals: [], currentLayout: { template: 'office' }, limits }));
   expect(layoutDock().getPanel('limits')).toBeUndefined();
   expect(within(container.querySelector('aside.side')!).getByText('37%')).toBeTruthy();
 
@@ -2144,7 +2144,7 @@ test('the renderer store forwards automatic completions without accepting unclai
   const observed = vi.fn();
   const stop = store.onHandoffDone(observed);
   const snapshot = {
-    type: 'snapshot', agents: [], sessions: [], limits: initialDashState.limits, daily: [],
+    type: 'snapshot', terminals: [], agents: [], sessions: [], limits: initialDashState.limits, daily: [],
     settings, providers: [], workspaces: [], controlled: [], agentRuns: [], layouts: [], currentLayout: null, currentLayoutCorrupt: false,
   } satisfies ServerMsg;
   receive(snapshot);

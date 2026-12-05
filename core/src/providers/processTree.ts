@@ -44,19 +44,19 @@ function taskkillTree(pid: number, done: (error: Error | null) => void): void {
   }
 }
 
-/**
- * Kills a process tree by pid (terminal shells, which are not ChildProcess objects). Windows: `taskkill /T /F`;
- * POSIX: the process group, else the pid. Never rejects.
- */
-export function killPidTree(pid: number): Promise<void> {
-  return new Promise(resolve => {
-    if (!Number.isSafeInteger(pid) || pid <= 0) { resolve(); return; }
-    if (process.platform === 'win32') { taskkillTree(pid, () => resolve()); return; }
-    if (!killProcessGroup(pid)) {
-      try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
-    }
-    resolve();
-  });
+/** Once the leader has exited only its POSIX process group may be signalled. */
+export async function killPidTree(pid: number, leaderLive = true): Promise<void> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid terminal PID');
+  if (process.platform === 'win32') {
+    if (leaderLive) await new Promise<void>((resolve, reject) => taskkillTree(pid, error => error ? reject(error) : resolve()));
+    return;
+  }
+  try { process.kill(-pid, 'SIGKILL'); return; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+  if (leaderLive) {
+    try { process.kill(pid, 'SIGKILL'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+  }
 }
 
 /** Also works after the group leader has exited, if descendants are still running. */
