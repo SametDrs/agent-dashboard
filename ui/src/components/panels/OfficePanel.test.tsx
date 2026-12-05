@@ -28,6 +28,8 @@ let frames: Map<number, FrameRequestCallback>;
 let frame: number;
 let visibility: DocumentVisibilityState;
 let atlasImage: EventTarget;
+let viewportWidth: number;
+let viewportHeight: number;
 
 function element() { return <DockContext.Provider value={view}><OfficePanel /></DockContext.Provider>; }
 function canvas() { return screen.getByRole('img') as HTMLCanvasElement; }
@@ -51,14 +53,21 @@ beforeEach(() => {
   frames = new Map();
   frame = 0;
   visibility = 'visible';
+  viewportWidth = 500;
+  viewportHeight = 300;
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility);
-  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(500);
-  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => viewportWidth);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => viewportHeight);
   vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 384, 224));
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-    clearRect: vi.fn(), drawImage: vi.fn(), setTransform: vi.fn(),
+    clearRect: vi.fn(), drawImage: vi.fn(), fillRect: vi.fn(),
+    save: vi.fn(), restore: vi.fn(), translate: vi.fn(), scale: vi.fn(),
   } as unknown as CanvasRenderingContext2D);
-  vi.stubGlobal('Image', class extends EventTarget { constructor() { super(); atlasImage = this; } });
+  vi.stubGlobal('Image', class extends EventTarget {
+    naturalWidth = 240;
+    naturalHeight = 368;
+    constructor() { super(); atlasImage = this; }
+  });
   vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => {
     frames.set(++frame, callback);
     return frame;
@@ -72,14 +81,21 @@ beforeEach(() => {
   } as unknown as DockView;
 });
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-test('canvas has an img role with the floor summary and uses a DPR-aware backing store', () => {
+test.each([
+  { width: 750, height: 500, backing: [1344, 784] },
+  { width: 1200, height: 650, backing: [1536, 896] },
+  { width: 750, height: 320, backing: [960, 560] },
+  { width: 300, height: 200, backing: [768, 448] },
+])('canvas fits $width by $height with a DPR-aware backing store', ({ width, height, backing }) => {
+  viewportWidth = width;
+  viewportHeight = height;
   vi.stubGlobal('devicePixelRatio', 2);
   mount();
   advance(0);
   expect(screen.getByRole('img', { name: /Studio.*1.*agent/i })).toBe(canvas());
-  expect([canvas().width, canvas().height, canvas().dataset.frames]).toEqual([768, 448, '1']);
+  expect([canvas().width, canvas().height, canvas().dataset.frames]).toEqual([...backing, '1']);
 });
 
 test('bubble click opens that approval', () => {
@@ -160,6 +176,57 @@ test('loop sleeps after 2 s without movement and wakes on a state change', () =>
   view = { ...view, office: { ...view.office, sessions: [root] } };
   rerender(element());
   expect(frames.size).toBe(1);
+});
+
+test('sleeping loop wakes at the lounge and wander deadlines and clears its timer when hidden or unmounted', () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  const idle = { ...root, status: 'idle' as const, pending: [] };
+  view.office.sessions = [{ ...root, pending: [] }];
+  const { rerender, unmount } = mount();
+  const pass = (ms: number) => {
+    act(() => { vi.advanceTimersByTime(ms); });
+    advance(performance.now());
+  };
+  const animate = (ms: number) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += 50) pass(50);
+  };
+  const animateUntilSleep = () => {
+    for (let i = 0; i < 300 && frames.size; i++) pass(50);
+  };
+  advance(0);
+  animate(8_000);
+  view = { ...view, office: { ...view.office, sessions: [idle] } };
+  rerender(element());
+  animate(2_150);
+  expect(frames.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(1);
+  act(() => { vi.advanceTimersByTime(849); });
+  expect(frames.size).toBe(0);
+  act(() => { vi.advanceTimersByTime(1); });
+  expect(frames.size).toBe(1);
+  advance(performance.now());
+  animateUntilSleep();
+  expect(frames.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(1);
+
+  const beforeWander = canvas().dataset.frames;
+  act(() => { vi.advanceTimersToNextTimer(); });
+  expect(frames.size).toBe(1);
+  advance(performance.now());
+  expect(canvas().dataset.frames).not.toBe(beforeWander);
+  animateUntilSleep();
+  expect(frames.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(1);
+
+  visibility = 'hidden';
+  act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  expect(vi.getTimerCount()).toBe(0);
+  visibility = 'visible';
+  act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  animate(2_150);
+  expect(vi.getTimerCount()).toBe(1);
+  unmount();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 test('hidden action list has one button per actor', () => {

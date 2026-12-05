@@ -19,7 +19,10 @@ export interface ActorView {
 
 const tileSize = 16;
 const stepMs = 50;
-const stepPixels = 3 * tileSize * stepMs / 1000;
+const maxCatchUpMs = 1000;
+const maxLeavingActors = 16;
+const loungeDelayMs = 3000;
+const pixelsPerMs = 3 * tileSize / 1000;
 const walkFrames = {
   down: ['walkDown0', 'walkDown1'], up: ['walkUp0', 'walkUp1'],
   left: ['walkSide0', 'walkSide1'], right: ['walkSide0', 'walkSide1'],
@@ -87,9 +90,10 @@ interface SimActor {
   y: number;
   facing: ActorView['facing'];
   leaving: boolean;
-  deskId: string | null;
-  home: Point | undefined;
+  seat: Seat;
+  home: Point;
   lounge: Point | undefined;
+  enteredAt: number;
   idleSince: number;
   wanderAt: number | undefined;
   target: Point | undefined;
@@ -103,14 +107,23 @@ function moving(state: SimActor): boolean {
   return state.next !== undefined || state.path.length > 0;
 }
 
-function typing(state: SimActor): boolean {
-  return state.actor.mood === 'work' && !state.leaving && state.deskId !== null && same(state.tile, state.home);
+function seated(state: SimActor): boolean {
+  return !state.leaving && state.seat.kind === 'desk' && !moving(state) && same(state.tile, state.home);
 }
 
-function frameFor(state: SimActor): CharFrame {
-  if (moving(state)) return walkFrames[state.facing][Math.floor(state.walkMs / 150) % 2];
+function typing(state: SimActor): boolean {
+  return state.actor.mood === 'work' && seated(state);
+}
+
+function direction(from: Point, to: Point): ActorView['facing'] {
+  if (from.x !== to.x) return from.x < to.x ? 'right' : 'left';
+  return from.y < to.y ? 'down' : 'up';
+}
+
+function frameFor(state: SimActor, facing: ActorView['facing']): CharFrame {
+  if (moving(state)) return walkFrames[facing][Math.floor(state.walkMs / 150) % 2];
   if (typing(state)) return Math.floor(state.typingMs / 250) % 2 === 0 ? 'type0' : 'type1';
-  return 'idle';
+  return seated(state) ? 'type0' : 'idle';
 }
 
 export class OfficeSim {
@@ -165,9 +178,16 @@ export class OfficeSim {
       reserved.add(key(tile));
     };
 
+    for (const [id, state] of this.actors) {
+      const seat = this.seats.get(id);
+      const keepsHome = seat?.kind === 'standing' ||
+        (seat?.kind === 'beside' && state.seat.kind === 'beside' && seat.deskId === state.seat.deskId);
+      if (keepsHome && free(state.home)) reserve(id, state.home);
+    }
+
     const unplaced: string[] = [];
     for (const [id, seat] of this.seats) {
-      if (seat.kind !== 'standing') continue;
+      if (seat.kind !== 'standing' || homes.has(id)) continue;
       const tile = this.standingTiles[seat.index];
       if (free(tile)) reserve(id, tile);
       else unplaced.push(id);
@@ -180,40 +200,49 @@ export class OfficeSim {
       }
     }
     for (const [id, seat] of this.seats) {
-      if (seat.kind === 'standing') continue;
+      if (seat.kind === 'standing' || homes.has(id)) continue;
       const desk = this.desks.get(seat.deskId)!;
       const home = seat.kind === 'desk' ? desk.seat : neighbors(desk.seat).find(free) ?? this.standingTiles.find(free);
       if (home) reserve(id, home);
     }
 
+    const departures: string[] = [];
     for (const [id, state] of this.actors) {
       if (homes.has(id)) continue;
+      if (!state.next && same(state.tile, this.floor.door)) {
+        this.actors.delete(id);
+        continue;
+      }
       state.leaving = true;
       state.lounge = undefined;
       this.route(state, this.floor.door);
+      departures.push(id);
     }
+    for (let i = 0; i < departures.length - maxLeavingActors; i++) this.actors.delete(departures[i]);
+
+    const updatedAt = this.now + this.remainder;
     for (const [id, actor] of active) {
       // On a full floor, wait for a destination before admitting another actor.
       const home = homes.get(id);
       if (!home) continue;
+      const seat = this.seats.get(id)!;
       let state = this.actors.get(id);
       if (!state) {
         const tile = this.floor.door;
         state = {
           actor, tile, x: tile.x * tileSize, y: tile.y * tileSize, facing: 'up', leaving: false,
-          deskId: null, home, lounge: undefined, idleSince: this.now, wanderAt: undefined,
+          seat, home, lounge: undefined, enteredAt: updatedAt, idleSince: updatedAt, wanderAt: undefined,
           target: undefined, next: undefined, path: [], walkMs: 0, typingMs: 0,
         };
         this.actors.set(id, state);
       }
       if (state.leaving || actor.mood !== state.actor.mood) {
-        state.idleSince = this.now;
+        state.idleSince = updatedAt;
         state.wanderAt = undefined;
         state.lounge = undefined;
         state.typingMs = 0;
       }
-      const seat = this.seats.get(id);
-      state.deskId = seat && seat.kind !== 'standing' ? seat.deskId : null;
+      state.seat = seat;
       state.actor = actor;
       state.home = home;
       state.leaving = false;
@@ -222,7 +251,7 @@ export class OfficeSim {
   }
 
   tick(ms: number): boolean {
-    if (Number.isFinite(ms) && ms > 0) this.remainder += ms;
+    if (Number.isFinite(ms) && ms > 0) this.remainder += Math.min(ms, maxCatchUpMs);
     let changed = false;
     while (this.remainder >= stepMs) {
       this.remainder -= stepMs;
@@ -233,12 +262,47 @@ export class OfficeSim {
       (!state.leaving && (state.actor.mood === 'approval' || typing(state))));
   }
 
+  nextEventIn(): number | null {
+    let occupied = 0;
+    let loungeAt = Infinity;
+    let wanderAt = Infinity;
+    for (const state of this.actors.values()) {
+      if (state.leaving || state.actor.mood !== 'idle') continue;
+      if (state.lounge) {
+        occupied++;
+        wanderAt = Math.min(wanderAt, state.wanderAt ?? Infinity);
+      } else {
+        loungeAt = Math.min(loungeAt, state.idleSince + loungeDelayMs);
+      }
+    }
+    const next = Math.min(wanderAt, occupied < this.loungeTiles.length ? loungeAt : Infinity);
+    if (!Number.isFinite(next)) return null;
+    const delay = Math.max(stepMs, Math.ceil((next - this.now) / stepMs) * stepMs);
+    return delay - this.remainder;
+  }
+
+  /** Skip steps with no changes after tick reports that the floor is still. */
+  tickWhileStill(ms: number): boolean {
+    if (!Number.isFinite(ms) || ms <= 0) return this.tick(0);
+    const elapsed = ms + this.remainder;
+    const event = this.nextEventIn();
+    const beforeEvent = event === null ? Infinity : event + this.remainder - stepMs;
+    const skipped = Math.min(Math.floor(elapsed / stepMs) * stepMs, beforeEvent);
+    this.now += skipped;
+    this.remainder = 0;
+    return this.tick(elapsed - skipped);
+  }
+
   view(): ActorView[] {
-    return [...this.actors.values()].map(state => ({
-      id: state.actor.id, x: state.x, y: state.y, facing: state.facing,
-      frame: frameFor(state),
-      mood: state.actor.mood, leaving: state.leaving, appearance: state.actor.appearance, deskId: state.deskId,
-    }));
+    return [...this.actors.values()].map(state => {
+      const next = state.next ?? state.path[0];
+      const facing = next ? direction(state.tile, next) : seated(state) ? 'up' : state.facing;
+      return {
+        id: state.actor.id, x: state.x, y: state.y, facing, frame: frameFor(state, facing),
+        mood: state.actor.mood, leaving: state.leaving, appearance: state.actor.appearance,
+        deskId: state.seat.kind === 'standing' ? null : state.seat.deskId,
+      };
+    });
   }
 
   private route(state: SimActor, target: Point, blocked?: Set<string>): void {
@@ -257,11 +321,15 @@ export class OfficeSim {
 
     for (const [id, state] of this.actors) {
       if (!state.leaving && state.actor.mood === 'idle') this.rest(state, loungeTaken);
+      const elapsed = Math.min(stepMs, this.now - state.enteredAt);
       if (moving(state)) {
-        this.walk(state);
+        this.walk(state, elapsed);
         changed = true;
       } else if (typing(state)) {
-        state.typingMs += stepMs;
+        state.typingMs += elapsed;
+      }
+      if (state.lounge && !moving(state)) {
+        state.wanderAt ??= this.now + 4000 + this.random() * 4000;
       }
       if (state.leaving && !moving(state) && same(state.tile, this.floor.door)) {
         this.actors.delete(id);
@@ -272,13 +340,11 @@ export class OfficeSim {
   }
 
   private rest(state: SimActor, taken: Set<string>): void {
-    if (this.now - state.idleSince < 3000) return;
+    if (this.now - state.idleSince < loungeDelayMs) return;
     let options = this.loungeTiles;
     let blocked: Set<string> | undefined;
     if (state.lounge) {
-      if (moving(state)) return;
-      state.wanderAt ??= this.now + 4000 + this.random() * 4000;
-      if (this.now < state.wanderAt) return;
+      if (state.wanderAt === undefined || this.now < state.wanderAt) return;
       state.wanderAt = undefined;
       blocked = new Set([...this.outsideLounge, ...taken]);
       options = search(this.floor, [state.tile], blocked).points;
@@ -292,9 +358,9 @@ export class OfficeSim {
     this.route(state, target, blocked);
   }
 
-  private walk(state: SimActor): void {
-    let remaining = stepPixels;
-    state.walkMs += stepMs;
+  private walk(state: SimActor, ms: number): void {
+    let remaining = ms * pixelsPerMs;
+    state.walkMs += ms;
     while (remaining > 0) {
       state.next ??= state.path.shift();
       if (!state.next) break;
@@ -303,7 +369,7 @@ export class OfficeSim {
       const dx = x - state.x;
       const dy = y - state.y;
       const distance = Math.abs(dx) + Math.abs(dy);
-      state.facing = dx > 0 ? 'right' : dx < 0 ? 'left' : dy > 0 ? 'down' : 'up';
+      state.facing = direction(state.tile, state.next);
       if (distance > remaining + 1e-8) {
         state.x += Math.sign(dx) * remaining;
         state.y += Math.sign(dy) * remaining;
@@ -318,7 +384,6 @@ export class OfficeSim {
     if (!moving(state)) {
       state.walkMs = 0;
       state.typingMs = 0;
-      if (typing(state)) state.facing = 'up';
     }
   }
 }

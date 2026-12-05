@@ -4,33 +4,37 @@ import type { Provider } from '@shared/types';
 import { useT } from '../../i18n';
 import { useDockView, usePanelVisible } from '../../layout/DockContext';
 import { deriveActors, type OfficeActor } from '../../office/actors';
-import { parseAtlas } from '../../office/atlas';
+import { parseAtlas, type AtlasDef } from '../../office/atlas';
 import atlasJson from '../../office/assets/atlas.json';
 import { floorTemplate, type FloorMap } from '../../office/floor';
 import { drawScene, hitTest } from '../../office/render';
 import { OfficeSim, type ActorView } from '../../office/sim';
 import { providerName } from '../SessionGrid';
 
-const def = parseAtlas(atlasJson);
 const atlasUrl = new URL('../../office/assets/atlas.png', import.meta.url).href;
-const appearances = Object.keys(def.characters);
+const tile = atlasJson.tile;
+const appearances = Object.keys(atlasJson.characters);
 const providers = Object.keys(providerName) as Provider[];
 const stillMs = 2000;
 
 let image: HTMLImageElement | undefined;
-let loaded = false;
+let loadedAtlas: { image: HTMLImageElement; def: AtlasDef } | undefined;
 
 function useAtlas() {
-  const [atlas, setAtlas] = useState(loaded ? image : undefined);
+  const [atlas, setAtlas] = useState(loadedAtlas);
   useEffect(() => {
     if (!image) {
-      image = new Image();
-      image.addEventListener('load', () => { loaded = true; }, { once: true });
-      image.src = atlasUrl;
+      const pending = new Image();
+      image = pending;
+      pending.addEventListener('load', () => {
+        const def = parseAtlas(atlasJson, { width: pending.naturalWidth, height: pending.naturalHeight });
+        loadedAtlas = { image: pending, def };
+      }, { once: true });
+      pending.src = atlasUrl;
     }
     const current = image;
-    const ready = () => setAtlas(current);
-    if (loaded) ready();
+    const ready = () => setAtlas(loadedAtlas);
+    if (loadedAtlas) ready();
     else current.addEventListener('load', ready, { once: true });
     return () => current.removeEventListener('load', ready);
   }, []);
@@ -43,19 +47,19 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
   const canvas = useRef<HTMLCanvasElement>(null);
   const drawnActors = useRef<ActorView[]>([]);
   const hover = useRef<string | null>(null);
-  const wake = useRef(() => {});
+  const wake = useRef((update?: () => void) => update?.());
   const frames = useRef(0);
   const sim = useMemo(() => new OfficeSim(floor, 1), [floor, floorId]);
   const [surface, setSurface] = useState({ scale: 1, dpr: 1 });
   const { scale, dpr } = surface;
-  const width = floor.cols * def.tile * scale;
-  const height = floor.rows * def.tile * scale;
+  const width = floor.cols * tile * scale;
+  const height = floor.rows * tile * scale;
 
   useLayoutEffect(() => {
     const element = viewport.current!;
     const measure = () => {
-      const scale = Math.max(1, Math.floor(Math.min(element.clientWidth / (floor.cols * def.tile),
-        element.clientHeight / (floor.rows * def.tile))));
+      const fit = Math.min(element.clientWidth / (floor.cols * tile), element.clientHeight / (floor.rows * tile));
+      const scale = fit >= 2 ? Math.floor(fit) : Math.max(1, Math.floor(fit * 4) / 4);
       const dpr = window.devicePixelRatio || 1;
       setSurface(previous => previous.scale === scale && previous.dpr === dpr ? previous : { scale, dpr });
     };
@@ -77,12 +81,13 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
     const context = element.getContext('2d');
     if (!context) return;
     const ctx = context;
-    const sprites = { image: atlas, def };
+    const sprites = atlas;
     let frameRequest: number | undefined;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let lastTime: number | undefined;
     let lastMotion: number | undefined;
     let dirty = true;
+    let sleeping = false;
     const canDraw = () => document.visibilityState !== 'hidden';
 
     function schedule() {
@@ -92,38 +97,50 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
     function draw(time: number) {
       frameRequest = undefined;
       if (!canDraw()) return;
-      const moving = sim.tick(Math.max(0, time - (lastTime ?? time)));
-      lastTime = time;
+      const moving = advanceTime(time);
       if (moving || dirty || lastMotion === undefined) lastMotion = time;
       if (moving || dirty) {
-        ctx.setTransform(element.width / width, 0, 0, element.height / height, 0, 0);
         drawnActors.current = sim.view();
         drawScene(ctx, sprites, floor, drawnActors.current,
-          { scale, frame: frames.current, hoverId: hover.current });
+          { scale: scale * dpr, frame: frames.current, hoverId: hover.current });
         element.dataset.frames = String(++frames.current);
         dirty = false;
       }
       if (time - lastMotion < stillMs) schedule();
-      // Idle agents can start a lounge walk while the canvas is asleep.
-      else if (drawnActors.current.some(actor => actor.mood === 'idle' && !actor.leaving)) {
-        idleTimer = setTimeout(checkForMovement, 1000);
-      }
+      else sleep();
     }
 
-    function checkForMovement() {
+    function advanceTime(time: number) {
+      const elapsed = Math.max(0, time - (lastTime ?? time));
+      lastTime = Math.max(lastTime ?? time, time);
+      return sleeping ? sim.tickWhileStill(elapsed) : sim.tick(elapsed);
+    }
+
+    function sleep() {
+      sleeping = true;
+      const delay = sim.nextEventIn();
+      if (delay === null) return;
+      const now = performance.now();
+      const sinceLastFrame = Math.max(0, now - (lastTime ?? now));
+      idleTimer = setTimeout(wakeForEvent, Math.max(0, Math.ceil(delay - sinceLastFrame)));
+    }
+
+    function wakeForEvent() {
       idleTimer = undefined;
       if (!canDraw()) return;
-      const now = performance.now();
-      const moving = sim.tick(Math.max(0, now - (lastTime ?? now)));
-      lastTime = now;
-      if (moving) resume();
-      else idleTimer = setTimeout(checkForMovement, 1000);
+      if (advanceTime(performance.now())) {
+        sleeping = false;
+        dirty = true;
+        schedule();
+      } else sleep();
     }
 
-    function resume() {
-      if (frameRequest === undefined) lastTime = undefined;
+    function resume(update?: () => void) {
+      if (canDraw() && lastTime !== undefined && (sleeping || update)) advanceTime(performance.now());
+      update?.();
       clearTimeout(idleTimer);
       idleTimer = undefined;
+      sleeping = false;
       dirty = true;
       schedule();
     }
@@ -132,6 +149,7 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
       if (frameRequest !== undefined) cancelAnimationFrame(frameRequest);
       clearTimeout(idleTimer);
       frameRequest = idleTimer = lastTime = undefined;
+      sleeping = false;
     }
 
     function visibilityChanged() { if (canDraw()) resume(); else pause(); }
@@ -141,14 +159,13 @@ function useOfficeCanvas(floor: FloorMap, floorId: string | null, actors: Office
     resume();
     return () => {
       pause();
-      wake.current = () => {};
+      wake.current = update => update?.();
       document.removeEventListener('visibilitychange', visibilityChanged);
     };
-  }, [atlas, floor, height, scale, sim, visible, width, dpr]);
+  }, [atlas, floor, scale, sim, visible, dpr]);
 
   useEffect(() => {
-    sim.update(actors);
-    wake.current();
+    wake.current(() => sim.update(actors));
   }, [actors, sim]);
 
   return { viewport, canvas, drawnActors, hover, wake, scale, dpr, width, height };
@@ -192,13 +209,13 @@ export function OfficePanel() {
   function showActor(actor: OfficeActor, trigger: HTMLElement) {
     const shown = scene.drawnActors.current.find(item => item.id === actor.id && !item.leaving);
     previousFocus.current = trigger;
-    setSelection({ actorId: actor.id, x: (shown?.x ?? 0) + def.tile / 2, y: shown?.y ?? def.tile });
+    setSelection({ actorId: actor.id, x: (shown?.x ?? 0) + tile / 2, y: shown?.y ?? tile });
   }
 
   function hit(event: MouseEvent<HTMLCanvasElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
-    return hitTest(floor, scene.drawnActors.current, (event.clientX - rect.left) * scene.width / rect.width,
-      (event.clientY - rect.top) * scene.height / rect.height, scene.scale);
+    return hitTest(floor, scene.drawnActors.current, (event.clientX - rect.left) * event.currentTarget.width / rect.width,
+      (event.clientY - rect.top) * event.currentTarget.height / rect.height, scene.scale * scene.dpr);
   }
 
   function clickCanvas(event: MouseEvent<HTMLCanvasElement>) {
@@ -215,12 +232,12 @@ export function OfficePanel() {
     const desk = target && floor.desks.find(desk => desk.id === target.deskId);
     if (!desk) { setSelection(null); return; }
     const seated = scene.drawnActors.current.find(item => item.deskId === desk.id && !item.leaving &&
-      item.x === desk.seat.x * def.tile && item.y === desk.seat.y * def.tile);
+      item.x === desk.seat.x * tile && item.y === desk.seat.y * tile);
     const occupant = actors.find(actor => actor.id === seated?.id);
     if (occupant) showActor(occupant, event.currentTarget);
     else {
       previousFocus.current = event.currentTarget;
-      setSelection({ deskId: desk.id, x: (desk.x + 1) * def.tile, y: desk.y * def.tile });
+      setSelection({ deskId: desk.id, x: (desk.x + 1) * tile, y: desk.y * tile });
     }
   }
 
@@ -255,8 +272,8 @@ export function OfficePanel() {
       {selection && drawerOpen && <section className="office-drawer" ref={drawer} role="dialog" aria-labelledby={heading}
         tabIndex={-1} style={{
           left: `clamp(0px, ${selection.x * scene.scale}px - 110px, 100% - 220px)`,
-          ...(selection.y * scene.scale < scene.height / 2 ? { top: (selection.y + def.tile) * scene.scale }
-            : { bottom: scene.height - (selection.y - def.tile) * scene.scale }),
+          ...(selection.y * scene.scale < scene.height / 2 ? { top: (selection.y + tile) * scene.scale }
+            : { bottom: scene.height - (selection.y - tile) * scene.scale }),
         }} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); closeDrawer(); } }}>
         <header><strong id={heading}>{actor?.label ?? deskLabel}</strong>
           <button type="button" className="btn" aria-label={t('terminal.close')} onClick={closeDrawer}>×</button></header>

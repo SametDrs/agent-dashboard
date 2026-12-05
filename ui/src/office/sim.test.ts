@@ -21,6 +21,12 @@ function distance(a: { x: number; y: number }, b: { x: number; y: number }) {
   return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 }
 
+function runFor(sim: OfficeSim, ms: number) {
+  let moving = false;
+  for (let elapsed = 0; elapsed < ms; elapsed += 50) moving = sim.tick(Math.min(50, ms - elapsed));
+  return moving;
+}
+
 describe('findPath', () => {
   it('returns the shortest path and null when walled off', () => {
     const tiles: TileKind[] = [
@@ -43,6 +49,91 @@ describe('findPath', () => {
 });
 
 describe('OfficeSim', () => {
+  it('drops catch-up beyond one second and gives a new actor only time since its update', () => {
+    const sim = new OfficeSim(floor, 1);
+    const first = actor('first', { mood: 'error' });
+    const second = actor('second', { mood: 'error' });
+    const reference = new OfficeSim(floor, 1);
+    sim.update([first]);
+    reference.update([first]);
+    sim.tick(300_000);
+    reference.tick(1_000);
+    expect(sim.view()).toEqual(reference.view());
+    sim.tick(0);
+    expect(sim.view()).toEqual(reference.view());
+
+    sim.tick(40);
+    sim.update([first, second]);
+    sim.tick(10);
+    expect(distance(sim.view()[1], pixels(floor.door))).toBeCloseTo(0.48);
+    sim.tick(0);
+    expect(distance(sim.view()[1], pixels(floor.door))).toBeCloseTo(0.48);
+  });
+
+  it('faces the first route step before ticking', () => {
+    const corridor: FloorMap = {
+      cols: 2, rows: 1, tiles: ['floor', 'floor'], desks: [], furniture: [],
+      door: { x: 0, y: 0 }, waiting: [{ x: 1, y: 0 }], lounge: [],
+    };
+    const sim = new OfficeSim(corridor, 1);
+    sim.update([actor('standing')]);
+    expect(sim.view()[0]).toMatchObject({ facing: 'right', frame: 'walkSide0' });
+  });
+
+  it('reports the next lounge trip and wander while the floor is still', () => {
+    const corridor: FloorMap = {
+      cols: 4, rows: 1, tiles: ['floor', 'floor', 'floor', 'floor'], desks: [], furniture: [],
+      door: { x: 0, y: 0 }, waiting: [{ x: 1, y: 0 }], lounge: [{ x: 2, y: 0 }, { x: 3, y: 0 }],
+    };
+    const sim = new OfficeSim(corridor, 1);
+    expect(sim.nextEventIn()).toBeNull();
+    sim.update([actor('idle', { mood: 'idle' })]);
+    expect(runFor(sim, 2_025)).toBe(false);
+    expect(sim.nextEventIn()).toBe(975);
+    expect(sim.tick(975)).toBe(true);
+    expect(runFor(sim, 1_000)).toBe(false);
+    const delay = sim.nextEventIn()!;
+    expect(delay).toBeGreaterThanOrEqual(3_000);
+    expect(delay).toBeLessThanOrEqual(8_000);
+    expect(sim.tickWhileStill(delay - 1)).toBe(false);
+    expect(sim.nextEventIn()).toBe(1);
+    expect(sim.tickWhileStill(1)).toBe(true);
+  });
+
+  it.each([5, 6])('keeps %i native actors on their tiles when a newcomer wants the same spot', count => {
+    const corridor: FloorMap = {
+      cols: 5, rows: 2,
+      tiles: ['floor', 'floor', 'blocked', 'blocked', 'floor', 'floor', 'floor', 'floor', 'floor', 'floor'],
+      desks: [{ ...desk, x: 2, y: 0, seat: { x: 2, y: 1 } }], furniture: [],
+      door: { x: 0, y: 0 }, waiting: [{ x: 3, y: 1 }], lounge: [],
+    };
+    const sim = new OfficeSim(corridor, 1);
+    const parent = actor('parent');
+    const children = ['a', 'b', 'c', 'd', 'e', 'f'].slice(0, count)
+      .map(id => actor(id, { kind: 'native', parentId: parent.id }));
+    sim.update([parent, ...children]);
+    runFor(sim, 4_000);
+    const before = sim.view();
+    expect(before.find(view => view.id === 'a')).toMatchObject({ x: 48, y: 16, leaving: false });
+
+    sim.update([parent, ...children, actor('new')]);
+    runFor(sim, 4_000);
+    expect(sim.view().filter(view => view.id !== 'new')).toEqual(before);
+    const newcomer = sim.view().find(view => view.id === 'new');
+    if (count === 5) expect(newcomer).toMatchObject({ x: 0, y: 16, leaving: false });
+    else expect(newcomer).toBeUndefined();
+  });
+
+  it('bounds departures during update churn without ticks', () => {
+    const sim = new OfficeSim(floor, 1);
+    sim.update(Array.from({ length: 40 }, (_, i) => actor(`original-${i}`)));
+    runFor(sim, 10_000);
+    for (let i = 0; i < 1_000; i++) sim.update([actor(`new-${i}`)]);
+    expect(sim.view().filter(view => !view.leaving).map(view => view.id)).toEqual(['new-999']);
+    expect(sim.view().filter(view => view.leaving).map(view => view.id)).toEqual(
+      Array.from({ length: 16 }, (_, i) => `original-${i + 24}`));
+  });
+
   it('new actor walks from door to its desk and sits', () => {
     const sim = new OfficeSim(floor, 1);
     sim.update([actor('root')]);
@@ -53,7 +144,7 @@ describe('OfficeSim', () => {
     expect(sim.view()[0]).toMatchObject({ facing: 'up', frame: 'walkUp0' });
 
     const travelMs = Math.ceil((findPath(floor, floor.door, desk.seat)!.length - 1) / 3 * 20) * 50;
-    expect(sim.tick(travelMs - 100)).toBe(true);
+    expect(runFor(sim, travelMs - 100)).toBe(true);
     expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), deskId: desk.id, frame: 'type0' });
     expect(sim.tick(250)).toBe(true);
     expect(sim.view()[0].frame).toBe('type1');
@@ -62,16 +153,16 @@ describe('OfficeSim', () => {
   it('idle actor goes to the lounge after 3 s', () => {
     const sim = new OfficeSim(floor, 1);
     sim.update([actor('root')]);
-    sim.tick(10_000);
+    runFor(sim, 10_000);
 
     const idle = actor('root', { mood: 'idle' });
     sim.update([idle]);
-    expect(sim.tick(2_000)).toBe(false);
+    expect(runFor(sim, 2_000)).toBe(false);
     sim.update([idle]);
     expect(sim.tick(950)).toBe(false);
-    expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), frame: 'idle' });
+    expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), frame: 'type0' });
     expect(sim.tick(100)).toBe(true);
-    sim.tick(10_000);
+    runFor(sim, 10_000);
     const { x, y } = sim.view()[0];
     expect(floor.lounge.map(pixels)).toContainEqual({ x, y });
   });
@@ -79,13 +170,13 @@ describe('OfficeSim', () => {
   it('removed actor walks to the door and disappears', () => {
     const sim = new OfficeSim(floor, 1);
     sim.update([actor('root', { mood: 'error' })]);
-    sim.tick(10_000);
+    runFor(sim, 10_000);
     sim.update([]);
 
     expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), leaving: true });
     expect(sim.tick(100)).toBe(true);
     expect(distance(sim.view()[0], pixels(desk.seat))).toBeCloseTo(3 * 16 / 10);
-    sim.tick(10_000);
+    runFor(sim, 10_000);
     expect(sim.view()).toEqual([]);
     expect(sim.tick(50)).toBe(false);
   });
@@ -105,7 +196,7 @@ describe('OfficeSim', () => {
   it('returning id reuses the leaving actor', () => {
     const sim = new OfficeSim(floor, 1);
     sim.update([actor('root')]);
-    sim.tick(10_000);
+    runFor(sim, 10_000);
     sim.update([]);
     sim.tick(500);
     const position = sim.view()[0];
@@ -114,8 +205,8 @@ describe('OfficeSim', () => {
     expect(sim.view()).toEqual([expect.objectContaining({ id: 'root', x: position.x, y: position.y, leaving: false })]);
     sim.tick(100);
     expect(distance(position, sim.view()[0])).toBeLessThanOrEqual(16);
-    sim.tick(10_000);
-    expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), frame: 'idle' });
+    runFor(sim, 10_000);
+    expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), frame: 'type0' });
   });
 
   it('standing actors never share a tile, including when the waiting area overflows', () => {
@@ -123,7 +214,7 @@ describe('OfficeSim', () => {
     const sim = new OfficeSim(crowded, 1);
     const actors = Array.from({ length: 8 }, (_, i) => actor(`root-${i}`, { mood: 'error' }));
     sim.update(actors);
-    sim.tick(20_000);
+    runFor(sim, 20_000);
 
     const views = sim.view();
     expect(views).toHaveLength(actors.length);
@@ -142,7 +233,7 @@ describe('OfficeSim', () => {
 
     const repeat = new OfficeSim(crowded, 999);
     repeat.update(actors);
-    repeat.tick(20_000);
+    runFor(repeat, 20_000);
     expect(repeat.view()).toEqual(views);
   });
 
@@ -154,11 +245,11 @@ describe('OfficeSim', () => {
     const sim = new OfficeSim(corridor, 1);
     const actors = Array.from({ length: 4 }, (_, i) => actor(`root-${i}`, { mood: 'error' }));
     sim.update(actors);
-    sim.tick(2000);
+    runFor(sim, 2_000);
     expect(sim.view()).toHaveLength(3);
 
     sim.update(actors.slice(1));
-    sim.tick(2000);
+    runFor(sim, 2_000);
     expect(sim.view().map(({ id, x }) => [id, x])).toEqual([['root-1', 32], ['root-2', 48], ['root-3', 16]]);
   });
 
@@ -169,7 +260,7 @@ describe('OfficeSim', () => {
       actor('native-a', { kind: 'native', parentId: 'parent' }),
       actor('native-b', { kind: 'native', parentId: 'parent' }),
     ]);
-    sim.tick(10_000);
+    runFor(sim, 10_000);
     const [parent, ...children] = sim.view();
     expect(parent).toMatchObject(pixels(desk.seat));
     for (const child of children) {
@@ -183,13 +274,13 @@ describe('OfficeSim', () => {
     const sim = new OfficeSim(floor, 1);
     expect(sim.tick(50)).toBe(false);
     sim.update([actor('root', { mood: 'error' })]);
-    sim.tick(10_000);
+    runFor(sim, 10_000);
     expect(sim.tick(50)).toBe(false);
-    expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), frame: 'idle' });
+    expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), frame: 'type0' });
 
     sim.update([actor('root', { mood: 'approval' })]);
     expect(sim.tick(50)).toBe(true);
-    expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), mood: 'approval', frame: 'idle' });
+    expect(sim.view()[0]).toMatchObject({ ...pixels(desk.seat), mood: 'approval', frame: 'type0' });
   });
 
   it('same seed gives the same wander path with different tick batches', () => {

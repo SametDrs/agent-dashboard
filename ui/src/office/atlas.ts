@@ -44,21 +44,21 @@ function integerAtLeast(value: unknown, min: number): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= min;
 }
 
-function readRect(value: unknown, path: string, imageSize?: ImageSize): Rect {
+function readRect(value: unknown, path: string, imageSize: ImageSize): Rect {
   const { x, y, w, h } = readRecord(value, path);
   if (!integerAtLeast(x, 0) || !integerAtLeast(y, 0) || !integerAtLeast(w, 1) || !integerAtLeast(h, 1)) {
     throw new Error(`Invalid atlas rectangle at ${path}`);
   }
-  if (imageSize && (x + w > imageSize.width || y + h > imageSize.height)) {
+  if (x + w > imageSize.width || y + h > imageSize.height) {
     throw new Error(`Atlas rectangle exceeds image bounds at ${path}`);
   }
   return { x, y, w, h };
 }
 
-export function parseAtlas(json: unknown, imageSize?: ImageSize): AtlasDef {
+export function parseAtlas(json: unknown, imageSize: ImageSize): AtlasDef {
   const { version, tile, sprites, characters } = readRecord(json, 'atlas');
   if (version !== 1 || tile !== 16) throw new Error('Expected office atlas version 1 with 16 px tiles');
-  if (imageSize && (!integerAtLeast(imageSize.width, 1) || !integerAtLeast(imageSize.height, 1))) {
+  if (!imageSize || !integerAtLeast(imageSize.width, 1) || !integerAtLeast(imageSize.height, 1)) {
     throw new Error('Invalid office atlas image dimensions');
   }
 
@@ -77,10 +77,8 @@ export function parseAtlas(json: unknown, imageSize?: ImageSize): AtlasDef {
       const path = `characters.${key}`;
       const frames = readRecord(value, path);
       requireKeys(frames, path, charFrames);
-      if (imageSize) {
-        for (const [frame, value] of Object.entries(frames)) {
-          if (!charFrames.some(required => required === frame)) readRect(value, `${path}.${frame}`, imageSize);
-        }
+      for (const [frame, value] of Object.entries(frames)) {
+        if (!charFrames.some(required => required === frame)) readRect(value, `${path}.${frame}`, imageSize);
       }
       const rects = charFrames.map(frame => {
         const rect = readRect(frames[frame], `${path}.${frame}`, imageSize);

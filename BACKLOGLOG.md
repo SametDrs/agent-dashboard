@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 7 fix round 1 (Task 3 review + office shots)
+
+- `sim.ts`: catch-up capped at 1 s, new actors start fresh, occupants keep their tiles, leaving actors capped at 16, initial facing from the path; `OfficeSim.nextEventIn()` + panel wake-up timer for scheduled idle moves; `parseAtlas` image size required; scale = integer from 2x, quarter steps below (1.75x at 1400x900); seated actors drawn on the chair facing the monitor. Writer Codex Sol high.
+- Tests: focused vitest 244 passed; `tsc -b` clean; shots `office` re-checked.
+- Task 4 review (Astra medium): 1 high (atlas load failure blanks the canvas for good), 11 medium, 4 low. Fixed together with Task 5.
+
 ## 2026-12-05 — Phase 7 Task 4: office panel (+ Task 2 review fixes)
 
 - Writer Codex Sol high; review Codex Astra medium in parallel with the fix round. Manager fixed the `office` shots scene (role name `Reviewer` clashed with the default `reviewer` role → `Summarizer`).

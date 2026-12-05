@@ -7,11 +7,17 @@ const bubbleLift = 29;
 const bubbleBob = 2;
 
 function body(actor: ActorView): Rect {
-  return { x: Math.round(actor.x), y: Math.round(actor.y) - tile, w: tile, h: 2 * tile };
+  return { x: actor.x, y: actor.y - tile, w: tile, h: 2 * tile };
 }
 
 function bubble(actor: ActorView): Rect {
-  return { x: Math.round(actor.x), y: Math.round(actor.y) - bubbleLift, w: tile, h: tile + bubbleBob };
+  return { x: actor.x, y: actor.y - bubbleLift, w: tile, h: tile + bubbleBob };
+}
+
+function backingRect({ x, y, w, h }: Rect, scale: number): Rect {
+  const left = Math.round(x * scale);
+  const top = Math.round(y * scale);
+  return { x: left, y: top, w: Math.round((x + w) * scale) - left, h: Math.round((y + h) * scale) - top };
 }
 
 function byDepth(a: ActorView, b: ActorView): number { return a.y - b.y; }
@@ -21,16 +27,16 @@ export function drawScene(ctx: CanvasRenderingContext2D, atlas: { image: CanvasI
   const { scale, frame, hoverId } = opts;
   const { sprites, characters } = atlas.def;
   ctx.imageSmoothingEnabled = false;
-  ctx.clearRect(0, 0, floor.cols * tile * scale, floor.rows * tile * scale);
+  ctx.clearRect(0, 0, Math.round(floor.cols * tile * scale), Math.round(floor.rows * tile * scale));
 
   function sprite(rect: Rect, x: number, y: number, flip = false) {
+    const dest = backingRect({ x, y, w: rect.w, h: rect.h }, scale);
     if (flip) {
       ctx.save();
-      ctx.translate((x + rect.w) * scale, 0);
+      ctx.translate(dest.x + dest.w, 0);
       ctx.scale(-1, 1);
-      x = 0;
     }
-    ctx.drawImage(atlas.image, rect.x, rect.y, rect.w, rect.h, x * scale, y * scale, rect.w * scale, rect.h * scale);
+    ctx.drawImage(atlas.image, rect.x, rect.y, rect.w, rect.h, flip ? 0 : dest.x, dest.y, dest.w, dest.h);
     if (flip) ctx.restore();
   }
 
@@ -40,14 +46,15 @@ export function drawScene(ctx: CanvasRenderingContext2D, atlas: { image: CanvasI
   const activeDesks = new Set(actors.filter(actor => actor.deskId && !actor.leaving &&
     (actor.mood === 'work' || actor.mood === 'approval')).map(actor => actor.deskId));
   for (const desk of floor.desks) sprite(activeDesks.has(desk.id) ? sprites.monitorOn : sprites.monitorOff,
-    desk.x * tile + tile / 2, desk.y * tile - 3);
+    desk.seat.x * tile, desk.y * tile + 1);
 
   const sorted = [...actors].sort(byDepth);
   for (const actor of sorted) {
     const { x, y } = body(actor);
     if (actor.id === hoverId) {
       ctx.fillStyle = '#fff0cd66';
-      ctx.fillRect(x * scale, (y + 2 * tile - 3) * scale, tile * scale, 3 * scale);
+      const highlight = backingRect({ x, y: y + 2 * tile - 3, w: tile, h: 3 }, scale);
+      ctx.fillRect(highlight.x, highlight.y, highlight.w, highlight.h);
     }
     sprite(characters[actor.appearance][actor.frame], x, y, actor.facing === 'left' && actor.frame.startsWith('walkSide'));
   }
@@ -61,9 +68,10 @@ export function drawScene(ctx: CanvasRenderingContext2D, atlas: { image: CanvasI
 
 export function hitTest(floor: FloorMap, actors: ActorView[], px: number, py: number, scale: number):
   { actorId: string; part: 'body' | 'bubble' } | { deskId: string } | null {
-  const x = px / scale;
-  const y = py / scale;
-  const contains = (rect: Rect) => x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h;
+  const contains = (rect: Rect) => {
+    const { x, y, w, h } = backingRect(rect, scale);
+    return px >= x && px < x + w && py >= y && py < y + h;
+  };
   const frontFirst = actors.filter(actor => !actor.leaving).sort(byDepth).reverse();
   const approving = frontFirst.find(actor => actor.mood === 'approval' && contains(bubble(actor)));
   if (approving) return { actorId: approving.id, part: 'bubble' };

@@ -21,6 +21,11 @@ function overrun(rect: { x: number; y: number; w: number; h: number }, edge: 'ri
 }
 
 describe('parseAtlas', () => {
+  it('requires image dimensions', () => {
+    // @ts-expect-error Image dimensions are required for bounds checks.
+    expect(() => parseAtlas(atlasJson)).toThrow(/image dimensions/);
+  });
+
   it('bundled atlas parses and has every sprite and character frame', () => {
     const atlas = parseAtlas(atlasJson, imageSize);
 
@@ -41,21 +46,21 @@ describe('parseAtlas', () => {
     const sprites: Partial<typeof atlasJson.sprites> = { ...atlasJson.sprites };
     delete sprites.bubble;
 
-    expect(() => parseAtlas({ ...atlasJson, sprites })).toThrow(/bubble/);
+    expect(() => parseAtlas({ ...atlasJson, sprites }, imageSize)).toThrow(/bubble/);
   });
 
   it.each([{ version: 2 }, { tile: 32 }])('rejects an unsupported atlas header %j', header => {
-    expect(() => parseAtlas({ ...atlasJson, ...header })).toThrow(/version 1 with 16 px tiles/);
+    expect(() => parseAtlas({ ...atlasJson, ...header }, imageSize)).toThrow(/version 1 with 16 px tiles/);
   });
 
   it('rejects a missing character frame', () => {
     const { walkUp1: _missing, ...a1 } = atlasJson.characters.a1;
-    expect(() => parseAtlas({ ...atlasJson, characters: { ...atlasJson.characters, a1 } })).toThrow(/a1\.walkUp1/);
+    expect(() => parseAtlas({ ...atlasJson, characters: { ...atlasJson.characters, a1 } }, imageSize)).toThrow(/a1\.walkUp1/);
   });
 
   it.each([{ x: 0.5 }, { y: -1 }])('rejects invalid rectangle coordinates %j', coordinates => {
     const bubble = { ...atlasJson.sprites.bubble, ...coordinates };
-    expect(() => parseAtlas({ ...atlasJson, sprites: { ...atlasJson.sprites, bubble } })).toThrow(/sprites\.bubble/);
+    expect(() => parseAtlas({ ...atlasJson, sprites: { ...atlasJson.sprites, bubble } }, imageSize)).toThrow(/sprites\.bubble/);
   });
 
   it('accepts rectangles that meet the image edges exactly', () => {
