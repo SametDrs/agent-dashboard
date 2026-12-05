@@ -9,6 +9,7 @@ import { permissionModes } from './Composer';
 import { runCommand } from './ctlError';
 import type { Failure } from './ctlError';
 import { providerName } from './SessionGrid';
+import { ErrorNote } from './ui/State';
 
 const emptyCatalog = { models: [], source: 'none', at: null } satisfies Catalog;
 const providerOrder: Provider[] = ['claude', 'codex', 'agy'];
@@ -337,13 +338,13 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
               );
             })}
           </select>
-          {cwdInvalid && <div className="cerr" role="alert">{t('new.cwdInvalid')}</div>}
-          {modelInvalid && <div className="cerr" role="alert">{t('new.modelInvalid')}</div>}
+          {cwdInvalid && <ErrorNote>{t('new.cwdInvalid')}</ErrorNote>}
+          {modelInvalid && <ErrorNote>{t('new.modelInvalid')}</ErrorNote>}
           {failure && (
-            <div className="cerr" role="alert">
+            <ErrorNote>
               {failure.text}
               {failure.settings && <button type="button" className="linkbtn" onClick={onSettings}>{t('ctl.openSettings')}</button>}
-            </div>
+            </ErrorNote>
           )}
           <div className="opt">
             <button type="button" className="btn" onClick={onClose}>{t('new.cancel')}</button>

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { fontDeclarations, hexLiterals, legacyVars, monoSelectors, outlineRemovals, rawColors, rawRadii } from './cssAudit';
+import { fontDeclarations, hexLiterals, rawColorLiterals, legacyVars, monoSelectors, outlineRemovals, rawColors, rawRadii } from './cssAudit';
 
 const UI = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel: string) => readFileSync(join(UI, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -19,7 +19,15 @@ const MONO_SELECTORS = [
 
 const monoAllowed = (s: string) => MONO_SELECTORS.some((p) => s === p || s.endsWith(` ${p}`));
 
+/**
+ * Files that may hold raw colors:
+ * - theme/tokens.ts: the one token source.
+ * - mascots.ts: pixel mascot art, fixed per provider and theme-independent.
+ * - office/render.ts, office/assets/: canvas art and atlas overlays; the office canvas renders the same in both themes.
+ */
 const HEX_ALLOW = ['mascots.ts', 'office/render.ts', 'office/assets/', 'theme/tokens.ts'];
+/** The audit itself lists the CSS color names it looks for. */
+const RAW_ALLOW = [...HEX_ALLOW, 'theme/cssAudit.ts'];
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -68,6 +76,18 @@ describe('cssAudit', () => {
   it('rawRadii flags radius values that are not tokens, 50% or inherit', () => {
     const css = 'a{border-radius:var(--radius-md)}\nb{border-radius:50%}\nc{border-radius:8px}\nd{border-top-left-radius:inherit;border-radius:var(--radius-lg) var(--radius-lg) 0 0}\ne{border-radius:inherit}';
     expect(rawRadii(css)).toEqual([{ line: 3, value: '8px' }, { line: 4, value: '0' }, { line: 4, value: '0' }]);
+  });
+
+  it('rawColors flags every CSS named color and color function', () => {
+    const css = 'a{color:gray;background:orange}\nb{color:hwb(1 2% 3%);border-color:oklch(1 2 3)}\nc{color:lab(1 2 3);fill:lch(1 2 3)}\nd{color:color(srgb 1 0 0);stroke:oklab(1 2 3)}\ne{color:rebeccapurple;outline-color:CornflowerBlue}\nf{color:transparent;fill:currentColor;stroke:inherit;background:var(--color-bg)}';
+    expect(rawColors(css).map((f) => `${f.line}:${f.value.toLowerCase()}`)).toEqual([
+      '1:gray', '1:orange', '2:hwb(', '2:oklch(', '3:lab(', '3:lch(', '4:color(', '4:oklab(', '5:rebeccapurple', '5:cornflowerblue',
+    ]);
+  });
+
+  it('rawColorLiterals finds raw colors inside ts/tsx string literals only', () => {
+    const src = "const a = { color: 'rgb(1, 2, 3)' }; const b = \"hsl(1 2% 3%)\"; const c = `gray`; const red = 1; const d = 'tomato'; const e = 'var(--color-text)'; const f = 'deferred'; const g = '#abc';";
+    expect(rawColorLiterals(src).map((v) => v.toLowerCase())).toEqual(['rgb(', 'hsl(', 'gray', 'tomato', '#abc']);
   });
 
   it('hexLiterals finds hex colors but not entities', () => {
@@ -133,6 +153,16 @@ describe('styles.css', () => {
       const rel = relative(UI, file).replace(/\\/g, '/');
       if (HEX_ALLOW.some((a) => rel === a || rel.startsWith(a))) continue;
       for (const hex of hexLiterals(readFileSync(file, 'utf8'))) found.push(`${rel}: ${hex}`);
+    }
+    expect(found).toEqual([]);
+  });
+
+  it('no raw colors in ui/src ts/tsx string literals outside the allowlist', () => {
+    const found: string[] = [];
+    for (const file of sources(UI)) {
+      const rel = relative(UI, file).replace(/\\/g, '/');
+      if (RAW_ALLOW.some((a) => rel === a || rel.startsWith(a)) || /\.test\.tsx?$/.test(rel)) continue;
+      for (const raw of rawColorLiterals(readFileSync(file, 'utf8'))) found.push(`${rel}: ${raw}`);
     }
     expect(found).toEqual([]);
   });

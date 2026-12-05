@@ -61,6 +61,15 @@ describe('design tokens', () => {
     }
   });
 
+  it('text-muted stands out from text-subtle in both themes', () => {
+    for (const theme of THEME_NAMES) {
+      const c = THEMES[theme];
+      const muted = contrastRatio(c['text-muted'], c.surface);
+      const subtle = contrastRatio(c['text-subtle'], c.surface);
+      expect(muted / subtle, theme).toBeGreaterThan(1.2);
+    }
+  });
+
   it('every text pair meets 4.5:1 in both themes', () => {
     expect(CONTRAST_PAIRS.some((p) => p.min === 4.5)).toBe(true);
     expect(failures(4.5)).toEqual([]);

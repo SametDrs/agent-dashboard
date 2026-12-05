@@ -8,6 +8,7 @@ import { ComposerMenu } from './ComposerMenu';
 import type { Failure } from './ctlError';
 import { ComposerStateContext, handoffError, useComposerState } from './composerState';
 import { providerName } from './SessionGrid';
+import { ErrorNote } from './ui/State';
 
 export const permissionModes: { value: PermissionMode; label: MessageKey }[] = [
   { value: 'ask', label: 'perm.ask' },
@@ -180,12 +181,12 @@ function ComposerBody({ session, onSettings, providers = [], providersKnown = pr
   return (
     <div className="composer">
       {error && (
-        <div className="cerr" role="alert">
+        <ErrorNote>
           {error.text}
           {error.settings && <button type="button" className="linkbtn" onClick={onSettings}>{t('ctl.openSettings')}</button>}
-        </div>
+        </ErrorNote>
       )}
-      {tooLong && <div className="cerr" role="alert">{t('composer.tooLong', { max: maxSend })}</div>}
+      {tooLong && <ErrorNote>{t('composer.tooLong', { max: maxSend })}</ErrorNote>}
       <div role="status" className="cmuted composer-status">{pending && t('composer.handoffPending')}</div>
       <textarea aria-label={t('composer.message')} placeholder={t('composer.placeholder', { provider: providerLabel })} rows={2} value={text} disabled={ended}
         onChange={event => composer.setDraft(id, event.currentTarget.value)} onKeyDown={onKeyDown} />
@@ -217,7 +218,7 @@ function ComposerBody({ session, onSettings, providers = [], providersKnown = pr
           })}
         </select>
         <span className="cspace" />
-        {busy && <button type="button" className="btn" onClick={() => void composer.command({ type: 'ctlInterrupt', sessionId: id })}>{t('composer.stop')}</button>}
+        {busy && <button type="button" className="btn btn-danger" onClick={() => void composer.command({ type: 'ctlInterrupt', sessionId: id })}>{t('composer.stop')}</button>}
         {status === 'error' && <button type="button" className="btn" disabled={blocked} onClick={() => void composer.command({ type: 'ctlRestart', sessionId: id })}>{t('composer.restart')}</button>}
         <button type="button" className="btn primary" disabled={blocked || sending || !text.trim() || tooLong} onClick={() => void submit()}>{t('composer.send')}</button>
         {!ended && (

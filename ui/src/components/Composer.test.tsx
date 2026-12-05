@@ -511,3 +511,9 @@ test('codex disables acceptEdits', () => {
   expect(plan.disabled).toBe(true);
   expect(bypass.disabled).toBe(false);
 });
+
+test('send is primary and stop is danger while running', () => {
+  render(<Composer session={controlledSession({ status: 'running' })} onSettings={() => {}} />);
+  expect(screen.getByRole('button', { name: 'Send' }).classList.contains('primary')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Stop' }).classList.contains('btn-danger')).toBe(true);
+});

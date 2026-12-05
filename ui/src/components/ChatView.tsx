@@ -7,6 +7,7 @@ import { ApprovalCard } from './ApprovalCard';
 import { ChatItems } from './ChatItems';
 import { Composer, currentModel } from './Composer';
 import { projectName, providerName } from './SessionGrid';
+import { EmptyState } from './ui/State';
 
 const pinnedSlack = 40;
 const emptyItems: ChatItem[] = [];
@@ -68,7 +69,7 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onPa
       el.scrollTop = lastTop.current;
     }
     firstSeq.current = first;
-    const entry = el.querySelector<HTMLElement>(':scope > :not(.loadolder, .empty, .delta)');
+    const entry = el.querySelector<HTMLElement>(':scope > :not(.loadolder, .chat-empty, .delta)');
     firstEntry.current = entry ? { element: entry, top: entry.offsetTop } : undefined;
     lastHeight.current = height;
     lastTop.current = el.scrollTop;
@@ -88,7 +89,7 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onPa
     onApprovalShown?.(approvalToShow);
   }, [visible, approvalToShow, oldestId, onApprovalShown]);
 
-  if (!session) return <section className="chatview"><div className="empty">{t('ctl.error.unknown-session')}</div></section>;
+  if (!session) return <section className="chatview"><EmptyState title={t('ctl.error.unknown-session')} /></section>;
 
   const model = currentModel(session) || '—';
   return (
@@ -129,7 +130,7 @@ export function ChatView({ sessionId, onSettings, onNew, onHandoff, onRole, onPa
           <button type="button" className="btn loadolder"
             onClick={() => send({ type: 'chatOlder', sessionId, beforeSeq: items[0].seq })}>{t('chat.loadOlder')}</button>
         )}
-        {!items.length && !delta && <div className="empty">{t('chat.empty')}</div>}
+        {!items.length && !delta && <p className="chat-empty">{t('chat.empty')}</p>}
         <ChatItems items={items} live={session.status === 'running' || session.status === 'waiting'} provider={session.provider} />
         {delta && <div className="msg assistant delta">{delta}</div>}
       </div>

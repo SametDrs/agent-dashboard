@@ -120,3 +120,15 @@ test('puts load and save failures beside their respective action', async () => {
   expect(save.parentElement?.contains(alert)).toBe(true);
   expect(document.activeElement).toBe(save);
 });
+
+test('layout error is an alert', async () => {
+  const layout = { id: 'saved', name: 'Saved', updatedAt: 1 };
+  render(<LayoutMenu ready connected layouts={[layout]} loadedLayout={layout} closedPanels={[]}
+    getDoc={() => ({ v: 1, dock: {} })} onLoad={async () => 'layout.loadFailed' as const}
+    onTemplate={vi.fn()} onReset={vi.fn()} onReveal={vi.fn()} onSaved={vi.fn()} onDeleted={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Layout' }));
+  const row = screen.getByRole('group', { name: 'Saved' });
+  fireEvent.click(within(row).getByRole('button', { name: 'Saved' }));
+  const alert = await within(row).findByRole('alert');
+  expect(alert.classList.contains('state-error')).toBe(true);
+});

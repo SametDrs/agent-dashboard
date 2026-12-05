@@ -28,7 +28,7 @@ export const THEMES: Record<ThemeName, Record<ColorKey, string>> = {
     border: '#232836',
     'border-strong': '#687083',
     text: '#e6e8ee',
-    'text-muted': '#8a91a3',
+    'text-muted': '#a3aabb',
     'text-subtle': '#888fa2',
     accent: '#38bdf8',
     'on-accent': '#0b0d12',

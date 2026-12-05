@@ -4,6 +4,7 @@ import type { Agent, AgentStatus, ControlledSession, Session } from '@shared/typ
 import { Mascot } from '../mascots';
 import { formatTokens } from './AgentCard';
 import { useT } from '../i18n';
+import { EmptyState } from './ui/State';
 
 export interface SessionEntry {
   session: Session;
@@ -115,8 +116,10 @@ function SessionCard({ entry, onPick, controlledId, onPickChat }: {
 export function SessionGrid({ entries, onPick, controlled, onPickChat }: {
   entries: SessionEntry[]; onPick: (id: string) => void; controlled?: ControlledLinks; onPickChat?: (id: string) => void;
 }) {
+  const t = useT();
   return (
     <section className="grid" id="grid">
+      {!entries.length && <EmptyState title={t('sessions.empty')} />}
       {Array.from(groupSessions(entries), ([key, { workspace, entries }]) => (
         <Fragment key={key}>
           <div className="gh">📁 <span className="mono">{workspace}</span></div>

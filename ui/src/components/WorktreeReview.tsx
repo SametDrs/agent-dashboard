@@ -5,6 +5,7 @@ import { requestWorktree } from '../coreStore';
 import { useT } from '../i18n';
 import { DiffView } from './DiffView';
 import { replyErrorText, requestErrorText } from './ctlError';
+import { ErrorNote } from './ui/State';
 
 export function canReviewWorktree(run: AgentRunView): boolean {
   if (!run.worktree || run.worktree === 'merged' || run.worktree === 'discarded') return false;
@@ -132,7 +133,7 @@ export function WorktreeReview({ run, connected, onClose, onBusyChange }: {
       </div>
       <div className="sb" aria-busy={loading || busy || undefined}>
         {loading && <p role="status">{t('worktree.loading')}</p>}
-        {error && <p className="cerr" role="alert">{error}</p>}
+        {error && <ErrorNote>{error}</ErrorNote>}
         {!!failure?.conflictPaths?.length && <ul>{failure.conflictPaths.map(file => <li key={file}>{file}</li>)}</ul>}
         {preview && !cleanupAction && <>
           {preview.truncated && <p>{t('worktree.truncated')}</p>}

@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { ChatItem } from '@shared/types';
-import { send } from '../coreStore';
+import { request, send } from '../coreStore';
 import { LanguageContext } from '../i18n';
 import { ChatView } from './ChatView';
 import { controlledSession } from './testSession';
@@ -143,4 +143,17 @@ test('renders current and stored legacy warnings as localized notices', () => {
   expect(screen.getAllByText('Uyarı')).toHaveLength(2);
   expect(screen.getByText('Synthetic warning').closest('.cline')).toBeTruthy();
   expect(screen.getByText('Stored warning').closest('.cline')).toBeTruthy();
+});
+
+test('chat error is an alert and keeps its existing action', async () => {
+  setChat([]);
+  vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: false, error: 'cli-not-found' });
+  const onSettings = vi.fn();
+  render(<ChatView sessionId="c1" onSettings={onSettings} />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'hi' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert.classList.contains('state-error')).toBe(true);
+  fireEvent.click(within(alert).getByRole('button', { name: 'Open Settings' }));
+  expect(onSettings).toHaveBeenCalled();
 });

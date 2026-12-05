@@ -61,3 +61,10 @@ test('compact variant shows no-data, stale and threshold states', () => {
   fireEvent.click(block.getByRole('button', { name: 'Refresh' }));
   expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'refreshAgy' });
 });
+
+test('provider without data shows an empty state', () => {
+  render(<LimitCards {...props} variant="compact" enabledProviders={{ claude: false, codex: true, agy: false }} />);
+  const empty = screen.getByText('No data yet').closest('.state-empty');
+  expect(empty?.classList.contains('compact')).toBe(true);
+  expect(empty?.getAttribute('role')).toBe('status');
+});

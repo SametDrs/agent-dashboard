@@ -7,6 +7,7 @@ import atlasJson from './assets/atlas.json';
 import type { EditAction, EditState } from './editModel';
 import { validateLayout, type LayoutIssue } from './layout';
 import { EditorInspector } from './EditorInspector';
+import { ErrorNote } from '../components/ui/State';
 
 const atlasUrl = new URL('./assets/atlas.png', import.meta.url).href;
 const spriteRects = atlasJson.sprites as Record<string, Rect>;
@@ -106,7 +107,7 @@ export function OfficeEditor({ state, dispatch, catalog, onSave, onCancel, onRes
     </div>
     {blocking && <p className="office-editor-hint" role="status">{t('office.blocking')}</p>}
     {saveUnavailable && <p className="office-editor-hint" role="status">{t('office.saveUnavailable')}</p>}
-    {error && <p className="office-editor-error" role="alert">{error}</p>}
+    {error && <ErrorNote>{error}</ErrorNote>}
     <EditorInspector state={state} dispatch={dispatch} catalog={catalog} roles={roles} providers={providers} characters={characters}
       disabled={saving} issues={issues} onPickIssue={pickIssue} />
     <div className="office-palette">

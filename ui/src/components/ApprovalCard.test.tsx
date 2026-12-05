@@ -206,3 +206,10 @@ test('a reason over the core limit disables deny and shows a message', () => {
   expect(screen.getByRole('alert').textContent).toContain('4000');
   expect(screen.getByRole('button', { name: 'Deny' }).hasAttribute('disabled')).toBe(true);
 });
+
+test('allow is the primary action and deny the danger action', () => {
+  render(<ApprovalCard approval={approval()} />);
+  expect(screen.getByRole('button', { name: 'Allow' }).className).toBe('btn primary');
+  expect(screen.getByRole('button', { name: 'Allow for this session' }).className).toBe('btn');
+  expect(screen.getByRole('button', { name: 'Deny' }).classList.contains('btn-danger')).toBe(true);
+});

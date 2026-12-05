@@ -7,6 +7,7 @@ import { useApprovalState } from './approvalState';
 import { diffLineClass } from './DiffView';
 import { providerName } from './SessionGrid';
 import { BypassConfirm } from './BypassConfirm';
+import { ErrorNote } from './ui/State';
 
 interface ShellInfo { command: string; cwd: string; reason: string; parsed: boolean }
 interface EditInfo { diff: string; reason: string }
@@ -128,7 +129,7 @@ function QuestionForm({ questions, onSubmit, draft }: { questions: Question[]; o
           )}
         </fieldset>
       ))}
-      {!valid && <div className="cerr" role="alert">{t('approval.invalid')}</div>}
+      {!valid && <ErrorNote>{t('approval.invalid')}</ErrorNote>}
       <button type="button" className="btn primary" disabled={disabled || !complete || !valid}
         onClick={() => onSubmit(Object.fromEntries(questions.map(q => [q.id, answerFor(q)])))}>{t('approval.sendAnswer')}</button>
     </>
@@ -200,8 +201,8 @@ export function ApprovalCard({ approval, provider }: { approval: PendingApproval
       {kind === 'question' && (questions.length
         ? <QuestionForm questions={questions} draft={draft} onSubmit={answers => void answer({ decision: 'answer', answers })} />
         : <div className="cline">{t('approval.noQuestions')}</div>)}
-      {reasonTooLong && <div className="cerr" role="alert">{t('approval.tooLong', { max: maxText })}</div>}
-      {failure && <div className="cerr" role="alert">{failure.text}</div>}
+      {reasonTooLong && <ErrorNote>{t('approval.tooLong', { max: maxText })}</ErrorNote>}
+      {failure && <ErrorNote>{failure.text}</ErrorNote>}
       <div className="cbar">
         {kind === 'tool' && <button type="button" className="btn primary" disabled={busy} onClick={() => void answer({ decision: 'allow' })}>{t('approval.allow')}</button>}
         {spawn && <button type="button" className="btn primary" disabled={busy}

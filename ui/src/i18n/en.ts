@@ -32,6 +32,7 @@ export const en = {
   'grid.tokens': ' tokens',
   'grid.kTokens': 'k tokens',
   'grid.empty': 'No agents in this filter.',
+  'sessions.empty': 'No active sessions yet.',
 
   'limits.sidebar': 'Usage limits',
   'limits.fiveHour': '5 hours',

@@ -380,3 +380,12 @@ test('model efforts exclude values the provider does not accept at creation', as
   const effort = screen.getByLabelText<HTMLSelectElement>('Effort');
   expect(Array.from(effort.options, option => option.value)).toEqual(['', 'low', 'high']);
 });
+
+test('create error is an alert', async () => {
+  mockRequest.mockImplementation(async (message) => message.type === 'ctlCreate'
+    ? { type: 'ctlReply', requestId: 1, ok: false, error: 'busy' } : pendingList);
+  const { container } = render(<NewSession {...props} initialCwd="/work/demo" onCreated={() => {}} />);
+  fireEvent.submit(container.querySelector('form')!);
+  const alert = await screen.findByRole('alert');
+  expect(alert.classList.contains('state-error')).toBe(true);
+});

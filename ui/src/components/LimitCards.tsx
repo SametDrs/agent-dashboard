@@ -6,6 +6,7 @@ import { providerName } from './SessionGrid';
 import { useT } from '../i18n';
 import type { T } from '../i18n';
 import { agyErrorMessage } from '../i18n/eventText';
+import { EmptyState } from './ui/State';
 
 const minuteMs = 60_000;
 
@@ -51,7 +52,7 @@ function LimitCard({ provider, subtitle, rows, source, sourceTitle, refresh, now
           <h3><b>{providerName[provider]}</b>{!compact && <span>{subtitle}</span>}</h3>
           {compact && refresh}
         </div>
-        {!hasData ? <p className="lim-empty">{t('limits.noDataYet')}</p> : rows.map(([label, window]) => {
+        {!hasData ? <EmptyState compact title={t('limits.noDataYet')} /> : rows.map(([label, window]) => {
           const used = window?.usedPct;
           const reset = resetTime(window?.resetsAt ?? null, now, t);
           let title = window === null ? t('limits.noSource') : undefined;

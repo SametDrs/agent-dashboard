@@ -6,6 +6,7 @@ import { requestLayout } from '../coreStore';
 import { useT, type MessageKey } from '../i18n';
 import { panelTitleKey, type PanelId } from '../layout/panels';
 import { requestErrorKey } from './ctlError';
+import { ErrorNote } from './ui/State';
 
 const templates: readonly TemplateId[] = ['mixed', 'office', 'simple'];
 const layoutErrors: Record<LayoutCtlError | LayoutStorageError, MessageKey> = {
@@ -54,7 +55,7 @@ export function LayoutMenu({ layouts, loadedLayout, ready, connected, closedPane
   const [actionError, setActionError] = useState<{ action: Action; message: MessageKey; button: HTMLButtonElement }>();
   const [busy, setBusy] = useState(false);
   const activeDialog = useRef<LayoutDialog>();
-  const errorText = useRef<HTMLParagraphElement>(null);
+  const errorText = useRef<HTMLDivElement>(null);
   const actionErrorId = useId();
   const canUseSaved = ready && connected && !busy;
 
@@ -145,7 +146,7 @@ export function LayoutMenu({ layouts, loadedLayout, ready, connected, closedPane
 
   const failedAction = actionError?.action;
   const failedLoadId = failedAction?.kind === 'load' ? failedAction.id : undefined;
-  const inlineError = actionError && <p className="layout-error" role="alert" id={actionErrorId} ref={errorText}>{t(actionError.message)}</p>;
+  const inlineError = actionError && <div className="layout-error" id={actionErrorId} ref={errorText}><ErrorNote>{t(actionError.message)}</ErrorNote></div>;
 
   return <div className="layout-menu" ref={root}
     onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
@@ -264,7 +265,7 @@ function LayoutEditor({ dialog, name, onName, error, busy, connected, onClose, o
         {deleting ? <p id={description}>{t('layout.deleteConfirm', { name: dialog.layout.name })}</p>
           : <label>{t('layout.name')}<input value={name} onChange={event => onName(event.target.value)} disabled={busy}
             aria-invalid={!!error} aria-describedby={error ? errorId : undefined} /></label>}
-        {error && <p className="layout-error" id={errorId} role="alert">{t(error)}</p>}
+        {error && <div className="layout-error" id={errorId}><ErrorNote>{t(error)}</ErrorNote></div>}
         <div className="layout-menu-row">
           <button type="button" className="btn" disabled={busy} onClick={onClose}>{t('layout.cancel')}</button>
           <button type="submit" className={deleting ? 'btn btn-danger' : 'btn'} disabled={busy || !connected}>

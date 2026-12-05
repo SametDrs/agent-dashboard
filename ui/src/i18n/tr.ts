@@ -34,6 +34,7 @@ export const tr: Record<MessageKey, string> = {
   'grid.tokens': ' token',
   'grid.kTokens': 'k token',
   'grid.empty': 'Bu filtrede ajan yok.',
+  'sessions.empty': 'Henüz etkin oturum yok.',
 
   'limits.sidebar': 'Kullanım limitleri',
   'limits.fiveHour': '5 saat',

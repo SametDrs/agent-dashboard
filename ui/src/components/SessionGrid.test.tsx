@@ -52,3 +52,9 @@ test('controlled links skip ended sessions and unknown native ids', () => {
   ]);
   expect([...links]).toEqual([['codex:thread-42', 'open']]);
 });
+
+test('no sessions shows an empty state', () => {
+  render(<SessionGrid entries={[]} onPick={() => {}} />);
+  expect(screen.getByRole('status').classList.contains('state-empty')).toBe(true);
+  expect(screen.getByText('No active sessions yet.')).toBeTruthy();
+});

@@ -8,6 +8,7 @@ import { providerName } from './SessionGrid';
 import type { ControlledLinks } from './SessionGrid';
 import type { ExternalActions } from './composerState';
 import { ExternalSessionActions } from './Terminal';
+import { ErrorNote } from './ui/State';
 
 interface WorkspaceHistoryProps {
   workspace: Workspace;
@@ -184,7 +185,7 @@ function HistoryDialog({
           <input ref={search} id="history-search" className="num wide" type="search" value={query} maxLength={maxQueryLength}
             disabled={!connected} onChange={event => changeQuery(event.currentTarget.value)} />
           <p className="cmuted history-status" role="status">{status}</p>
-          {error && <p className="cerr" role="alert">{error}</p>}
+          {error && <ErrorNote>{error}</ErrorNote>}
           {entries && entries.length > 0 && <ul className="history-entries" tabIndex={0}>
             {entries.map((entry, index) => {
               const endedAt = Number.isFinite(entry.endedAt) ? new Date(entry.endedAt) : null;
