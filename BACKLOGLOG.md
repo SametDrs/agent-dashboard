@@ -2,6 +2,10 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6.5 Task 7: e2e specs
+
+- `e2e/ui-fixes.spec.ts`: Codex models from the fake CLI and start with a picked one; limits in the sidebar with a one-row header at 1000x700; sidebar folder filter survives relaunch. Written by Codex Sol medium; `tsc -b` clean; not run (phase end, Samet's approval).
+
 ## 2026-12-05 — Phase 6.5 Task 6: sidebar filtered by selected folders
 
 - `ServerSettings.sidebarFolders` replaces `projectsRoot` (migration in `parseSettings`); renderer `sidebarFilter` (settings → workspace folders → none) filters the sidebar and the All grid; sidebar line shows the source and hidden count and opens Settings; Settings lists, picks, types and removes folders. `rg projectsRoot` leaves only the migration and its test. Hub and coreStore test fixtures updated.
