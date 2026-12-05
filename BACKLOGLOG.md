@@ -862,3 +862,8 @@ The first regression run failed 17 new cases covering all 12 findings and passed
 - Closed terminals leave the list at once but count toward the limit of 8 until their process is gone, so open/close loops cannot pile up shells.
 - Hub tests mock `../src/terminal/pty` with fakes that exit on `kill()`, so no real tree kill can target a fake pid. `terminalPty.test.ts` gains `the build keeps node-pty external` (dependency pin; if `out/main/core.js` exists: runtime `("node-pty")` require, no bundled `WindowsPtyAgent`).
 - Tests: Task 2 files + `terminalPty.test.ts` 6 files passed; full `npx vitest run` passed; `npx tsc -b` and `npm run build` clean (`out/main/core.js` keeps `req("node-pty")`).
+
+## 2026-12-05 — Phase 9 Task 1 review fixes
+
+- Uncommitted. Writer: Codex. Review: `review-p9t1.md`, findings 1–6. Allowed only three Claude status fields, documented text redaction and unknown sign-in states, fixed PTY echo drain and cleanup, and extended the node-pty boundary to `app/`.
+- Targeted Vitest: 14 passed across 2 files, including the real Windows PTY echo. `npx tsc -b .` passed.

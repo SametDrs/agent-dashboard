@@ -1,6 +1,8 @@
 # CLI setup probe (phase 9 Task 1)
 
-Date: 2026-12-05. Machine: Windows 11, win32-x64. Probe: `npx tsx core/scripts/probe-cli-setup.ts <outDir>`. Binaries are resolved with `resolveClaudeBinary` / `resolveCodexBinary` / `resolveAgyBinary` with a blank setting and run through `execFile`, with no shell and a 5 s timeout. Only `--version`, the status command and `--help` were run. Install and sign-in were never run. Output was redacted (home path, user name, e-mail, account JSON fields), and raw output stays outside the repo.
+Date: 2026-12-05. Machine: Windows 11, win32-x64. Probe: `npx tsx core/scripts/probe-cli-setup.ts <outDir>`. Binaries are resolved with `resolveClaudeBinary` / `resolveCodexBinary` / `resolveAgyBinary` with a blank setting and run through `execFile`, with no shell and a 5 s timeout. Only `--version`, the status command and `--help` were run. Install and sign-in were never run. Raw output stays outside the repo.
+
+The probe now keeps only `loggedIn`, `authMethod`, and `apiProvider` from Claude status JSON and discards invalid status stdout. Plain text output, including `--help` and Codex stderr, receives only home-path, user-name, and e-mail substitutions.
 
 Install, sign-in and minimum-version lines come from the official docs read on 2026-12-05 (source URL on each line). "Not documented" means the official pages do not say. Task 4 treats those as `null`.
 

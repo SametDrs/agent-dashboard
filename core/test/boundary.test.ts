@@ -6,7 +6,7 @@ function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) return walk(full);
-    return full.endsWith('.ts') ? [full] : [];
+    return /\.(?:[cm]?[jt]s|[jt]sx)$/.test(full) ? [full] : [];
   });
 }
 
@@ -31,13 +31,14 @@ test('core does not import electron, app or ui', () => {
   expect(bad).toEqual([]);
 });
 
-test('only terminal/pty.ts imports node-pty', () => {
+test('only terminal/pty.ts imports node-pty in core or app', () => {
   const src = path.resolve(__dirname, '../src');
+  const app = path.resolve(__dirname, '../../app');
   const nodePty = /['"`]node-pty(?:\/[^'"`]*)?['"`]/;
   expect(nodePty.test("import x from 'node-pty'")).toBe(true);
   expect(nodePty.test("require('node-pty')")).toBe(true);
   const allowed = path.join(src, 'terminal', 'pty.ts');
-  const bad = walk(src).filter(file => file !== allowed && nodePty.test(readFileSync(file, 'utf8')));
+  const bad = [...walk(src), ...walk(app)].filter(file => file !== allowed && nodePty.test(readFileSync(file, 'utf8')));
   expect(bad).toEqual([]);
   expect(nodePty.test(readFileSync(allowed, 'utf8'))).toBe(true);
 });

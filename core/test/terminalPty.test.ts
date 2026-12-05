@@ -4,9 +4,82 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
-import { loadPty, resetPtyForTest } from '../src/terminal/pty';
+import { redactClaudeStatus } from '../scripts/cliSetupRedaction';
+import { loadPty, resetPtyForTest, type PtyProcess } from '../src/terminal/pty';
+import { collectPtyEcho } from './helpers/ptyEchoResult';
 
-afterEach(() => { resetPtyForTest(); vi.restoreAllMocks(); });
+afterEach(() => { resetPtyForTest(); vi.restoreAllMocks(); vi.useRealTimers(); });
+
+test('Claude status redaction drops nested account fields', () => {
+  const fixture = {
+    loggedIn: true,
+    authMethod: 'claude.ai',
+    apiProvider: 'firstParty',
+    organization: { name: 'Example Org', id: 'example-org' },
+    plans: [{ name: 'Example Plan' }],
+    email: 'person@example.test',
+  };
+  expect(JSON.parse(redactClaudeStatus(JSON.stringify(fixture), '', ''))).toEqual({
+    loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty',
+  });
+});
+
+test('Claude status redaction drops invalid payloads and nested values in allowed fields', () => {
+  expect(redactClaudeStatus('{ malformed account output', '', '')).toBe('');
+  expect(redactClaudeStatus('[{"loggedIn":true}]', '', '')).toBe('');
+  expect(JSON.parse(redactClaudeStatus('{"loggedIn":false,"authMethod":{"name":"Example Org"},"apiProvider":["Example Plan"]}', '', '')))
+    .toEqual({ loggedIn: false });
+});
+
+function fakePty() {
+  let emitData!: Parameters<PtyProcess['onData']>[0];
+  let emitExit!: Parameters<PtyProcess['onExit']>[0];
+  const pty: PtyProcess = {
+    pid: 1,
+    onData(cb) { emitData = cb; return { dispose() {} }; },
+    onExit(cb) { emitExit = cb; return { dispose() {} }; },
+    write() {}, resize() {}, kill: vi.fn(),
+  };
+  return { pty, data: (data: string) => emitData(data), exit: () => emitExit({ exitCode: 0 }) };
+}
+
+test('PTY echo collects a split marker arriving after exit', async () => {
+  vi.useFakeTimers();
+  const { pty, data, exit } = fakePty();
+  const result = collectPtyEcho(() => pty, 'ad-pty-ok');
+  data('ad-pty-');
+  exit();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(pty.kill).not.toHaveBeenCalled();
+  data('ok\r\n');
+  expect(await result).toEqual({ out: 'ad-pty-ok\r\n', exitCode: 0 });
+  expect(pty.kill).toHaveBeenCalledTimes(1);
+});
+
+test('PTY echo returns partial output if the marker is missing after the exit grace period', async () => {
+  vi.useFakeTimers();
+  const { pty, data, exit } = fakePty();
+  const result = collectPtyEcho(() => pty, 'ad-pty-ok');
+  exit();
+  data('partial');
+  await vi.advanceTimersByTimeAsync(150);
+  expect(await result).toEqual({ out: 'partial', exitCode: 0 });
+  expect(pty.kill).toHaveBeenCalledTimes(1);
+});
+
+test('PTY echo kills the PTY on deadline', async () => {
+  vi.useFakeTimers();
+  const { pty } = fakePty();
+  const result = collectPtyEcho(() => pty, 'ad-pty-ok');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(await result).toEqual({ error: 'timeout' });
+  expect(pty.kill).toHaveBeenCalledTimes(1);
+});
+
+test('PTY echo reports a synchronous spawn error', async () => {
+  expect(await collectPtyEcho(() => { throw new Error('synthetic spawn failure'); }, 'ad-pty-ok'))
+    .toEqual({ error: 'spawn failed' });
+});
 
 test('loadPty returns null when the module throws', () => {
   const err = vi.spyOn(console, 'error').mockImplementation(() => {});
