@@ -50,7 +50,8 @@ function sessionEntries(sessions: Session[], agents: Agent[], folders: string[],
   const isInsideFolders = (directory: string | null) => {
     if (!roots.length) return true;
     const path = normalizeDirectory(directory);
-    return roots.some(root => path === root.path || path.startsWith(root.prefix));
+    return roots.some(root => path === root.path
+      || (path.startsWith(root.prefix) && (root.path !== '/' || !path.startsWith('//'))));
   };
   const entries = new Map<string, SessionEntry>();
   const workspaces = new Map<string, string>();

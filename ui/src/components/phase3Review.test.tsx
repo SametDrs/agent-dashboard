@@ -64,7 +64,7 @@ test.each(['Codex', 'agy'])('switching to %s clears the old model and requires a
   const onCreated = vi.fn();
   render(<NewSession connected providers={providers} onClose={() => {}} onSettings={() => {}} onCreated={onCreated} />);
   fireEvent.change(screen.getByLabelText(/^Folder/), { target: { value: 'C:/work/demo' } });
-  const model = screen.getByLabelText<HTMLInputElement>(/^Model/);
+  const model = screen.getByRole<HTMLInputElement>('combobox', { name: 'Model' });
   const permissions = screen.getByLabelText<HTMLSelectElement>('Permissions');
   fireEvent.change(model, { target: { value: 'sonnet' } });
   fireEvent.change(permissions, { target: { value: 'bypass' } });

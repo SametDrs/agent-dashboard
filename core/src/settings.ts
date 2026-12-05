@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS as sharedDefaults, MAX_SIDEBAR_FOLDERS, sidebarFolderKey } from '../../shared/types';
+import { DEFAULT_SETTINGS as sharedDefaults, MAX_SIDEBAR_FOLDERS, migrateProjectsRoot, sidebarFolderKey } from '../../shared/types';
 import type { Provider, ServerSettings } from '../../shared/types';
 import type { AppDb } from './db';
 
@@ -24,7 +24,6 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
   const fields = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, sidebarFolders, language, statuslineBridge,
     claudePath, codexPath, agyPath, enabledProviders, spawnApprovalMode, concurrentAgentLimit, nativeSubagents } = fields;
-  const legacyRoot = mode === 'default' && !Object.hasOwn(fields, 'sidebarFolders') ? fields.projectsRoot : undefined;
   const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
     if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
     return DEFAULT_SETTINGS[key];
@@ -46,7 +45,8 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
       ? agyIntervalMin : invalid('agyIntervalMin'),
     agyOnlyWhenRunning: typeof agyOnlyWhenRunning === 'boolean'
       ? agyOnlyWhenRunning : invalid('agyOnlyWhenRunning'),
-    sidebarFolders: parseSidebarFolders(typeof legacyRoot === 'string' ? [legacyRoot] : sidebarFolders) ?? invalid('sidebarFolders'),
+    sidebarFolders: mode === 'default' && !Object.hasOwn(fields, 'sidebarFolders')
+      ? migrateProjectsRoot(fields.projectsRoot) : parseSidebarFolders(sidebarFolders) ?? invalid('sidebarFolders'),
     language: language === 'en' || language === 'tr' ? language : invalid('language'),
     statuslineBridge: typeof statuslineBridge === 'boolean' ? statuslineBridge : invalid('statuslineBridge'),
     claudePath: binaryPath('claudePath', claudePath),

@@ -818,6 +818,26 @@ test('settings folders filter the sidebar including subfolders', () => {
   }
 });
 
+test.each([
+  ['/', '/tmp/project', '\\\\server\\share\\repo'],
+  ['/repo/a\\b', '/repo/a\\b/child', '/repo/a/b'],
+  ['\\\\server\\share', '\\\\SERVER\\\\SHARE\\repo', '\\\\server\\other\\repo'],
+  ['///tmp/project', '/tmp/project/child', '/tmp/project-other'],
+] as const)('filters sidebar and grid paths under %j and counts hidden sessions', (folder, visible, hidden) => {
+  vi.mocked(useCore).mockReturnValue({
+    ...initialDashState, connected: true, settings: { ...settings, sidebarFolders: [folder] },
+    sessions: [session('Visible session', visible), session('Hidden session', hidden)],
+  });
+  const { container } = render(<App />);
+  const sidebar = within(container.querySelector('aside')!);
+  const grid = within(container.querySelector('#grid')!);
+  for (const area of [sidebar, grid]) {
+    expect(area.getByText('Visible session')).toBeTruthy();
+    expect(area.queryByText('Hidden session')).toBeNull();
+  }
+  expect(sidebar.getByRole('button', { name: /1 hidden/ })).toBeTruthy();
+});
+
 test('empty folder list falls back to workspace folders, then to all', () => {
   const snapshot = { ...initialDashState, settings: { ...DEFAULT_SETTINGS, sidebarFolders: [] }, sessions: [
     session('Workspace session', `${firstWorkspace.path}/child`),

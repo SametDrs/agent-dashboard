@@ -265,23 +265,34 @@ export type CtlError = 'cli-not-found' | 'invalid-cwd' | 'invalid-input' | 'unkn
 export const MAX_SIDEBAR_FOLDERS = 50;
 export const MAX_SIDEBAR_FOLDER_LENGTH = 1024;
 
+const uncDirectoryRoot = /^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)(?:[\\/]|$)/;
+
 export function normalizeDirectory(directory: string | null): string {
-  const path = directory?.replaceAll('\\', '/') ?? '';
-  const root = path.match(/^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/i)?.[0] ?? '';
+  const input = directory ?? '';
+  const unc = input.match(uncDirectoryRoot);
+  const path = !unc && input.startsWith('/') ? input : input.replaceAll('\\', '/');
+  const root = unc ? '//' + unc[1] + '/' + unc[2] + '/' : path.match(/^(?:[a-z]:\/|\/)/i)?.[0] ?? '';
   const parts: string[] = [];
-  for (const part of path.slice(root.length).split('/')) {
+  for (const part of path.slice(unc?.[0].length ?? root.length).split('/')) {
     if (!part || part === '.') continue;
     if (part === '..' && parts.length && parts.at(-1) !== '..') parts.pop();
     else if (part !== '..' || !root) parts.push(part);
   }
-  const normalized = (root && !root.endsWith('/') ? root + '/' : root) + parts.join('/');
+  const normalized = root + parts.join('/');
   return /^(?:[a-z]:|\/\/)/i.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 
 export function sidebarFolderKey(path: string): string | null {
-  const absolute = /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+(?:[\\/]|$)|\/(?![\\/]))/i;
-  if (path.length > MAX_SIDEBAR_FOLDER_LENGTH || path.includes('\0') || !absolute.test(path)) return null;
+  // Two leading separators can introduce a UNC path. Three or more forward slashes are POSIX.
+  const absolute = /^(?:[a-z]:[\\/]|\/(?:\/{2}|[^\\/]|$))/i;
+  if (path.length > MAX_SIDEBAR_FOLDER_LENGTH || path.includes('\0')
+    || (!absolute.test(path) && !uncDirectoryRoot.test(path))) return null;
   return normalizeDirectory(path);
+}
+
+export function migrateProjectsRoot(value: unknown): string[] {
+  const path = typeof value === 'string' ? value.trim() : '';
+  return sidebarFolderKey(path) === null ? [] : [path];
 }
 
 export const DEFAULT_SETTINGS: ServerSettings = {

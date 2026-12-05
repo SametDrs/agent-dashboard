@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { DEFAULT_SETTINGS, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
+import { DEFAULT_SETTINGS, migrateProjectsRoot, SELF_HANDOFF_REQUEST_ID } from '@shared/types';
 import type {
   Agent, ChatItem, ClientMsg, ControlledSession, DailyTokens, EventKind, ExternalSessionReplyMsg, Limits, ProviderInfo, ServerMsg, ServerSettings, Session,
   AgentRunView, CurrentLayout, HandoffDoneMsg, LayoutReplyMsg, LayoutStorageError, LayoutView, RoleView, Workspace, WorktreeReplyMsg,
@@ -77,14 +77,20 @@ function upsert<T extends { id: string }>(items: T[], item: T) {
   return next;
 }
 
-function withSettingsDefaults(settings: ServerSettings, previous?: ServerSettings['enabledProviders']): ServerSettings {
+function withSettingsDefaults(
+  settings: ServerSettings & { projectsRoot?: unknown },
+  previous?: ServerSettings['enabledProviders'],
+): ServerSettings {
+  const { projectsRoot, ...current } = settings;
   const defaults = DEFAULT_SETTINGS.enabledProviders;
   const { claude = defaults.claude, codex = defaults.codex, agy = defaults.agy } = settings.enabledProviders ?? defaults;
   // Keep ordinary settings echoes comparable after the port clones the provider map.
   const enabledProviders = previous && previous.claude === claude && previous.codex === codex && previous.agy === agy
     ? previous : { claude, codex, agy };
   return {
-    ...DEFAULT_SETTINGS, ...settings, enabledProviders,
+    ...DEFAULT_SETTINGS, ...current, enabledProviders,
+    sidebarFolders: Object.hasOwn(settings, 'sidebarFolders')
+      ? current.sidebarFolders ?? DEFAULT_SETTINGS.sidebarFolders : migrateProjectsRoot(projectsRoot),
     spawnApprovalMode: settings.spawnApprovalMode ?? DEFAULT_SETTINGS.spawnApprovalMode,
     concurrentAgentLimit: settings.concurrentAgentLimit ?? DEFAULT_SETTINGS.concurrentAgentLimit,
     nativeSubagents: settings.nativeSubagents ?? DEFAULT_SETTINGS.nativeSubagents,

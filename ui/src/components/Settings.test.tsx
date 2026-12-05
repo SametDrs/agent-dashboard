@@ -54,6 +54,25 @@ test('settings adds, types and removes sidebar folders', async () => {
   expect(send).toHaveBeenLastCalledWith({ type: 'settings', settings: { ...saved, sidebarFolders: ['C:/typed'] } });
 });
 
+test.each([
+  ['/repo/a\\b', '/repo/a/b'],
+  ['\\\\server\\\\share\\repo'],
+  ['///tmp/project'],
+])('accepts distinct typed sidebar folders starting with %j', (...folders) => {
+  const empty = { ...DEFAULT_SETTINGS, sidebarFolders: [] };
+  render(<Settings {...props} settings={empty} />);
+  for (const folder of folders) typeFolder(folder);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(send).toHaveBeenLastCalledWith({ type: 'settings', settings: { ...empty, sidebarFolders: folders } });
+});
+
+test.each([['en', 'Add folder'], ['tr', 'Klasör ekle']] as const)(
+  'keeps the %s folder picker label on one line', (language, label) => {
+    render(<LanguageContext.Provider value={language}><Settings {...props} settings={snapshot} /></LanguageContext.Provider>);
+    expect(getComputedStyle(screen.getByRole('button', { name: label })).whiteSpace).toBe('nowrap');
+  },
+);
+
 test('worktree hint needs a checkout context', () => {
   const roles: RoleView[] = [activeRole, { ...activeRole, id: 'r2', name: 'coder', workingFolder: 'worktree' }];
   const hint = 'Separate worktrees require a Git checkout with a commit.';

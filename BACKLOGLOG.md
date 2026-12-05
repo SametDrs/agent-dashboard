@@ -2,6 +2,12 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6.5 Task 6 review fixes and phase-end checks
+
+- Reviewer Codex Astra medium, 6 findings, all fixed by Codex Sol high: POSIX root `/` no longer matches UNC paths; backslash in POSIX folder names is not a separator for filtering/dedupe (workspace group keys unchanged); repeated UNC separators and redundant leading POSIX slashes accepted; renderer migrates a legacy `projectsRoot` snapshot (explicit empty list wins); folder-picker button stays on one line (EN/TR shots re-read).
+- Full vitest found 2 broken tests in `phase3Review.test.tsx` (`/^Model/` matched several elements after the Task 4 combobox); queries now target the combobox by name (Codex Sol medium). `mcpServer.test.ts` "real MCP lease revocation" failed once under full-suite load and passed 3/3 alone (flaky; watch).
+- Full vitest 1572 passed (4 skipped); `tsc -b` clean; build clean; full shots passed.
+
 ## 2026-12-05 — Phase 6.5 Task 7: e2e specs
 
 - `e2e/ui-fixes.spec.ts`: Codex models from the fake CLI and start with a picked one; limits in the sidebar with a one-row header at 1000x700; sidebar folder filter survives relaunch. Written by Codex Sol medium; `tsc -b` clean; not run (phase end, Samet's approval).

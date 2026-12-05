@@ -180,7 +180,7 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
             <h5 id="sidebar-folders-title">{t('settings.sidebarFolders')}</h5>
             <div className="opt">
               <small>{t('settings.sidebarFoldersHint')}</small>
-              <button type="button" className="btn" disabled={serverDisabled || pickingFolder || !window.core?.pickFolder}
+              <button type="button" className="btn" style={{ whiteSpace: 'nowrap' }} disabled={serverDisabled || pickingFolder || !window.core?.pickFolder}
                 onClick={() => void browseFolder()}>{t('settings.sidebarFolderBrowse')}</button>
             </div>
             {fields.sidebarFolders.length > 0 && <ul aria-labelledby="sidebar-folders-title" style={{ listStyle: 'none' }}>

@@ -37,6 +37,25 @@ test('parses sidebarFolders and migrates projectsRoot', () => {
   }
 });
 
+test('keeps POSIX folders with literal backslashes distinct', () => {
+  const sidebarFolders = ['/repo/a\\b', '/repo/a/b', '/repo/a\\B'];
+  expect(parseSettings({ ...DEFAULT_SETTINGS, sidebarFolders }, 'reject').sidebarFolders).toEqual(sidebarFolders);
+});
+
+test('deduplicates UNC paths with repeated server and share separators', () => {
+  const path = '\\\\Server\\\\Share\\repo';
+  const sidebarFolders = [path, '//server/share/REPO', '\\\\server\\share\\other'];
+  expect(parseSettings({ ...DEFAULT_SETTINGS, sidebarFolders }, 'reject').sidebarFolders).toEqual([path, sidebarFolders[2]]);
+});
+
+test('accepts and migrates POSIX paths with redundant leading slashes', () => {
+  const path = '///tmp/project';
+  const sidebarFolders = [path, '/tmp/project'];
+  expect(parseSettings({ ...DEFAULT_SETTINGS, sidebarFolders }, 'reject').sidebarFolders).toEqual([path]);
+  db.setSetting('server', JSON.stringify({ projectsRoot: path }));
+  expect(loadSettings(db).sidebarFolders).toEqual([path]);
+});
+
 test("default settings: language 'en', statuslineBridge false, sidebarFolders []", () => {
   expect(DEFAULT_SETTINGS).toMatchObject({ language: 'en', statuslineBridge: false, sidebarFolders: [] });
 });

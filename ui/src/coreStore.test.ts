@@ -128,14 +128,23 @@ test('role save and delete resolve with their correlated control replies', async
 });
 
 test('legacy settings in snapshots and updates receive current defaults', () => {
-  const legacy = { language: 'tr' } as ServerSettings;
-  const expected = { ...DEFAULT_SETTINGS, ...legacy };
+  const legacy = { language: 'tr', projectsRoot: '  C:/legacy  ' } as unknown as ServerSettings;
+  const expected = { ...DEFAULT_SETTINGS, language: 'tr', sidebarFolders: ['C:/legacy'] };
   const state = dashReducer(initialDashState, { ...snapshot, settings: legacy });
   expect(state.settings).toEqual(expected);
 
   const updated = dashReducer(state, { type: 'settings', settings: { ...legacy, language: 'en' } });
   expect(updated.settings).toEqual({ ...expected, language: 'en' });
   expect(updated.settings?.enabledProviders).toBe(state.settings?.enabledProviders);
+});
+
+test('legacy projectsRoot is ignored when sidebarFolders is present or the root is invalid', () => {
+  const current = { ...DEFAULT_SETTINGS, projectsRoot: 'C:/legacy' };
+  const state = dashReducer(initialDashState, { ...snapshot, settings: current });
+  expect(state.settings).toEqual(DEFAULT_SETTINGS);
+
+  const invalid = { projectsRoot: 'relative/path' } as unknown as ServerSettings;
+  expect(dashReducer(state, { type: 'settings', settings: invalid }).settings).toEqual(DEFAULT_SETTINGS);
 });
 
 test('settings echoes preserve unchanged provider flags and replace changed flags', () => {
