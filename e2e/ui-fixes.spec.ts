@@ -137,12 +137,12 @@ test('sidebar folder filter survives relaunch', async () => {
   await folders.getByRole('button', { name: 'Add', exact: true }).click();
   await expect.poll(async () => (await snapshot(app)).settings.sidebarFolders).toEqual([selectedFolder]);
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(sidebar.getByRole('button', { name: '1 folders · 1 hidden', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: '1 folder · 1 hidden', exact: true })).toBeVisible();
 
   await app.close();
   apps.delete(app);
   const restored = (await launch(profile)).page.getByRole('complementary');
-  await expect(restored.getByRole('button', { name: '1 folders · 1 hidden', exact: true })).toBeVisible();
+  await expect(restored.getByRole('button', { name: '1 folder · 1 hidden', exact: true })).toBeVisible();
   await expect(restored.getByRole('button', { name: /^included-project Claude/ })).toBeVisible();
   await expect(restored.getByRole('button', { name: /^excluded-project Claude/ })).toHaveCount(0);
 });

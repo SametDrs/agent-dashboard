@@ -21,17 +21,20 @@ const claudeHandoff = path.join(synthetic, 'claude-handoff.ndjson');
 // Keep the fields the pre-MCP replays assert. In particular, ACP startup params
 // can now contain a complete Dashboard lease and must never be logged wholesale.
 const reportStdin = (cwd: string, newThreadFallback?: string) => `data:text/javascript,${encodeURIComponent(String.raw`
-  import { appendFileSync, existsSync } from 'node:fs';
+  import { appendFileSync, existsSync, realpathSync } from 'node:fs';
+  import { tmpdir } from 'node:os';
   import path from 'node:path';
   import { StringDecoder } from 'node:string_decoder';
   const argv = process.argv.slice(2);
-  const report = argv[argv.indexOf('--report') + 1];
   const expectedCwd = ${JSON.stringify(cwd)};
   const fallback = ${JSON.stringify(newThreadFallback ?? null)};
-  // The self hand-off launches a second app-server in the same app launch.
-  if (fallback && existsSync(report)) process.argv[process.argv.indexOf('--fixture') + 1] = fallback;
-  const record = value => appendFileSync(report, JSON.stringify(value) + '\n');
   const normalize = value => process.platform === 'win32' ? path.normalize(value).toLowerCase() : path.normalize(value);
+  // Core runs model probes in the temp directory. Sessions use directories created inside it.
+  const isProbe = normalize(process.cwd()) === normalize(realpathSync(tmpdir()));
+  const report = argv[argv.indexOf('--report') + 1] + (isProbe ? '.probes' : '');
+  // The self hand-off launches a second app-server in the same app launch.
+  if (!isProbe && fallback && existsSync(report)) process.argv[process.argv.indexOf('--fixture') + 1] = fallback;
+  const record = value => appendFileSync(report, JSON.stringify(value) + '\n');
   const cwdMatches = value => typeof value === 'string' && normalize(value) === normalize(expectedCwd);
   record({ pid: process.pid, cwdMatches: cwdMatches(process.cwd()) });
   const cleanText = text => text
@@ -208,7 +211,7 @@ async function newSession(page: Page, cwd: string, provider: Provider | typeof c
   await picker.getByRole('button', { name: provider.label, exact: true }).click();
   await expect(picker.getByLabel('Folder')).toHaveValue(presetFolder);
   await picker.getByLabel('Folder').fill(cwd);
-  if ('model' in provider) await picker.getByLabel(/^Model/).fill(provider.model);
+  if ('model' in provider) await picker.getByRole('combobox', { name: 'Model', exact: true }).fill(provider.model);
   await picker.getByRole('button', { name: 'Start session' }).click();
   await expect(picker).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: 'Message' })).toBeVisible();
@@ -394,8 +397,14 @@ for (const provider of providers) {
       const pid = (await readReport(report))[0]?.pid ?? 0;
       expect(pid).toBeGreaterThan(0);
       expect(alive(pid)).toBe(true);
+      const probeReport = `${report}.probes`;
+      if (provider.label === 'Codex') {
+        await expect.poll(async () => (await readReport(probeReport)).some(line => line.pid !== undefined)).toBe(true);
+      }
       await close(app);
-      await expect.poll(() => alive(pid)).toBe(false);
+      const reports = await Promise.all([readReport(report), readReport(probeReport)]);
+      const pids = reports.flat().flatMap(line => line.pid === undefined ? [] : [line.pid]);
+      await expect.poll(() => pids.filter(alive)).toEqual([]);
     });
   });
 }

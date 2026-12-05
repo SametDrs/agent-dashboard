@@ -59,9 +59,10 @@ test.afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
 });
 
-test('window opens and shows limits bar plus the three fixture sessions', async () => {
+test('window opens and shows sidebar usage limits plus the three fixture sessions', async () => {
   const { app, page } = await launch(await makeFixtureHome());
-  await expect(page.locator('.lim')).toHaveCount(3);
+  const limits = page.getByRole('complementary').getByRole('region', { name: 'Usage limits' });
+  await expect(limits.getByRole('heading')).toHaveCount(3);
   await expect(page.locator('.card')).toHaveCount(3);
   await expect(page.locator('.card.claude')).toHaveCount(1);
   await expect(page.locator('.card.agy')).toHaveCount(1);
@@ -71,18 +72,18 @@ test('window opens and shows limits bar plus the three fixture sessions', async 
   expect(snap.type).toBe('snapshot');
   expect(snap.sessions.map(x => x.id).sort()).toEqual(['agy:cascade', 'claude:main']);
   expect(snap.agents.filter(x => x.provider === 'codex')).toHaveLength(1);
-  await expect(page.locator('.lim.codex')).toContainText('22%');
+  await expect(limits.locator('.lim.codex')).toContainText('22%');
 });
 
-test('empty home shows every limit as —', async () => {
+test('empty home shows no usage data for any provider', async () => {
   const { page } = await launch(await makeEmptyHome());
   await expect(page.locator('.live-pill')).toBeVisible();
   await expect(page.locator('.ws')).toHaveText(/connected/i);
-  await expect(page.locator('.lim')).toHaveCount(3);
-  const values = page.locator('.lim .row > span:last-child');
-  const n = await values.count();
-  expect(n).toBeGreaterThan(0);
-  for (let i = 0; i < n; i++) await expect(values.nth(i)).toHaveText('—');
+  const limits = page.getByRole('complementary').getByRole('region', { name: 'Usage limits' });
+  for (const provider of ['claude', 'codex', 'agy']) {
+    await expect(limits.locator(`.lim.${provider}`)).toContainText('No data yet');
+  }
+  await expect(limits.locator('.row')).toHaveCount(0);
   await expect(page.locator('.card')).toHaveCount(0);
 });
 

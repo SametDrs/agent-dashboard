@@ -2,6 +2,11 @@
 
 Newest first. One entry per finished task: date, task, commit, writer/reviewer, tests, notes.
 
+## 2026-12-05 — Phase 6.5 phase-end e2e
+
+- First run: 16 failed, 29 passed, 5 skipped. No product bug found; specs were outdated: `getByLabel(/^Model/)` matched combobox + listbox; limits are compact rows / "No data yet" in the sidebar; model probe launches of the fake CLIs counted as session launches (probe launches now reported separately, liveness/ID lookups use the session report); singular "1 folder" label. Fixed by Codex Sol high (specs + `core/test/helpers/fakeMcpClient.mjs`).
+- Second run: 45 passed, 5 skipped. Samet (2026-12-05): e2e no longer needs his approval; he runs the manual smoke himself.
+
 ## 2026-12-05 — Phase 6.5 Task 6 review fixes and phase-end checks
 
 - Reviewer Codex Astra medium, 6 findings, all fixed by Codex Sol high: POSIX root `/` no longer matches UNC paths; backslash in POSIX folder names is not a separator for filtering/dedupe (workspace group keys unchanged); repeated UNC separators and redundant leading POSIX slashes accepted; renderer migrates a legacy `projectsRoot` snapshot (explicit empty list wins); folder-picker button stays on one line (EN/TR shots re-read).

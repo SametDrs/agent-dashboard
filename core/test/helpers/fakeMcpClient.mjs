@@ -1,7 +1,8 @@
 // Opt-in, loopback-only actions and evidence for the synthetic Electron replays.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 const roles = new Set(['coder', 'scout'])
@@ -78,8 +79,10 @@ function summarizeStatus(status) {
 
 export function createFakeMcp(argv, protocol) {
   const flag = name => argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined
-  const report = flag('--mcp-report')
-  if (!report) return undefined
+  const reportPath = flag('--mcp-report')
+  if (!reportPath) return undefined
+  // Model discovery launches the same CLI in the temp directory, outside the fixture workspace.
+  const report = sameCwd(process.cwd(), realpathSync(tmpdir())) ? `${reportPath}.probes` : reportPath
   const record = (call, fields = {}) => appendFileSync(report, JSON.stringify({ call, ...fields }) + '\n')
   const cwdMatches = sameCwd(process.cwd(), flag('--expected-cwd'))
   const role = flag('--mcp-role')

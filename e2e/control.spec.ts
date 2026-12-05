@@ -63,9 +63,9 @@ async function say(page: Page, text: string) {
   await box.press('Enter');
 }
 
-async function reportLines(file: string): Promise<Record<string, unknown>[]> {
+async function reportLines(file: string): Promise<{ argv?: string[] }[]> {
   const raw = await readFile(file, 'utf8').catch(() => '');
-  return raw.split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>);
+  return raw.split('\n').filter(Boolean).map(line => JSON.parse(line) as { argv?: string[] });
 }
 
 /** Windows only: command lines of node processes that mention `marker`. */
@@ -147,8 +147,8 @@ test('restart resumes the session as controlled', async () => {
   await newSession(first.page, cwd);
   await say(first.page, 'hi');
   await expect(first.page.locator('.msg.assistant')).toHaveText('ok');
-  const created = (await reportLines(first.report))[0]!['argv'] as string[];
-  const sessionId = created[created.indexOf('--session-id') + 1]!;
+  const created = (await reportLines(first.report)).find(line => line.argv?.includes('--session-id'))?.argv;
+  const sessionId = created?.[created.indexOf('--session-id') + 1];
   expect(sessionId).toMatch(/^[0-9a-f-]{36}$/);
   await first.app.close();
 
@@ -166,9 +166,10 @@ test('restart resumes the session as controlled', async () => {
   // The history already holds one reply; the resumed run adds the second.
   await expect(second.page.locator('.msg.assistant')).toHaveCount(2);
   await expect(second.page.getByText('Session resumed')).toBeVisible();
-  await expect.poll(async () => (await reportLines(second.report)).length).toBeGreaterThan(0);
-  const argv = (await reportLines(second.report))[0]!['argv'] as string[];
-  expect(argv[argv.indexOf('--resume') + 1]).toBe(sessionId);
+  await expect.poll(async () => {
+    const argv = (await reportLines(second.report)).find(line => line.argv?.includes('--resume'))?.argv;
+    return argv?.[argv.indexOf('--resume') + 1];
+  }).toBe(sessionId);
   expect(second.errors).toEqual([]);
 });
 
