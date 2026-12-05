@@ -41,6 +41,20 @@ test('no provider shows the setup empty state', () => {
   expect(onSetup).toHaveBeenCalledOnce();
 });
 
+test('no provider focuses the setup action', () => {
+  render(<NewSession {...props} enabledProviders={{ claude: false, codex: false, agy: false }} onCreated={vi.fn()} onSetup={vi.fn()} />);
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open setup' }));
+});
+
+test('no provider without setup offers Open Settings', () => {
+  const onSettings = vi.fn();
+  render(<NewSession {...props} enabledProviders={{ claude: false, codex: false, agy: false }} onCreated={vi.fn()} onSettings={onSettings} />);
+  const action = screen.getByRole('button', { name: 'Open Settings' });
+  expect(document.activeElement).toBe(action);
+  fireEvent.click(action);
+  expect(onSettings).toHaveBeenCalledOnce();
+});
+
 test('keeps the initial folder captured when the dialog opens', async () => {
   const onCreated = vi.fn();
   const { rerender } = render(<NewSession {...props} initialCwd="/work/first" onCreated={onCreated} />);

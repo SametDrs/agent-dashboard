@@ -56,8 +56,8 @@ export interface HubOptions {
   /** Fixed Codex / agy commands, e2e only. Kept for their adapters (phase 3 Tasks 5 and 6); unused until then. */
   codexCommand?: string[];
   agyCommand?: string[];
-  /** Test seams for CLI detection: the probe runner and the registry PATH reader. */
-  setup?: { run?: ProbeRun; readRegistryPath?: RegistryPathReader };
+  /** Test seams for CLI detection: the probe runner and the registry PATH reader. `registryPath: false` (E2E) skips the registry PATH refresh. */
+  setup?: { run?: ProbeRun; readRegistryPath?: RegistryPathReader; registryPath?: boolean };
 }
 
 const PROVIDERS: readonly Provider[] = ['claude', 'codex', 'agy'];
@@ -165,7 +165,8 @@ export class CoreHub {
   constructor(opts: HubOptions) {
     this.skipOnboarding = opts.skipOnboarding === true;
     this.probeRun = opts.setup?.run ?? runProbe;
-    this.readRegistryPath = opts.setup?.readRegistryPath ?? (signal => readRegistryPath(process.env, signal));
+    this.readRegistryPath = opts.setup?.registryPath === false ? async () => []
+      : opts.setup?.readRegistryPath ?? (signal => readRegistryPath(process.env, signal));
     this.home = path.resolve(opts.home);
     this.dataDir = opts.dataDir;
     this.claudeMcpTempDir = path.resolve(this.dataDir, 'tmp', 'claude-mcp');

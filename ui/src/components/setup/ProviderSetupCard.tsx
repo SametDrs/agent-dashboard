@@ -8,6 +8,20 @@ import { ErrorNote } from '../ui/State';
 
 export interface InstallConfirmation { row: CliStatus; run(): void }
 
+/** A docs URL as selectable mono text with a copy button and a copy-failure note. */
+export function CopyUrl({ url }: { url: string }) {
+  const t = useT();
+  const [failed, setFailed] = useState(false);
+  return <>
+    <span className="mono">{url}</span>
+    <button type="button" className="btn" onClick={async () => {
+      try { await navigator.clipboard.writeText(url); setFailed(false); }
+      catch { setFailed(true); }
+    }}>{t('setup.copy')}</button>
+    {failed && <ErrorNote>{t('setup.copyFailed')}</ErrorNote>}
+  </>;
+}
+
 export function ProviderSetupCard({ row, active, enabled, toggle, confirm, onExit }: {
   row: CliStatus; active: boolean; enabled: boolean; toggle(): void; confirm(value: InstallConfirmation): void; onExit(): void;
 }) {
@@ -16,7 +30,6 @@ export function ProviderSetupCard({ row, active, enabled, toggle, confirm, onExi
   const [id, setId] = useState<string>();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<TerminalReplyMsg['error'] | 'failure'>();
-  const [copyFailed, setCopyFailed] = useState(false);
   const owner = useRef<{ id?: string }>();
   const reported = useRef<string>();
   const terminal = useCore().terminals.find(item => item.id === id);
@@ -60,10 +73,7 @@ export function ProviderSetupCard({ row, active, enabled, toggle, confirm, onExi
     <label><input type="checkbox" role="switch" checked={enabled} onChange={toggle} /> {t('setup.use', { provider: name })}</label>
     {!row.installed && (row.installCommand
       ? <button className="btn" disabled={busy} onClick={() => confirm({ row, run: () => void launch('install') })}>{t('setup.install')}</button>
-      : <><span className="mono">{row.docsUrl}</span><button className="btn" onClick={async () => {
-        try { await navigator.clipboard.writeText(row.docsUrl); setCopyFailed(false); }
-        catch { setCopyFailed(true); }
-      }}>{t('setup.copy')}</button>{copyFailed && <ErrorNote>{t('setup.copyFailed')}</ErrorNote>}</>)}
+      : <CopyUrl url={row.docsUrl} />)}
     {row.canSignIn && <button className="btn" disabled={busy} onClick={() => void launch('login')}>{t('setup.login')}</button>}
     {error && <ErrorNote>{t(`pty.${error}`)}</ErrorNote>}
     {id && <div className="setup-terminal"><TermView terminalId={id} active={active} label={name} /></div>}

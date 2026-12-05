@@ -205,8 +205,9 @@
   .setup-body,.setup-card{display:grid;gap:var(--space-5);overflow-wrap:anywhere}
   .setup-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-5);margin-block:var(--space-5)}
   .setup-card{min-width:0;align-content:start;padding:var(--space-6);background:var(--color-surface);border:1px solid var(--color-border);border-top-width:3px;border-radius:var(--radius-md)}
-  .setup-card .btn,.setup-card .chip{justify-self:start}
+  .setup-card .btn,.setup-card .chip,.setup-body>.btn{justify-self:start}
   .setup-card .chip{white-space:normal}
+  .setup-status{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-4)}
   .setup-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--space-4)}
   .setup-terminal{height:clamp(11rem,25dvh,18rem);min-width:0}
   .setup-terminal .pty-view{height:100%}

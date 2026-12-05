@@ -45,6 +45,9 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
   const entries = providerOrder.map((provider): ProviderInfo =>
     providers.find(info => info.provider === provider) ?? { provider, available: false, efforts: [], capabilities: fallbackCapabilities });
   const choices = entries.filter(item => item.enabled !== false && enabledProviders?.[item.provider] !== false);
+  const emptyAction = useRef<HTMLButtonElement>(null);
+  const noChoices = !choices.length;
+  useEffect(() => { if (noChoices) emptyAction.current?.focus(); }, [noChoices]);
   const firstAvailable = choices.find(item => item.available)?.provider;
   const [provider, setProvider] = useState<Provider>(() => firstAvailable ?? 'claude');
   const [cwd, setCwd] = useState(initialCwd);
@@ -231,7 +234,8 @@ export function NewSession({ connected, providers = [], enabledProviders, initia
       <form className="settings" role="dialog" aria-modal="true" aria-labelledby="new-title" onSubmit={event => void submit(event)}>
         <div className="sh"><h3 id="new-title">{t('new.title')}</h3><button type="button" className="x" aria-label={t('new.close')} onClick={onClose}>×</button></div>
         {!choices.length ? <EmptyState title={t('setup.none')} action={
-          <button type="button" className="btn" data-open-setup onClick={onSetup}>{t('setup.open')}</button>
+          <button ref={emptyAction} type="button" className="btn" data-open-setup onClick={onSetup ?? onSettings}>
+            {t(onSetup ? 'setup.open' : 'ctl.openSettings')}</button>
         } /> : <div className="sb newform">
           <div className="prov-label" id="new-provider-label">{t('new.provider')}</div>
           <div className="prov-picker" role="group" aria-labelledby="new-provider-label">

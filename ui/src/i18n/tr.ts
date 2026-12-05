@@ -34,6 +34,10 @@ export const tr: Record<MessageKey, string> = {
   'setup.later': 'Sağlayıcı seçilmedi. Sağlayıcıları daha sonra Ayarlar’dan ekleyebilirsiniz.',
   'setup.check': 'Yeniden denetle',
   'setup.checking': 'Sağlayıcılar denetleniyor…',
+  'setup.rechecking': 'Sağlayıcılar yeniden denetleniyor…',
+  'setup.unavailable': 'Sağlayıcı denetimi kullanılamıyor.',
+  'setup.detectTimeout': 'Sağlayıcı denetimi zaman aşımına uğradı.',
+  'setup.cancelled': 'Sağlayıcı denetimi iptal edildi.',
   'setup.detectFailed': 'Sağlayıcılar denetlenemedi.',
   'lang.tr': 'Türkçe',
 

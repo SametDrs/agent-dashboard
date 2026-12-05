@@ -2299,6 +2299,19 @@ test('setup detection re-reads the registry PATH and publishes newly found binar
   expect((await client.next('providers')).providers.find(p => p.provider === 'codex')?.available).toBe(true);
 });
 
+test('setup detection with the registry PATH refresh off (E2E) never reads the registry', async () => {
+  const run = vi.fn(async () => ({ code: 0, stdout: '1.0.0', stderr: '', timedOut: false }));
+  const readRegistryPath = vi.fn(async () => [join(dataDir, 'host-bin')]);
+  hub = new CoreHub({ home, dataDir, claudeCommand: ['fake-claude'], setup: { run, readRegistryPath, registryPath: false } });
+  await hub.start();
+  const client = await connect();
+  await client.next('snapshot');
+  client.send({ type: 'ctlSetupDetect', requestId: 1 });
+  const { setup } = await client.next('ctlReply');
+  expect(setup).toHaveLength(3);
+  expect(readRegistryPath).not.toHaveBeenCalled();
+});
+
 test('stop aborts in-flight setup probes', async () => {
   const signals: AbortSignal[] = [];
   const run = vi.fn((_file: string, _args: string[], _timeout: number, signal?: AbortSignal) => {

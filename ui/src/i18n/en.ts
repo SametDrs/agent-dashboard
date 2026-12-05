@@ -32,6 +32,10 @@ export const en = {
   'setup.later': 'No providers selected. You can add providers later in Settings.',
   'setup.check': 'Re-check',
   'setup.checking': 'Checking providers…',
+  'setup.rechecking': 'Re-checking providers…',
+  'setup.unavailable': 'Provider check is not available.',
+  'setup.detectTimeout': 'Provider check timed out.',
+  'setup.cancelled': 'Provider check cancelled.',
   'setup.detectFailed': 'Could not check providers.',
   'lang.tr': 'Türkçe',
 

@@ -1,6 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { binarySearchPath } from '../src/providers/resolveBinary';
-import { expandWindowsVars, parseRegPath, readRegistryPath, refreshSearchEnv } from '../src/onboarding/searchPath';
+import { expandWindowsVars, parseRegPath, readRegistryPath, refreshSearchEnv, registryPathRefresh } from '../src/onboarding/searchPath';
 
 test('expands %VARS% case-insensitively and rejects unknown ones', () => {
   const env = { UserProfile: 'C:\\Users\\sample', SystemRoot: 'C:\\Windows' };
@@ -53,4 +53,10 @@ test('readRegistryPath reads nothing off Windows or without an absolute SystemRo
   expect(await readRegistryPath({ SystemRoot: 'Windows' }, undefined, 'win32', exec)).toEqual([]);
   expect(await readRegistryPath({}, undefined, 'win32', exec)).toEqual([]);
   expect(exec).not.toHaveBeenCalled();
+});
+
+test('E2E mode disables the registry PATH refresh', () => {
+  expect(registryPathRefresh({ AD_E2E: '1' })).toBe(false);
+  expect(registryPathRefresh({})).toBe(true);
+  expect(registryPathRefresh({ AD_E2E: '0' })).toBe(true);
 });

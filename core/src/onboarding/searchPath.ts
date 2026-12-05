@@ -19,6 +19,11 @@ const WIN_ABSOLUTE = /^(?:[a-zA-Z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/;
 
 const defaultExec: Exec = (file, args, opts, cb) => execFile(file, args, opts, (error, stdout) => cb(error, String(stdout)));
 
+/** False under AD_E2E=1: E2E runs must search only the PATH they pass, never the host's registry PATH. */
+export function registryPathRefresh(env: NodeJS.ProcessEnv): boolean {
+  return env['AD_E2E'] !== '1';
+}
+
 /** Expands %NAME% from env (case-insensitive). Null when a variable is not set. */
 export function expandWindowsVars(value: string, env: NodeJS.ProcessEnv): string | null {
   const lookup = new Map(Object.entries(env).map(([key, val]) => [key.toUpperCase(), val]));

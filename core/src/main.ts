@@ -1,6 +1,7 @@
 import os from 'node:os';
 import { parseCoreControl, type CoreStatus } from '../../shared/coreControl';
 import { CoreHub } from './hub';
+import { registryPathRefresh } from './onboarding/searchPath';
 import { portClient, type PortLike } from './portClient';
 
 /** Minimal typing of Electron's utilityProcess parentPort (no electron import). */
@@ -38,6 +39,7 @@ function run() {
   const hub = new CoreHub({
     home: arg('home') || os.homedir(), dataDir,
     skipOnboarding: process.env['AD_E2E'] === '1' && process.argv.includes('--skip-onboarding'),
+    setup: { registryPath: registryPathRefresh(process.env) },
     claudeCommand: fixedCommand('claude-command'), codexCommand: fixedCommand('codex-command'), agyCommand: fixedCommand('agy-command'),
   });
   const abort = new AbortController();
