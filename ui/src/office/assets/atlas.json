@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "tile": 16,
   "sprites": {
     "floor": {
@@ -85,6 +85,309 @@
       "y": 16,
       "w": 80,
       "h": 64
+    },
+    "desk0": {
+      "x": 0,
+      "y": 368,
+      "w": 32,
+      "h": 32
+    },
+    "desk90": {
+      "x": 32,
+      "y": 368,
+      "w": 32,
+      "h": 32
+    },
+    "desk180": {
+      "x": 64,
+      "y": 368,
+      "w": 32,
+      "h": 32
+    },
+    "desk270": {
+      "x": 96,
+      "y": 368,
+      "w": 32,
+      "h": 32
+    },
+    "sofa90": {
+      "x": 128,
+      "y": 368,
+      "w": 16,
+      "h": 32
+    },
+    "sofa270": {
+      "x": 144,
+      "y": 368,
+      "w": 16,
+      "h": 32
+    },
+    "sofa180": {
+      "x": 160,
+      "y": 368,
+      "w": 32,
+      "h": 16
+    },
+    "bookshelf0": {
+      "x": 160,
+      "y": 384,
+      "w": 32,
+      "h": 16
+    },
+    "bookshelf180": {
+      "x": 192,
+      "y": 368,
+      "w": 32,
+      "h": 16
+    },
+    "lamp": {
+      "x": 192,
+      "y": 384,
+      "w": 16,
+      "h": 16
+    },
+    "paint:woodWarm": {
+      "x": 0,
+      "y": 400,
+      "w": 16,
+      "h": 16
+    },
+    "paint:woodDark": {
+      "x": 16,
+      "y": 400,
+      "w": 16,
+      "h": 16
+    },
+    "paint:tileCream": {
+      "x": 32,
+      "y": 400,
+      "w": 16,
+      "h": 16
+    },
+    "paint:carpetGreen": {
+      "x": 48,
+      "y": 400,
+      "w": 16,
+      "h": 16
+    },
+    "paint:wallCream": {
+      "x": 64,
+      "y": 400,
+      "w": 16,
+      "h": 16
+    },
+    "paint:wallBrick": {
+      "x": 80,
+      "y": 400,
+      "w": 16,
+      "h": 16
+    },
+    "paint:wallSage": {
+      "x": 96,
+      "y": 400,
+      "w": 16,
+      "h": 16
+    }
+  },
+  "furniture": {
+    "desk": {
+      "names": {
+        "en": "Desk",
+        "tr": "Çalışma masası"
+      },
+      "w": 2,
+      "h": 2,
+      "sprites": {
+        "0": "desk0",
+        "90": "desk90",
+        "180": "desk180",
+        "270": "desk270"
+      },
+      "solid": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "seat": [
+        0,
+        1
+      ],
+      "layer": "object"
+    },
+    "sofa": {
+      "names": {
+        "en": "Sofa",
+        "tr": "Kanepe"
+      },
+      "w": 2,
+      "h": 1,
+      "sprites": {
+        "0": "sofa",
+        "90": "sofa90",
+        "180": "sofa180",
+        "270": "sofa270"
+      },
+      "solid": "all",
+      "layer": "object"
+    },
+    "table": {
+      "names": {
+        "en": "Table",
+        "tr": "Masa"
+      },
+      "w": 1,
+      "h": 1,
+      "sprites": {
+        "0": "table"
+      },
+      "solid": "all",
+      "layer": "object"
+    },
+    "plant": {
+      "names": {
+        "en": "Plant",
+        "tr": "Bitki"
+      },
+      "w": 1,
+      "h": 1,
+      "sprites": {
+        "0": "plant"
+      },
+      "solid": "all",
+      "layer": "object"
+    },
+    "rug": {
+      "names": {
+        "en": "Rug",
+        "tr": "Halı"
+      },
+      "w": 5,
+      "h": 4,
+      "sprites": {
+        "0": "rug"
+      },
+      "solid": [],
+      "area": "lounge",
+      "layer": "floor"
+    },
+    "window": {
+      "names": {
+        "en": "Window",
+        "tr": "Pencere"
+      },
+      "w": 1,
+      "h": 1,
+      "sprites": {
+        "0": "window"
+      },
+      "solid": [],
+      "mount": "wall",
+      "layer": "object"
+    },
+    "door": {
+      "names": {
+        "en": "Door",
+        "tr": "Kapı"
+      },
+      "w": 1,
+      "h": 1,
+      "sprites": {
+        "0": "door"
+      },
+      "solid": [],
+      "mount": "wall",
+      "door": true,
+      "layer": "object"
+    },
+    "bookshelf": {
+      "names": {
+        "en": "Bookshelf",
+        "tr": "Kitaplık"
+      },
+      "w": 2,
+      "h": 1,
+      "sprites": {
+        "0": "bookshelf0",
+        "180": "bookshelf180"
+      },
+      "solid": "all",
+      "layer": "object"
+    },
+    "lamp": {
+      "names": {
+        "en": "Lamp",
+        "tr": "Lamba"
+      },
+      "w": 1,
+      "h": 1,
+      "sprites": {
+        "0": "lamp"
+      },
+      "solid": "all",
+      "layer": "object"
+    }
+  },
+  "paints": {
+    "woodWarm": {
+      "kind": "floor",
+      "sprite": "paint:woodWarm",
+      "names": {
+        "en": "Warm wood",
+        "tr": "Sıcak ahşap"
+      }
+    },
+    "woodDark": {
+      "kind": "floor",
+      "sprite": "paint:woodDark",
+      "names": {
+        "en": "Dark wood",
+        "tr": "Koyu ahşap"
+      }
+    },
+    "tileCream": {
+      "kind": "floor",
+      "sprite": "paint:tileCream",
+      "names": {
+        "en": "Cream tile",
+        "tr": "Krem karo"
+      }
+    },
+    "carpetGreen": {
+      "kind": "floor",
+      "sprite": "paint:carpetGreen",
+      "names": {
+        "en": "Green carpet",
+        "tr": "Yeşil halı"
+      }
+    },
+    "wallCream": {
+      "kind": "wall",
+      "sprite": "paint:wallCream",
+      "names": {
+        "en": "Cream wall",
+        "tr": "Krem duvar"
+      }
+    },
+    "wallBrick": {
+      "kind": "wall",
+      "sprite": "paint:wallBrick",
+      "names": {
+        "en": "Brick wall",
+        "tr": "Tuğla duvar"
+      }
+    },
+    "wallSage": {
+      "kind": "wall",
+      "sprite": "paint:wallSage",
+      "names": {
+        "en": "Sage wall",
+        "tr": "Adaçayı duvar"
+      }
     }
   },
   "characters": {
@@ -139,6 +442,30 @@
       },
       "type1": {
         "x": 128,
+        "y": 80,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown0": {
+        "x": 144,
+        "y": 80,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown1": {
+        "x": 160,
+        "y": 80,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide0": {
+        "x": 176,
+        "y": 80,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide1": {
+        "x": 192,
         "y": 80,
         "w": 16,
         "h": 32
@@ -198,6 +525,30 @@
         "y": 112,
         "w": 16,
         "h": 32
+      },
+      "typeDown0": {
+        "x": 144,
+        "y": 112,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown1": {
+        "x": 160,
+        "y": 112,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide0": {
+        "x": 176,
+        "y": 112,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide1": {
+        "x": 192,
+        "y": 112,
+        "w": 16,
+        "h": 32
       }
     },
     "p-agy": {
@@ -251,6 +602,30 @@
       },
       "type1": {
         "x": 128,
+        "y": 144,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown0": {
+        "x": 144,
+        "y": 144,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown1": {
+        "x": 160,
+        "y": 144,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide0": {
+        "x": 176,
+        "y": 144,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide1": {
+        "x": 192,
         "y": 144,
         "w": 16,
         "h": 32
@@ -310,6 +685,30 @@
         "y": 176,
         "w": 16,
         "h": 32
+      },
+      "typeDown0": {
+        "x": 144,
+        "y": 176,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown1": {
+        "x": 160,
+        "y": 176,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide0": {
+        "x": 176,
+        "y": 176,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide1": {
+        "x": 192,
+        "y": 176,
+        "w": 16,
+        "h": 32
       }
     },
     "a2": {
@@ -363,6 +762,30 @@
       },
       "type1": {
         "x": 128,
+        "y": 208,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown0": {
+        "x": 144,
+        "y": 208,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown1": {
+        "x": 160,
+        "y": 208,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide0": {
+        "x": 176,
+        "y": 208,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide1": {
+        "x": 192,
         "y": 208,
         "w": 16,
         "h": 32
@@ -422,6 +845,30 @@
         "y": 240,
         "w": 16,
         "h": 32
+      },
+      "typeDown0": {
+        "x": 144,
+        "y": 240,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown1": {
+        "x": 160,
+        "y": 240,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide0": {
+        "x": 176,
+        "y": 240,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide1": {
+        "x": 192,
+        "y": 240,
+        "w": 16,
+        "h": 32
       }
     },
     "a4": {
@@ -475,6 +922,30 @@
       },
       "type1": {
         "x": 128,
+        "y": 272,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown0": {
+        "x": 144,
+        "y": 272,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown1": {
+        "x": 160,
+        "y": 272,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide0": {
+        "x": 176,
+        "y": 272,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide1": {
+        "x": 192,
         "y": 272,
         "w": 16,
         "h": 32
@@ -534,6 +1005,30 @@
         "y": 304,
         "w": 16,
         "h": 32
+      },
+      "typeDown0": {
+        "x": 144,
+        "y": 304,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown1": {
+        "x": 160,
+        "y": 304,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide0": {
+        "x": 176,
+        "y": 304,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide1": {
+        "x": 192,
+        "y": 304,
+        "w": 16,
+        "h": 32
       }
     },
     "a6": {
@@ -587,6 +1082,30 @@
       },
       "type1": {
         "x": 128,
+        "y": 336,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown0": {
+        "x": 144,
+        "y": 336,
+        "w": 16,
+        "h": 32
+      },
+      "typeDown1": {
+        "x": 160,
+        "y": 336,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide0": {
+        "x": 176,
+        "y": 336,
+        "w": 16,
+        "h": 32
+      },
+      "typeSide1": {
+        "x": 192,
         "y": 336,
         "w": 16,
         "h": 32

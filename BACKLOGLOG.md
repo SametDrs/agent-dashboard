@@ -702,3 +702,9 @@ The first regression run failed 17 new cases covering all 12 findings and passed
 
 - Plan `docs/superpowers/plans/2026-12-05-v2-phase8-office-editor.md` (7 tasks), written by a Claude Opus agent. Samet approved all remaining phase plans in advance.
 - Plan decisions to check: only the built-in floor template (not user-editable); a role added after a floor layout was saved gets no desk there (its agents take a spare); room resizing out of scope.
+
+## 2026-12-05 — Phase 8 Task 1 (atlas v2)
+
+- Commit: pending (manager commits). Writer Claude Sonnet coder; review pending.
+- `atlas.json` is `version: 2` with `furniture` (desk 2x2 with baked chair and 4 rotations, sofa 4 rotations, table, plant, rug, window, door, bookshelf 0/180, lamp) and `paints` (4 floors, 3 walls); `atlas.ts` gains `furnitureCatalog` and requires version 2; new `furniture.ts` (`footprint`, `rotationsOf`, `nextRotation`). Seated frames `typeDown0/1`, `typeSide0/1` for all 9 characters. Atlas is now 240x416; phase 7 sprite keys unchanged.
+- Test: `npx vitest run ui/src/office` 97 passed (9 files); `npx tsc -b` clean.

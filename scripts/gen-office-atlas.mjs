@@ -15,7 +15,8 @@ const looks = {
   a5: { shirt: '#ab6951', hair: '#484041', skin: '#d99c72', cut: 'bob' },
   a6: { shirt: '#7f778e', hair: '#795235', skin: '#f1c9a5', cut: 'short' },
 };
-const height = characterTop + 32 * Object.keys(looks).length;
+const extrasTop = characterTop + 32 * Object.keys(looks).length;
+const height = extrasTop + 48;
 const pixels = Buffer.alloc(width * height * 4);
 const sprites = {};
 const characters = {};
@@ -44,31 +45,98 @@ function sprite(name, x, y, w, h, paint) {
   paint(brush(rect));
 }
 
-sprite('floor', 0, 0, 16, 16, r => {
-  const boards = ['#93623f', '#8a5a3b', '#986641', '#8e5e3d'];
-  const joints = [12, 4, 15, 7];
-  for (let i = 0; i < boards.length; i++) {
-    const y = i * 4;
-    r(0, y, 16, 4, boards[i]);
-    r(0, y, 16, 1, '#805234');
-    r(joints[i], y + 1, 1, 3, '#815337');
-  }
-  r(1, 1, 7, 1, '#9d6b47');
-  r(6, 6, 8, 1, '#946343');
-  r(3, 10, 3, 1, '#8a593a');
-  r(4, 11, 1, 1, '#845637');
-  r(9, 13, 6, 1, '#996743');
-});
+// Floor paints repeat every 16 px in both directions, so neighbouring tiles join without a seam.
+const warmWood = {
+  boards: ['#93623f', '#8a5a3b', '#986641', '#8e5e3d'], line: '#805234', joint: '#815337',
+  hiA: '#9d6b47', hiB: '#946343', specA: '#8a593a', specB: '#845637', hiC: '#996743',
+};
+const darkWood = {
+  boards: ['#6f4730', '#664029', '#74492f', '#6a432c'], line: '#583826', joint: '#5a3a29',
+  hiA: '#7b5036', hiB: '#74492f', specA: '#5f3d2b', specB: '#583826', hiC: '#7a4f35',
+};
 
-function wall(r) {
-  r(0, 0, 16, 16, '#c9b48a');
-  r(0, 0, 16, 2, '#e4ce9e');
-  r(0, 2, 16, 1, '#d6bf92');
-  r(3, 6, 2, 1, '#c2aa81');
-  r(11, 9, 2, 1, '#d1bb91');
+function wood(r, pal) {
+  const joints = [12, 4, 15, 7];
+  for (let i = 0; i < pal.boards.length; i++) {
+    const y = i * 4;
+    r(0, y, 16, 4, pal.boards[i]);
+    r(0, y, 16, 1, pal.line);
+    r(joints[i], y + 1, 1, 3, pal.joint);
+  }
+  r(1, 1, 7, 1, pal.hiA);
+  r(6, 6, 8, 1, pal.hiB);
+  r(3, 10, 3, 1, pal.specA);
+  r(4, 11, 1, 1, pal.specB);
+  r(9, 13, 6, 1, pal.hiC);
+}
+
+function tileFloor(r) {
+  for (let ty = 0; ty < 2; ty++) {
+    for (let tx = 0; tx < 2; tx++) {
+      const left = tx * 8;
+      const top = ty * 8;
+      const light = (tx + ty) % 2 === 0;
+      r(left, top, 8, 8, '#cdbb97');
+      r(left + 1, top + 1, 7, 7, light ? '#eadfc3' : '#e2d5b6');
+      r(left + 1, top + 1, 6, 1, light ? '#f3ead2' : '#ebdfc2');
+      r(left + 1, top + 7, 7, 1, light ? '#dccfae' : '#d6c8a6');
+      r(left + 3, top + 3, 2, 1, light ? '#e2d6b9' : '#dacca9');
+    }
+  }
+}
+
+function carpet(r) {
+  r(0, 0, 16, 16, '#5f7d5b');
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      if ((x + y * 2) % 4 === 0) r(x, y, 1, 1, '#688763');
+      if ((x * 3 + y) % 8 === 5) r(x, y, 1, 1, '#53704f');
+    }
+  }
+  r(2, 3, 2, 1, '#7a9a72');
+  r(10, 7, 3, 1, '#7a9a72');
+  r(5, 12, 2, 1, '#486246');
+  r(13, 1, 2, 1, '#486246');
+}
+
+sprite('floor', 0, 0, 16, 16, r => wood(r, warmWood));
+
+const cream = {
+  base: '#c9b48a', top: '#e4ce9e', line: '#d6bf92', specA: '#c2aa81', specB: '#d1bb91',
+  rail: '#dbbe8d', dado: '#a3835d', foot: '#846547',
+};
+const sage = {
+  base: '#a3b08a', top: '#c3cfa4', line: '#b4c096', specA: '#98a680', specB: '#aebb94',
+  rail: '#bdc79d', dado: '#7b8a68', foot: '#5f6c51',
+};
+
+function wall(r, pal = cream) {
+  r(0, 0, 16, 16, pal.base);
+  r(0, 0, 16, 2, pal.top);
+  r(0, 2, 16, 1, pal.line);
+  r(3, 6, 2, 1, pal.specA);
+  r(11, 9, 2, 1, pal.specB);
+  r(0, 12, 16, 1, pal.rail);
+  r(0, 13, 16, 2, pal.dado);
+  r(0, 15, 16, 1, pal.foot);
+}
+
+function brickWall(r) {
+  r(0, 0, 16, 16, '#c78a6c');
+  r(0, 0, 16, 2, '#dba282');
+  r(0, 2, 16, 10, '#e0c1a4');
+  for (const [y, shift] of [[3, 0], [6, 4], [9, 0]]) {
+    for (let x = shift; x < shift + 16; x += 8) {
+      const left = x % 16;
+      for (const [from, width] of left + 7 <= 16 ? [[left, 7]] : [[left, 16 - left], [0, left - 9]]) {
+        r(from, y, width, 2, '#b4694f');
+        r(from, y, width, 1, '#c27a5d');
+      }
+    }
+  }
   r(0, 12, 16, 1, '#dbbe8d');
-  r(0, 13, 16, 2, '#a3835d');
-  r(0, 15, 16, 1, '#846547');
+  r(0, 13, 16, 2, '#8f5a44');
+  r(0, 15, 16, 1, '#6e4533');
 }
 
 sprite('wall', 16, 0, 16, 16, wall);
@@ -86,7 +154,7 @@ sprite('window', 32, 0, 16, 16, r => {
   r(0, 12, 16, 1, '#806041');
 });
 
-sprite('desk', 48, 0, 32, 16, r => {
+function deskSlab(r, phase7) {
   r(2, 12, 28, 4, '#49302245');
   r(2, 9, 3, 6, '#5a3a24');
   r(25, 9, 5, 6, '#5a3a24');
@@ -98,12 +166,21 @@ sprite('desk', 48, 0, 32, 16, r => {
   r(2, 11, 28, 1, '#8f5e37');
   r(8, 5, 6, 1, '#ba8350');
   r(22, 8, 6, 1, '#a46c41');
-  r(12, 8, 8, 2, '#584d42');
-  r(13, 8, 6, 1, '#c0b29a');
+  if (phase7) {
+    r(12, 8, 8, 2, '#584d42');
+    r(13, 8, 6, 1, '#c0b29a');
+  } else {
+    r(23, 5, 4, 4, '#4f3a2a');
+    r(24, 5, 3, 3, '#ece4d2');
+    r(25, 6, 1, 1, '#7a5a3e');
+    r(27, 6, 1, 2, '#ece4d2');
+  }
   r(3, 6, 3, 3, '#e0c99b');
   r(4, 6, 2, 1, '#6b4c36');
   r(6, 7, 1, 1, '#d1b183');
-});
+}
+
+sprite('desk', 48, 0, 32, 16, r => deskSlab(r, true));
 
 sprite('chair', 80, 0, 16, 16, r => {
   r(3, 12, 10, 2, '#49302250');
@@ -243,6 +320,173 @@ sprite('rug', 0, 16, 80, 64, r => {
   }
 });
 
+// Atlas v2 furniture. Rotations are clockwise; each sprite is the footprint size at that rotation.
+function shifted(r, dx, dy) {
+  return (left, top, w, h, color) => r(left + dx, top + dy, w, h, color);
+}
+
+function mirrored(r, width) {
+  return (left, top, w, h, color) => r(width - left - w, top, w, h, color);
+}
+
+// The sitter faces `dir`; the backrest is on the opposite side.
+function seatChair(r, dir) {
+  r(3, 12, 10, 2, '#49302250');
+  r(4, 13, 2, 2, '#443733');
+  r(10, 13, 2, 2, '#443733');
+  r(3, 4, 10, 9, '#3f4640');
+  r(4, 5, 8, 7, '#677c65');
+  r(5, 5, 6, 1, '#86977a');
+  if (dir === 'down') {
+    r(3, 2, 10, 4, '#3f4640');
+    r(4, 3, 8, 2, '#506351');
+    r(5, 3, 6, 1, '#6f866c');
+  } else if (dir === 'up') {
+    r(3, 11, 10, 4, '#3f4640');
+    r(4, 12, 8, 2, '#506351');
+    r(5, 12, 6, 1, '#6f866c');
+  } else if (dir === 'right') {
+    r(2, 3, 4, 10, '#3f4640');
+    r(3, 4, 2, 8, '#506351');
+    r(3, 4, 1, 7, '#6f866c');
+  } else {
+    r(10, 3, 4, 10, '#3f4640');
+    r(11, 4, 2, 8, '#506351');
+    r(11, 4, 1, 7, '#6f866c');
+  }
+}
+
+// Desk seen along its long axis (16 px wide, 32 px tall): top and front edge only.
+function deskStrip(r) {
+  r(2, 27, 12, 4, '#49302245');
+  r(1, 21, 3, 8, '#5a3a24');
+  r(12, 21, 3, 8, '#5a3a24');
+  r(1, 1, 14, 24, '#5a3a24');
+  r(0, 2, 16, 21, '#b07a4a');
+  r(2, 1, 12, 2, '#c98e58');
+  r(0, 22, 16, 1, '#d09a64');
+  r(2, 23, 12, 1, '#8f5e37');
+  r(4, 7, 1, 6, '#ba8350');
+  r(11, 15, 1, 5, '#a46c41');
+  r(9, 12, 4, 4, '#4f3a2a');
+  r(10, 12, 3, 3, '#ece4d2');
+  r(11, 13, 1, 1, '#7a5a3e');
+  r(3, 16, 4, 3, '#e0c99b');
+  r(4, 17, 2, 1, '#6b4c36');
+}
+
+sprite('desk0', 0, extrasTop, 32, 32, r => {
+  deskSlab(r, false);
+  seatChair(shifted(r, 0, 16), 'up');
+});
+sprite('desk90', 32, extrasTop, 32, 32, r => {
+  seatChair(r, 'right');
+  deskStrip(shifted(r, 16, 0));
+});
+sprite('desk180', 64, extrasTop, 32, 32, r => {
+  seatChair(shifted(r, 16, 0), 'down');
+  deskSlab(shifted(r, 0, 16), false);
+});
+sprite('desk270', 96, extrasTop, 32, 32, r => {
+  deskStrip(r);
+  seatChair(shifted(r, 16, 16), 'left');
+});
+
+function sofaFromBehind(r) {
+  r(3, 13, 27, 3, '#49302255');
+  r(3, 12, 2, 3, '#563c34');
+  r(27, 12, 2, 3, '#563c34');
+  r(1, 2, 3, 11, '#45656d');
+  r(28, 2, 3, 11, '#45656d');
+  r(1, 2, 3, 1, '#72989a');
+  r(28, 2, 3, 1, '#72989a');
+  r(4, 0, 24, 6, '#4b7484');
+  r(4, 0, 24, 1, '#67949c');
+  r(15, 0, 1, 6, '#426775');
+  r(2, 5, 28, 9, '#304c55');
+  r(3, 6, 26, 7, '#5b8994');
+  r(4, 6, 24, 1, '#76a0a3');
+  r(15, 7, 1, 6, '#4d7b86');
+  r(24, 1, 4, 4, '#d8bc8e');
+  r(25, 2, 2, 1, '#e9cfa4');
+}
+
+function sofaFromSide(r) {
+  r(2, 28, 13, 3, '#49302255');
+  r(2, 27, 2, 3, '#563c34');
+  r(12, 27, 2, 3, '#563c34');
+  r(0, 1, 6, 27, '#304c55');
+  r(1, 2, 4, 25, '#5b8994');
+  r(1, 3, 1, 23, '#76a0a3');
+  r(5, 3, 9, 24, '#4b7484');
+  r(5, 3, 9, 1, '#67949c');
+  r(5, 15, 9, 1, '#426775');
+  r(5, 4, 1, 22, '#67949c');
+  r(4, 1, 11, 4, '#45656d');
+  r(4, 1, 11, 1, '#72989a');
+  r(4, 24, 11, 4, '#45656d');
+  r(4, 24, 11, 1, '#72989a');
+  r(4, 27, 11, 1, '#304c55');
+  r(8, 19, 4, 4, '#d8bc8e');
+  r(8, 19, 3, 1, '#e9cfa4');
+}
+
+sprite('sofa90', 128, extrasTop, 16, 32, sofaFromSide);
+sprite('sofa270', 144, extrasTop, 16, 32, r => sofaFromSide(mirrored(r, 16)));
+sprite('sofa180', 160, extrasTop, 32, 16, sofaFromBehind);
+
+function bookshelfFront(r) {
+  const spines = ['#b1574e', '#d9a441', '#5b8994', '#7a9d87', '#9d667e', '#d8bc8e', '#687a9b', '#b88b4f'];
+  r(1, 14, 30, 2, '#49302250');
+  r(0, 1, 32, 14, '#4a2f20');
+  r(1, 2, 30, 2, '#b07a4a');
+  r(1, 2, 30, 1, '#c98e58');
+  r(1, 4, 30, 10, '#5a3a24');
+  r(1, 8, 30, 1, '#8f5e37');
+  r(1, 13, 30, 1, '#8f5e37');
+  r(15, 4, 2, 10, '#8f5e37');
+  for (let i = 0; i < 12; i++) {
+    const x = 2 + i * 2 + (i >= 6 ? 2 : 0);
+    r(x, 5 + (i % 3 === 1 ? 1 : 0), 2, 3 - (i % 3 === 1 ? 1 : 0), spines[i % spines.length]);
+    r(x, 9 + (i % 4 === 2 ? 1 : 0), 2, 4 - (i % 4 === 2 ? 1 : 0), spines[(i + 3) % spines.length]);
+  }
+}
+
+function bookshelfBack(r) {
+  r(1, 14, 30, 2, '#49302250');
+  r(0, 1, 32, 14, '#4a2f20');
+  r(1, 2, 30, 2, '#b07a4a');
+  r(1, 2, 30, 1, '#c98e58');
+  r(1, 4, 30, 10, '#8f5e37');
+  for (const x of [8, 16, 24]) r(x, 4, 1, 10, '#7d4f31');
+  r(1, 8, 30, 1, '#7d4f31');
+  r(1, 13, 30, 1, '#6e4529');
+}
+
+sprite('bookshelf0', 160, extrasTop + 16, 32, 16, bookshelfFront);
+sprite('bookshelf180', 192, extrasTop, 32, 16, bookshelfBack);
+
+sprite('lamp', 192, extrasTop + 16, 16, 16, r => {
+  r(4, 13, 8, 2, '#49302250');
+  r(5, 12, 6, 2, '#3f3431');
+  r(6, 12, 3, 1, '#5a4a3c');
+  r(7, 5, 2, 8, '#5a4a3c');
+  r(3, 1, 10, 6, '#7b5a2e');
+  r(4, 1, 8, 5, '#e8c97e');
+  r(4, 1, 8, 1, '#f6e2a4');
+  r(4, 5, 8, 1, '#c79f58');
+  r(5, 3, 2, 1, '#f6e2a4');
+});
+
+const paintTop = extrasTop + 32;
+sprite('paint:woodWarm', 0, paintTop, 16, 16, r => wood(r, warmWood));
+sprite('paint:woodDark', 16, paintTop, 16, 16, r => wood(r, darkWood));
+sprite('paint:tileCream', 32, paintTop, 16, 16, tileFloor);
+sprite('paint:carpetGreen', 48, paintTop, 16, 16, carpet);
+sprite('paint:wallCream', 64, paintTop, 16, 16, r => wall(r));
+sprite('paint:wallBrick', 80, paintTop, 16, 16, brickWall);
+sprite('paint:wallSage', 96, paintTop, 16, 16, r => wall(r, sage));
+
 function shade(hex, amount) {
   const rgb = Buffer.from(hex.slice(1), 'hex');
   return `#${rgb.map(channel => Math.max(0, Math.min(255, channel + amount))).toString('hex')}`;
@@ -344,6 +588,42 @@ function typing(r, look, step) {
   face(r, look, 9, true);
 }
 
+function seatedFront(r, look, step) {
+  shadow(r);
+  r(4, 23, 8, 5, '#554a48');
+  r(4, 27, 3, 2, '#3f3431');
+  r(9, 27, 3, 2, '#3f3431');
+  r(4, 19, 8, 6, look.shirt);
+  r(5, 23, 6, 2, shade(look.shirt, -23));
+  r(2, 19, 3, 5, shade(look.shirt, -25));
+  r(11, 19, 3, 5, shade(look.shirt, -25));
+  r(4, 23 + step, 3, 2, look.skin);
+  r(9, 24 - step, 3, 2, look.skin);
+  face(r, look, 9, false);
+}
+
+function seatedSide(r, look, step) {
+  const y = 9;
+  shadow(r);
+  r(5, 24, 8, 3, '#554a48');
+  r(11, 26, 3, 3, '#554a48');
+  r(11, 29, 4, 2, '#3f3431');
+  r(5, y + 9, 6, 7, look.shirt);
+  r(5, 23, 6, 2, shade(look.shirt, -23));
+  r(5, y + 1, 7, 8, '#3e302c');
+  r(6, y, 5, 2, look.hair);
+  r(5, y + 2, 7, 3, look.hair);
+  r(6, y + 1, 3, 1, shade(look.hair, 24));
+  r(8, y + 4, 4, 4, look.skin);
+  r(12, y + 5, 1, 2, look.skin);
+  r(11, y + 4, 1, 1, '#52382f');
+  r(8, y + 8, 3, 1, shade(look.skin, -15));
+  if (look.cut === 'bob') r(5, y + 4, 2, 5, look.hair);
+  r(7, y + 10, 3, 3, shade(look.shirt, -28));
+  r(9, y + 12 + step, 5, 2, shade(look.shirt, -28));
+  r(13, y + 12 + step, 2, 2, look.skin);
+}
+
 const frames = {
   idle: (r, look) => frontOrBack(r, look, false),
   walkDown0: (r, look) => frontOrBack(r, look, false, 0),
@@ -354,6 +634,10 @@ const frames = {
   walkSide1: (r, look) => walkRight(r, look, 1),
   type0: (r, look) => typing(r, look, 0),
   type1: (r, look) => typing(r, look, 1),
+  typeDown0: (r, look) => seatedFront(r, look, 0),
+  typeDown1: (r, look) => seatedFront(r, look, 1),
+  typeSide0: (r, look) => seatedSide(r, look, 0),
+  typeSide1: (r, look) => seatedSide(r, look, 1),
 };
 
 for (const [row, [key, look]] of Object.entries(looks).entries()) {
@@ -364,6 +648,45 @@ for (const [row, [key, look]] of Object.entries(looks).entries()) {
     return [frame, rect];
   }));
 }
+
+const furniture = {
+  desk: {
+    names: { en: 'Desk', tr: 'Çalışma masası' }, w: 2, h: 2,
+    sprites: { 0: 'desk0', 90: 'desk90', 180: 'desk180', 270: 'desk270' },
+    solid: [[0, 0], [1, 0]], seat: [0, 1], layer: 'object',
+  },
+  sofa: {
+    names: { en: 'Sofa', tr: 'Kanepe' }, w: 2, h: 1,
+    sprites: { 0: 'sofa', 90: 'sofa90', 180: 'sofa180', 270: 'sofa270' }, solid: 'all', layer: 'object',
+  },
+  table: { names: { en: 'Table', tr: 'Masa' }, w: 1, h: 1, sprites: { 0: 'table' }, solid: 'all', layer: 'object' },
+  plant: { names: { en: 'Plant', tr: 'Bitki' }, w: 1, h: 1, sprites: { 0: 'plant' }, solid: 'all', layer: 'object' },
+  rug: {
+    names: { en: 'Rug', tr: 'Halı' }, w: 5, h: 4, sprites: { 0: 'rug' }, solid: [], area: 'lounge', layer: 'floor',
+  },
+  window: {
+    names: { en: 'Window', tr: 'Pencere' }, w: 1, h: 1, sprites: { 0: 'window' }, solid: [], mount: 'wall', layer: 'object',
+  },
+  door: {
+    names: { en: 'Door', tr: 'Kapı' }, w: 1, h: 1, sprites: { 0: 'door' }, solid: [], mount: 'wall', door: true,
+    layer: 'object',
+  },
+  bookshelf: {
+    names: { en: 'Bookshelf', tr: 'Kitaplık' }, w: 2, h: 1, sprites: { 0: 'bookshelf0', 180: 'bookshelf180' },
+    solid: 'all', layer: 'object',
+  },
+  lamp: { names: { en: 'Lamp', tr: 'Lamba' }, w: 1, h: 1, sprites: { 0: 'lamp' }, solid: 'all', layer: 'object' },
+};
+
+const paints = {
+  woodWarm: { kind: 'floor', sprite: 'paint:woodWarm', names: { en: 'Warm wood', tr: 'Sıcak ahşap' } },
+  woodDark: { kind: 'floor', sprite: 'paint:woodDark', names: { en: 'Dark wood', tr: 'Koyu ahşap' } },
+  tileCream: { kind: 'floor', sprite: 'paint:tileCream', names: { en: 'Cream tile', tr: 'Krem karo' } },
+  carpetGreen: { kind: 'floor', sprite: 'paint:carpetGreen', names: { en: 'Green carpet', tr: 'Yeşil halı' } },
+  wallCream: { kind: 'wall', sprite: 'paint:wallCream', names: { en: 'Cream wall', tr: 'Krem duvar' } },
+  wallBrick: { kind: 'wall', sprite: 'paint:wallBrick', names: { en: 'Brick wall', tr: 'Tuğla duvar' } },
+  wallSage: { kind: 'wall', sprite: 'paint:wallSage', names: { en: 'Sage wall', tr: 'Adaçayı duvar' } },
+};
 
 function crc32(bytes) {
   let crc = 0xffffffff;
@@ -408,4 +731,6 @@ const png = Buffer.concat([
 const output = new URL('../ui/src/office/assets/', import.meta.url);
 mkdirSync(output, { recursive: true });
 writeFileSync(new URL('atlas.png', output), png);
-writeFileSync(new URL('atlas.json', output), `${JSON.stringify({ version: 1, tile, sprites, characters }, null, 2)}\n`);
+writeFileSync(new URL('atlas.json', output), `${JSON.stringify({
+  version: 2, tile, sprites, furniture, paints, characters,
+}, null, 2)}\n`);
