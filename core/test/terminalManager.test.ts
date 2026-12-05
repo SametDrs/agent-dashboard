@@ -4,6 +4,7 @@ import type { PtyProcess, PtySpawn, PtySpawnOptions } from '../src/terminal/pty'
 import { createTerminalManager, type TermLaunch } from '../src/terminal/manager';
 
 interface FakePty extends PtyProcess {
+  readonly listenerCount: number;
   written: string[]; sizes: [number, number][]; kills: number;
   emit(data: string): void; exit(code: number, signal?: number): void;
 }
@@ -13,6 +14,7 @@ function fakePty(pid: number, exitOnKill: boolean): FakePty {
   let exitCb: ((e: { exitCode: number; signal?: number }) => void) | null = null;
   const pty: FakePty = {
     pid, written: [], sizes: [], kills: 0,
+    get listenerCount() { return Number(dataCb !== null) + Number(exitCb !== null); },
     onData: cb => { dataCb = cb; return { dispose: () => { dataCb = null; } }; },
     onExit: cb => { exitCb = cb; return { dispose: () => { exitCb = null; } }; },
     write: d => { pty.written.push(d); },
@@ -273,6 +275,94 @@ test('null spawn gives terminal-unavailable', () => {
   const { manager } = setup({ spawn: null });
   expect(manager.open(meta, launch, { cols: 80, rows: 24 })).toEqual({ ok: false, error: 'terminal-unavailable' });
   expect(manager.list()).toEqual([]);
+});
+
+test('live Windows close closes the job before releasing ConPTY', async () => {
+  const job = { assign: vi.fn(), terminate: vi.fn(), close: vi.fn() };
+  const { manager, killTree } = setup({ platform: 'win32', createJob: () => job });
+  const { id } = openOk(manager);
+  const closing = manager.close(id);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(await closing).toBe(true);
+  expect(ptys[0].kills).toBe(0);
+  expect(ptys[0].release).toHaveBeenCalledOnce();
+  expect(job.close).toHaveBeenCalledBefore(vi.mocked(ptys[0].release!));
+  expect(killTree).not.toHaveBeenCalled();
+});
+
+test('failed listener wiring frees its slot and attempts Windows cleanup only once', async () => {
+  const broken = fakePty(50, false);
+  broken.onExit = () => { throw Error('listener unavailable'); };
+  const { manager, killTree } = setup({ platform: 'win32', limits: { maxTerminals: 1 },
+    spawn: vi.fn(spawn).mockReturnValueOnce(broken),
+    createJob: () => ({ assign() {}, close() {}, terminate() {} }) });
+  killTree.mockRejectedValueOnce(Error('access denied'));
+  expect(manager.open(meta, launch, { cols: 80, rows: 24 })).toMatchObject({ error: 'spawn-failed' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(manager.list()).toEqual([]);
+  expect(broken.release).toHaveBeenCalledOnce();
+  openOk(manager);
+  const shutdown = manager.closeAll();
+  await vi.advanceTimersByTimeAsync(2000);
+  await shutdown;
+  expect(killTree.mock.calls).toEqual([[50]]);
+});
+
+test.each(['create', 'assign'])('Windows job %s failure leaves the live terminal usable', async stage => {
+  const job = { assign: () => { throw Error('assign failed'); }, terminate() {}, close: vi.fn() };
+  const { manager, killTree } = setup({ platform: 'win32', createJob: () => {
+    if (stage === 'create') throw Error('create failed');
+    return job;
+  } });
+  const { id } = openOk(manager);
+  expect(job.close).toHaveBeenCalledTimes(stage === 'assign' ? 1 : 0);
+  expect(manager.write(id, 'x')).toBe(true);
+  expect(await manager.close(id)).toBe(true);
+  expect(killTree.mock.calls).toEqual([[ptys[0].pid]]);
+  const second = openOk(manager);
+  ptys[1].exit(17);
+  vi.advanceTimersByTime(16);
+  expect(manager.list()).toMatchObject([{ exited: true, exitCode: 17 }]);
+  await manager.close(second.id);
+  expect(killTree).toHaveBeenCalledTimes(1);
+});
+
+test('a release error after job close still completes close', async () => {
+  const { manager } = setup({ platform: 'win32', createJob: () => ({ assign() {}, close() {}, terminate() {} }) });
+  const { id } = openOk(manager);
+  ptys[0].exit(0);
+  ptys[0].release = () => { throw Error('handle gone'); };
+  expect(await manager.close(id)).toBe(true);
+  expect(manager.list()).toEqual([]);
+});
+
+test('failed exit-time cleanup never signals an old group again', async () => {
+  const { manager, killTree } = setup();
+  const { id } = openOk(manager);
+  killTree.mockRejectedValueOnce(Error('EPERM'));
+  ptys[0].exit(0);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(await manager.close(id)).toBe(true);
+  expect(killTree.mock.calls).toEqual([[ptys[0].pid, false]]);
+});
+
+test('failed shutdown disposes subscriptions and timers', async () => {
+  const pty = fakePty(7, false);
+  const { manager, data, exits, changes, killTree } = setup({ spawn: () => pty });
+  openOk(manager);
+  pty.emit('pending');
+  killTree.mockRejectedValueOnce(Error('access denied'));
+  const shutdown = expect(manager.closeAll()).rejects.toThrow('Terminal shutdown failed');
+  await vi.advanceTimersByTimeAsync(2000);
+  await shutdown;
+  expect(pty.listenerCount).toBe(0);
+  const before = changes.length;
+  pty.emit('late');
+  pty.exit(4);
+  expect(vi.getTimerCount()).toBe(0);
+  await vi.runAllTimersAsync();
+  expect([data, exits, manager.list()]).toEqual([[], [], []]);
+  expect(changes).toHaveLength(before);
 });
 
 test('a throwing spawn is spawn-failed and frees the slot', () => {

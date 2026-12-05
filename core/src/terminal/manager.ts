@@ -65,7 +65,6 @@ interface Term {
   groupCleanup?: Promise<void>;
   paused: boolean;
   job?: ProcessJob;
-  released: boolean;
   /** Set once close() started: no more output or events are reported for it. */
   closing: Promise<boolean> | undefined;
   /** Resolves when the process exited (or immediately if it already had). */
@@ -81,6 +80,7 @@ export function createTerminalManager(opts: TerminalManagerOptions): TerminalMan
   const killTree = opts.killTree ?? killPidTree;
   /** Listed terminals, in open order. */
   const terms = new Map<string, Term>();
+  const dying = new Set<Promise<void>>();
   const windows = (opts.platform ?? process.platform) === 'win32';
   let disposed = false;
 
@@ -110,7 +110,7 @@ export function createTerminalManager(opts: TerminalManagerOptions): TerminalMan
 
   const open: TerminalManager['open'] = (meta, launch, size) => {
     if (disposed || !opts.spawn) return { ok: false, error: 'terminal-unavailable' };
-    if (terms.size >= limits.maxTerminals) return { ok: false, error: 'terminal-limit' };
+    if (terms.size + dying.size >= limits.maxTerminals) return { ok: false, error: 'terminal-limit' };
     const cols = clamp(size.cols, limits.minCols, limits.maxCols);
     const rows = clamp(size.rows, limits.minRows, limits.maxRows);
     let pty: PtyProcess;
@@ -129,7 +129,7 @@ export function createTerminalManager(opts: TerminalManagerOptions): TerminalMan
     let markExited!: () => void;
     const exited = new Promise<void>(resolve => { markExited = resolve; });
     const term: Term = { view, pty, ring: new OutputRing(limits.ringCap), pending: '', flushTimer: undefined,
-      closing: undefined, exited, markExited, disposers: [], paused: false, observedExit: false, released: false };
+      closing: undefined, exited, markExited, disposers: [], paused: false, observedExit: false };
     terms.set(view.id, term);
     try {
       term.disposers.push(pty.onData(data => {
@@ -145,10 +145,9 @@ export function createTerminalManager(opts: TerminalManagerOptions): TerminalMan
         if (term.observedExit) return;
         term.observedExit = true;
         term.markExited();
-        if (!windows && !term.closing) {
+        if (!windows) {
           // A terminal may remain listed for hours. Clean up while the group ID is fresh.
-          term.groupCleanup = killTree(pty.pid, false);
-          void term.groupCleanup.catch(() => { term.groupCleanup = undefined; });
+          term.groupCleanup = killTree(pty.pid, false).catch(error => console.error('terminal: group cleanup failed:', error));
         }
         const code = !e?.signal && Number.isFinite(e?.exitCode) ? e.exitCode : null;
         // ConPTY may deliver its final data after announcing the process exit.
@@ -162,48 +161,64 @@ export function createTerminalManager(opts: TerminalManagerOptions): TerminalMan
           }
         }, limits.coalesceMs);
       }));
-      if (windows) {
-        const job = (opts.createJob ?? createProcessJob)();
-        try { job.assign(pty.pid); term.job = job; }
-        catch (error) { job.close(); throw error; }
-      }
     } catch (error) {
       // Listener wiring failed: do not keep an unobservable process.
       console.error('terminal: pty wiring failed:', error);
-      void close(view.id).catch(error => console.error('terminal: spawn cleanup failed:', error));
+      terms.delete(view.id);
+      disposeListeners(term);
+      const cleanup = stop(term).finally(() => {
+        releasePty(term);
+        dying.delete(cleanup);
+      });
+      dying.add(cleanup);
+      void cleanup.catch(error => console.error('terminal: spawn cleanup failed:', error));
       return { ok: false, error: 'spawn-failed' };
+    }
+    if (windows && !term.observedExit) {
+      let job: ProcessJob | undefined;
+      try {
+        job = (opts.createJob ?? createProcessJob)();
+        job.assign(pty.pid);
+        term.job = job;
+      } catch {
+        job?.close();
+      }
     }
     changed();
     return { ok: true, view: { ...view } };
   };
 
   const stop = async (term: Term): Promise<void> => {
-    if (windows && !term.job && !term.observedExit) {
-      // Job assignment or listener setup failed. Target the tree while the PID is still live.
-      try { await killTree(term.pty.pid); }
-      catch (error) { if (!term.observedExit) throw error; }
-    } else if (!term.observedExit) {
-      try { term.pty.kill(); term.released = windows; } catch { /* escalate after grace */ }
+    if (windows) {
+      if (term.job) term.job.close();
+      else if (!term.observedExit) {
+        try { await killTree(term.pty.pid); }
+        catch (error) { if (!term.observedExit) throw error; }
+      }
+      return;
     }
-    if (!term.observedExit && (!windows || term.job)) {
+    if (!term.observedExit) {
+      try { term.pty.kill(); } catch { /* escalate after grace */ }
+    }
+    if (!term.observedExit) {
       let timer: unknown;
       const graceOver = new Promise<'grace'>(resolve => { timer = timers.setTimeout(() => resolve('grace'), limits.graceMs); });
       await Promise.race([term.exited, graceOver]);
       timers.clearTimeout(timer);
     }
-    if (windows) {
-      term.job?.close();
-      if (!term.released) term.pty.release?.();
-    } else if (term.groupCleanup) {
-      await term.groupCleanup;
-    } else {
-      const leaderLive = !term.observedExit;
-      try { await killTree(term.pty.pid, leaderLive); }
-      catch (error) {
-        if (!leaderLive || !term.observedExit) throw error;
-        await killTree(term.pty.pid, false);
-      }
+    if (!term.observedExit) {
+      try { await killTree(term.pty.pid, true); }
+      catch (error) { if (!term.observedExit) throw error; }
     }
+    await term.groupCleanup;
+  };
+
+  const releasePty = (term: Term) => {
+    if (windows) report(() => term.pty.release?.());
+  };
+
+  const disposeListeners = (term: Term) => {
+    timers.clearTimeout(term.flushTimer);
     timers.clearTimeout(term.exitTimer);
     for (const d of term.disposers.splice(0)) {
       try { d.dispose(); } catch { /* ignore */ }
@@ -223,9 +238,18 @@ export function createTerminalManager(opts: TerminalManagerOptions): TerminalMan
     term.closing = closing;
     changed();
     void stop(term).then(() => {
+      disposeListeners(term);
+      releasePty(term);
       terms.delete(id);
       resolve(true);
     }, error => {
+      if (disposed) {
+        disposeListeners(term);
+        releasePty(term);
+        terms.delete(id);
+        reject(error);
+        return;
+      }
       term.closing = undefined;
       if (term.paused && !term.observedExit) {
         term.paused = false;
@@ -261,7 +285,7 @@ export function createTerminalManager(opts: TerminalManagerOptions): TerminalMan
     async closeAll() {
       disposed = true;
       const closing = [...terms.keys()].map(id => close(id));
-      const outcomes = await Promise.allSettled(closing);
+      const outcomes = await Promise.allSettled([...closing, ...dying]);
       const errors = outcomes.flatMap(r => r.status === 'rejected' ? [r.reason] : []);
       if (errors.length) throw new AggregateError(errors, 'Terminal shutdown failed');
     },

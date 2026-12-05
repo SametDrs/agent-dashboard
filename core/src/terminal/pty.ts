@@ -56,7 +56,10 @@ export function loadPty(load: () => unknown = defaultLoad): PtySpawn | null {
           _pty: number; _ptyNative: { kill(handle: number, useConptyDll: boolean): void };
           _conoutSocketWorker: { dispose(): void };
         } };
-        pty.release = () => {
+        if (typeof _agent?._pty !== 'number' || typeof _agent._ptyNative?.kill !== 'function'
+          || typeof _agent._conoutSocketWorker?.dispose !== 'function') {
+          pty.release = () => pty.kill();
+        } else pty.release = () => {
           try { _agent._ptyNative.kill(_agent._pty, false); }
           finally { _agent._conoutSocketWorker.dispose(); }
         };

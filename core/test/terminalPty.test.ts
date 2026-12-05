@@ -104,6 +104,14 @@ test.skipIf(process.platform !== 'win32')('ConPTY release uses its native handle
   expect(raw.kill).not.toHaveBeenCalled();
 });
 
+test.skipIf(process.platform !== 'win32')('ConPTY release falls back when native handle disposal is unavailable', () => {
+  const raw = { _agent: { _pty: 17 }, kill: vi.fn() };
+  const spawn = loadPty(() => ({ spawn: () => raw }))!;
+  const pty = spawn('x.exe', [], { cwd: '.', env: {}, cols: 80, rows: 24, name: 'xterm-256color' });
+  pty.release!();
+  expect(raw.kill).toHaveBeenCalledOnce();
+});
+
 test('loadPty loads once and caches', () => {
   const err = vi.spyOn(console, 'error').mockImplementation(() => {});
   const calls: unknown[] = [];

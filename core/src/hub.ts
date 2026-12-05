@@ -680,11 +680,7 @@ export class CoreHub {
       env: () => scrubTerminalEnv(process.env),
       onData: (terminalId, data) => toAttached(terminalId, { type: 'termData', terminalId, data }),
       onExit: (terminalId, exitCode) => toAttached(terminalId, { type: 'termExit', terminalId, exitCode }),
-      onChange: terminals => {
-        const live = new Set(terminals.map(t => t.id));
-        for (const ids of this.termAttachments.values()) for (const id of ids) if (!live.has(id)) ids.delete(id);
-        this.broadcast({ type: 'terminals', terminals });
-      },
+      onChange: terminals => this.broadcast({ type: 'terminals', terminals }),
     });
   }
 
@@ -878,6 +874,7 @@ export class CoreHub {
             return;
           }
           void terminals.close(terminalId).then(closed => {
+            if (closed) for (const ids of this.termAttachments.values()) ids.delete(terminalId);
             if (closeId !== undefined) answer(closed ? { type: 'ctlReply', requestId: closeId, ok: true, terminalId } : unknown);
           }, () => {
             if (closeId !== undefined) answer({ type: 'ctlReply', requestId: closeId, ok: false, error: 'terminal-unavailable' });
@@ -1058,7 +1055,7 @@ export class CoreHub {
     // Cancel hand-offs immediately and keep the db open until the provider processes have closed.
     const manager = this.manager;
     const closeManager = attempt(() => manager?.closeAll());
-    // Terminals end with the core: kill() each, then a tree kill after the grace period.
+    // Wait for terminal process trees and PTY handles to be released.
     const closeTerminals = attempt(() => this.terminals?.closeAll());
     // start() may be assigning its startup promise in the same turn as stop().
     await Promise.resolve();

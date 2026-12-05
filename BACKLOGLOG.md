@@ -879,3 +879,9 @@ The first regression run failed 17 new cases covering all 12 findings and passed
 - Added the themed xterm panel, workspace shells, office drawer reuse, shell setting and two screenshot scenes. Concurrent views share bounded replay and a core attachment.
 - TDD: targeted tests failed first, then all 179 passed, including cssAudit. Full Vitest timed out in two session-manager worktree tests on the first run. The isolated rerun passed 2,021 with six skipped and one five-second timeout in “rejects stale previews and preserves both folders on conflict.”
 - TypeScript and production build passed. Vite repeated the office atlas JSON import-attributes warning. Electron clipboard smoke, e2e and screenshot review remain with Samet.
+
+### 2026-12-05 — Phase 9 Task 2 verification of `978d848`
+
+- Codex addressed findings 1–7 from `review-p9t2b.md` in the working tree and corrected the manager signature in the plan. Finding 8 was accepted.
+- Windows terminal cleanup uses the assigned job when available. Failed opens receive one cleanup attempt. POSIX group cleanup is recorded at exit. Failed live closes preserve client attachments, and shutdown disposes listeners and timers even on failure.
+- Regression tests failed before implementation. All 138 targeted tests passed afterward. Full Vitest passed 2,030 with six skipped, and `npx tsc -b .` passed.

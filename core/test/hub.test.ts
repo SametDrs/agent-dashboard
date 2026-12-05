@@ -41,7 +41,7 @@ const terminalCleanup = vi.hoisted(() => vi.fn<() => void>());
 vi.mock('../src/terminal/manager', async importOriginal => {
   const manager = await importOriginal<typeof import('../src/terminal/manager')>();
   return { ...manager, createTerminalManager: (options: Parameters<typeof manager.createTerminalManager>[0]) =>
-    manager.createTerminalManager({ ...options, killTree: async () => terminalCleanup(),
+    manager.createTerminalManager({ ...options, platform: 'win32', killTree: async () => terminalCleanup(),
       createJob: () => ({ assign() {}, close: terminalCleanup, terminate() {} }) }) };
 });
 const ptyMock = vi.hoisted(() => ({ ptys: [] as FakeHubPty[], available: true }));
@@ -2238,6 +2238,8 @@ test('failed terminal close replies with an error and accepts a retry', async ()
   client.send({ type: 'ctlTermClose', terminalId: id, requestId: 1 });
   expect(await client.next('ctlReply')).toMatchObject({ requestId: 1, ok: false, error: 'terminal-unavailable' });
   expect((await (await connect()).next('snapshot')).terminals).toEqual([expect.objectContaining({ id })]);
+  ptyMock.ptys[0].emit('still attached');
+  await vi.waitFor(() => expect(client.inbox).toContainEqual({ type: 'termData', terminalId: id, data: 'still attached' }));
   client.send({ type: 'ctlTermClose', terminalId: id, requestId: 2 });
   expect(await client.next('ctlReply')).toMatchObject({ requestId: 2, ok: true });
 });
@@ -2246,8 +2248,10 @@ test('hub stop closes every terminal', async () => {
   const { client, workspaceId } = await termHub();
   await openShell(client, workspaceId, 1);
   await openShell(client, workspaceId, 2);
+  terminalCleanup.mockClear();
   await hub!.stop();
-  expect(ptyMock.ptys.map(p => p.kills)).toEqual([1, 1]);
+  expect(terminalCleanup).toHaveBeenCalledTimes(2);
+  expect(ptyMock.ptys.map(p => p.kills)).toEqual([0, 0]);
 });
 
 test('install and login reply setup-unavailable', async () => {
