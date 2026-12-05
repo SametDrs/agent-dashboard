@@ -17,3 +17,7 @@ export function useMediaQuery(query: string): boolean {
   }, [query]);
   return value;
 }
+
+/** Layout breakpoints (CONST.md): wide > 1100 px, medium 901-1100 px, narrow <= 900 px; short height <= 600 px. */
+export const NARROW_QUERY = '(max-width: 900px)';
+export const SHORT_QUERY = '(max-height: 600px)';

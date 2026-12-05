@@ -87,6 +87,8 @@ export const tr: Record<MessageKey, string> = {
   'sidebar.filter.none': 'Tüm klasörler',
   'sidebar.hidden': '{n} gizli',
   'sidebar.settings': 'Ayarlar',
+  'sidebar.rail': 'Kenar şeridi',
+  'sidebar.sessions': 'Oturumlar',
   'sidebar.connected': 'bağlı',
   'sidebar.disconnected': 'bağlantı yok',
 
@@ -177,6 +179,7 @@ export const tr: Record<MessageKey, string> = {
   'workspace.childPending': 'Alt ajan onay bekliyor',
   'workspace.childStuck': 'Alt ajan takıldı',
   'workspace.add': 'Çalışma alanı ekle',
+  'workspace.menu': 'Çalışma alanı',
   'workspace.recent': 'Son kullanılan klasörler',
   'workspace.recentEmpty': 'Son kullanılan klasör yok.',
   'workspace.rename': 'Çalışma alanını yeniden adlandır',

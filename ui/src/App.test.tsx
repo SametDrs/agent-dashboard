@@ -410,6 +410,13 @@ beforeEach(() => {
   });
 });
 
+
+function workspaceItem(name: string) {
+  const button = document.querySelector<HTMLButtonElement>('[aria-controls="workspace-menu"]')!;
+  if (button.getAttribute('aria-expanded') !== 'true') fireEvent.click(button);
+  return screen.getByRole('menuitem', { name });
+}
+
 afterEach(() => {
   cleanup();
   vi.mocked(request).mockReset();
@@ -536,6 +543,18 @@ function loadDashboardStyles() {
 function verticalOverflow(element: Element) {
   return getComputedStyle(element).overflowY;
 }
+
+test('pending badge is not covered by the rail', () => {
+  loadDashboardStyles();
+  vi.mocked(useCore).mockReturnValue({
+    ...initialDashState, settings, connected: true, workspaces: [firstWorkspace],
+    controlled: [controlledWith('c1', 'Open session', [{ id: 'p1', createdAt: 1 }])],
+  });
+  render(<App />);
+  const badge = screen.getByRole('button', { name: '1 pending approval' });
+  expect(badge.closest('.dashboard-header')).toBeTruthy();
+  expect(getComputedStyle(badge).position).not.toBe('fixed');
+});
 
 test('compact limits stay visible with a long session list', () => {
   loadDashboardStyles();
@@ -1484,7 +1503,7 @@ test.each(['New session', 'History'] as const)('hand-off completion cannot repla
     vi.mocked(request).mockResolvedValueOnce({ ...flow.ok, history: [{
       sessionId: selected.id, provider: selected.provider, title: selected.title, endedAt: 2, canResume: true, firstUserText: '',
     }] });
-    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    fireEvent.click(workspaceItem('History'));
   } else {
     fireEvent.click(screen.getByRole('button', { name: 'New session' }));
   }
@@ -1845,7 +1864,7 @@ test('folder picker and bounded recent list use workspace commands', async () =>
   expect(request).not.toHaveBeenCalled();
   await act(async () => { fireEvent.click(add); });
   expect(request).toHaveBeenCalledWith({ type: 'ctlWorkspaceAdd', path: firstWorkspace.path });
-  fireEvent.click(screen.getByRole('button', { name: 'Recent folders' }));
+  fireEvent.click(workspaceItem('Recent folders'));
   expect(request).toHaveBeenCalledWith({ type: 'ctlWorkspaceRecent' });
   const recent = await screen.findByRole('group', { name: 'Recent folders' });
   const recentStyle = getComputedStyle(recent);
@@ -1866,7 +1885,7 @@ test.each([
   });
   vi.mocked(request).mockResolvedValue({ type: 'ctlReply', requestId: 1, ok: false, error: 'busy' });
   render(<App />);
-  fireEvent.click(screen.getByRole('button', { name: archive }));
+  fireEvent.click(workspaceItem(archive));
   expect(request).toHaveBeenCalledWith({ type: 'ctlWorkspaceArchive', workspaceId: firstWorkspace.id });
   expect((await screen.findByRole('alert')).textContent).toBe(message);
 });
@@ -1977,10 +1996,10 @@ test.each(['rename draft', 'archive refusal'] as const)('clears the %s when navi
   vi.mocked(request).mockResolvedValue({ type: 'ctlReply', requestId: 1, ok: false, error: 'busy' });
   const { rerender } = render(<App />);
   if (editor === 'rename draft') {
-    fireEvent.click(screen.getByRole('button', { name: 'Rename workspace' }));
+    fireEvent.click(workspaceItem('Rename workspace'));
     fireEvent.change(screen.getByLabelText('Workspace name'), { target: { value: 'Draft name' } });
   } else {
-    fireEvent.click(screen.getByRole('button', { name: 'Archive workspace' }));
+    fireEvent.click(workspaceItem('Archive workspace'));
     expect(await screen.findByRole('alert')).toBeTruthy();
   }
 
@@ -2007,7 +2026,7 @@ test.each([
   let resolveReply!: (reply: CtlReply) => void;
   vi.mocked(request).mockReturnValue(new Promise(resolve => { resolveReply = resolve; }));
   render(<App />);
-  fireEvent.click(screen.getByRole('button', { name: action }));
+  fireEvent.click(workspaceItem(action));
   expect(request).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole('tab', { name: 'Second folder' }));
   expect(screen.getByRole('tab', { name: 'Second folder', selected: true })).toBeTruthy();
@@ -2018,7 +2037,7 @@ test.each([
 test('the expanded Rename workspace button closes the form', () => {
   vi.mocked(useCore).mockReturnValue({ ...initialDashState, settings, connected: true, workspaces: [firstWorkspace] });
   render(<App />);
-  const rename = screen.getByRole('button', { name: 'Rename workspace' });
+  const rename = workspaceItem('Rename workspace');
   fireEvent.click(rename);
   expect(rename.getAttribute('aria-expanded')).toBe('true');
   fireEvent.change(screen.getByLabelText('Workspace name'), { target: { value: 'Draft name' } });

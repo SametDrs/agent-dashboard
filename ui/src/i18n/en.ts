@@ -85,6 +85,8 @@ export const en = {
   'sidebar.filter.none': 'All folders',
   'sidebar.hidden': '{n} hidden',
   'sidebar.settings': 'Settings',
+  'sidebar.rail': 'Sidebar rail',
+  'sidebar.sessions': 'Sessions',
   'sidebar.connected': 'connected',
   'sidebar.disconnected': 'disconnected',
 
@@ -175,6 +177,7 @@ export const en = {
   'workspace.childPending': 'Child approval pending',
   'workspace.childStuck': 'Child agent stuck',
   'workspace.add': 'Add workspace',
+  'workspace.menu': 'Workspace',
   'workspace.recent': 'Recent folders',
   'workspace.recentEmpty': 'No recent folders.',
   'workspace.rename': 'Rename workspace',

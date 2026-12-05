@@ -73,6 +73,12 @@ describe('cssAudit', () => {
     expect(outlineRemovals(css)).toEqual([{ line: 1, selector: 'a' }, { line: 6, selector: '.e' }]);
   });
 
+  it('outlineRemovals catches zero lengths, !important and transparent outlines', () => {
+    const css = ['a{outline:0px}', 'b{outline:none!important}', 'c{outline:none !important}', 'd{outline:transparent}', 'e{outline-color:transparent}',
+      'f{outline:2px solid transparent}', 'g{outline:2px solid var(--color-focus)}', 'h{outline-color:var(--color-focus)}', 'i{outline-width:0em}'].join(String.fromCharCode(10));
+    expect(outlineRemovals(css).map((f) => f.selector)).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'i']);
+  });
+
   it('rawRadii flags radius values that are not tokens, 50% or inherit', () => {
     const css = 'a{border-radius:var(--radius-md)}\nb{border-radius:50%}\nc{border-radius:8px}\nd{border-top-left-radius:inherit;border-radius:var(--radius-lg) var(--radius-lg) 0 0}\ne{border-radius:inherit}';
     expect(rawRadii(css)).toEqual([{ line: 3, value: '8px' }, { line: 4, value: '0' }, { line: 4, value: '0' }]);

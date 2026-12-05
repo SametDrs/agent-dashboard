@@ -160,14 +160,19 @@ export function hexLiterals(source: string): string[] {
   return [...source.matchAll(/(?<![\w&])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b/gi)].map((m) => m[0]);
 }
 
-/** `outline: none|0` in a rule that is neither `:focus:not(:focus-visible)` nor has a `:focus-visible` sibling rule. */
+const OUTLINE_PROPS = new Set(['outline', 'outline-style', 'outline-width', 'outline-color']);
+/** `none`, `0` or a zero length (`0px`, `0em`, …), with or without `!important`. */
+const OUTLINE_OFF = /^(?:none|0(?:\.0+)?(?:px|em|rem|%)?)(?=\s|!|$)/i;
+/** A transparent outline (`outline: transparent`, `outline: 2px solid transparent`, `outline-color: transparent`). */
+const OUTLINE_CLEAR = /(?:^|\s)transparent(?=\s|!|$)/i;
+
+/** `outline: none|0|0px|transparent` (also `!important` and `outline-color: transparent`) in a rule that is neither `:focus:not(:focus-visible)` nor has a `:focus-visible` sibling rule. */
 export function outlineRemovals(css: string): { line: number; selector: string }[] {
   const all = rules(css);
   const selectors = new Set(all.flatMap((r) => splitTop(r.selector, ',').map((s) => s.trim())));
   const out: { line: number; selector: string }[] = [];
   for (const r of all) {
-    const removes = r.decls.some((d) => (d.prop === 'outline' || d.prop === 'outline-style' || d.prop === 'outline-width')
-      && /^(?:none|0)(?:\s|$)/.test(d.value));
+    const removes = r.decls.some((d) => OUTLINE_PROPS.has(d.prop) && (OUTLINE_OFF.test(d.value) || OUTLINE_CLEAR.test(d.value)));
     if (!removes) continue;
     const ok = splitTop(r.selector, ',').map((s) => s.trim()).every((s) => {
       if (s.includes(':focus:not(:focus-visible)')) return true;

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Agent, AgentRunView, ControlledSession, ServerSettings, Workspace } from '@shared/types';
 import { request } from '../coreStore';
@@ -48,6 +48,10 @@ export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChild
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const activeRun = useRef<symbol | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const pendingFocus = useRef<'first' | 'last' | null>(null);
   const folders = workspaces.filter(item => !item.archived);
   const workspace = folders.find(item => item.id === workspaceId);
   const tabs = workspace ? sessions.filter(item => item.workspaceId === workspace.id && !item.parentId) : [];
@@ -85,6 +89,60 @@ export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChild
   const recent = editor?.type === 'recent' ? editor.folders : null;
   const rename = editor?.type === 'rename' && editor.workspaceId === workspaceId ? editor : null;
   const name = rename?.name.trim() ?? '';
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && (menu.current?.contains(target) || menuButton.current?.contains(target))) return;
+      setMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointer);
+    return () => document.removeEventListener('pointerdown', onPointer);
+  }, [menuOpen]);
+
+  function menuItems() {
+    return Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+  }
+
+  function openMenu(focus: 'first' | 'last') {
+    pendingFocus.current = focus;
+    setMenuOpen(true);
+  }
+
+  useLayoutEffect(() => {
+    const focus = pendingFocus.current;
+    pendingFocus.current = null;
+    if (!menuOpen || !focus) return;
+    const items = menuItems();
+    items[focus === 'first' ? 0 : items.length - 1]?.focus();
+  }, [menuOpen]);
+
+  function closeMenu() {
+    setMenuOpen(false);
+    menuButton.current?.focus();
+  }
+
+  /** Runs a menu action after closing the menu; focus returns to the menu button first. */
+  function menuAction(action: () => void) {
+    return () => {
+      closeMenu();
+      action();
+    };
+  }
+
+  function menuKey(event: KeyboardEvent<HTMLDivElement>) {
+    const items = menuItems();
+    const index = items.findIndex(item => item === event.target);
+    const { key } = event;
+    if (key === 'Escape') { event.preventDefault(); closeMenu(); return; }
+    if (key === 'Tab') { setMenuOpen(false); return; }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key) || items.length === 0) return;
+    event.preventDefault();
+    const next = key === 'Home' ? 0 : key === 'End' ? items.length - 1
+      : (index + (key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+    items[next].focus();
+  }
 
   useLayoutEffect(() => {
     setEditor(null);
@@ -156,23 +214,31 @@ export function WorkspaceBar({ workspaces, sessions, agentRuns = [], nativeChild
         <div className="workspace-actions">
           <button type="button" className="btn" disabled={disabled || !window.core?.pickFolder}
             onClick={() => void run('pick')}>{t('workspace.add')}</button>
-          <button type="button" className="btn" disabled={disabled} aria-expanded={recent !== null}
-            onClick={() => recent ? setEditor(null) : void run({ type: 'ctlWorkspaceRecent' })}>{t('workspace.recent')}</button>
-          {workspace && <>
-            <button type="button" className="btn" disabled={disabled} onClick={event => {
-              event.currentTarget.focus();
-              onHistory();
-            }}>{t('history.open')}</button>
-            <button type="button" className="btn" disabled={disabled} aria-expanded={rename !== null}
-              onClick={() => {
-                setError('');
-                setEditor(rename ? null : { type: 'rename', workspaceId: workspace.id, name: workspace.name });
-              }}>
-              {t('workspace.rename')}
-            </button>
-            <button type="button" className="btn" disabled={disabled}
-              onClick={() => void run({ type: 'ctlWorkspaceArchive', workspaceId: workspace.id })}>{t('workspace.archive')}</button>
-          </>}
+          <button type="button" className="btn" ref={menuButton} disabled={disabled} aria-haspopup="menu" aria-expanded={menuOpen}
+            aria-controls="workspace-menu" onClick={() => menuOpen ? setMenuOpen(false) : openMenu('first')}
+            onKeyDown={event => {
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+              event.preventDefault();
+              openMenu(event.key === 'ArrowDown' ? 'first' : 'last');
+            }}>{t('workspace.menu')} <span aria-hidden="true">▾</span></button>
+          <div className="workspace-menu" id="workspace-menu" role="menu" aria-label={t('workspace.menu')} ref={menu}
+            hidden={!menuOpen} onKeyDown={menuKey}>
+            <button type="button" role="menuitem" className="workspace-menu-item" tabIndex={-1} disabled={disabled} aria-expanded={recent !== null}
+              onClick={menuAction(() => recent ? setEditor(null) : void run({ type: 'ctlWorkspaceRecent' }))}>{t('workspace.recent')}</button>
+            {workspace && <>
+              <button type="button" role="menuitem" className="workspace-menu-item" tabIndex={-1} disabled={disabled}
+                onClick={menuAction(onHistory)}>{t('history.open')}</button>
+              <button type="button" role="menuitem" className="workspace-menu-item" tabIndex={-1} disabled={disabled} aria-expanded={rename !== null}
+                onClick={menuAction(() => {
+                  setError('');
+                  setEditor(rename ? null : { type: 'rename', workspaceId: workspace.id, name: workspace.name });
+                })}>
+                {t('workspace.rename')}
+              </button>
+              <button type="button" role="menuitem" className="workspace-menu-item" tabIndex={-1} disabled={disabled}
+                onClick={menuAction(() => void run({ type: 'ctlWorkspaceArchive', workspaceId: workspace.id }))}>{t('workspace.archive')}</button>
+            </>}
+          </div>
         </div>
       </div>
       {recent && <div className="workspace-editor workspace-recent" role="group" aria-label={t('workspace.recent')}>

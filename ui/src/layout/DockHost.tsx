@@ -88,6 +88,8 @@ export function DockHost({ initial, onChange, onResize, onReady, onReset }: Dock
     const dock = createDockview(host, {
       disableAutoResizing: true,
       disableFloatingGroups: true,
+      // Explicit token theme (styles.css .dockview-theme-ad); the default abyss theme forced dark colors in light mode.
+      theme: { name: 'agent-dashboard', className: 'dockview-theme-ad' },
       messages: dockMessages(() => callbacks.current.t),
       // Dockview 8 supplies the DOM binding. Portals keep each panel in App's React tree.
       createComponent: ({ id, name }) => {
@@ -224,7 +226,7 @@ export function DockHost({ initial, onChange, onResize, onReady, onReset }: Dock
   return <div className="dock-host">
     <div className="dock-surface" ref={container} />
     {api && mounts.length === 0 && <div className="dock-empty">
-      <EmptyState title={t('layout.empty')} action={<button type="button" className="btn primary"
+      <EmptyState live title={t('layout.empty')} action={<button type="button" className="btn primary"
         onClick={onReset ?? (() => handle.current?.applyTemplate('mixed'))}>{t('layout.reset')}</button>} />
     </div>}
     <DockApiContext.Provider value={api}>

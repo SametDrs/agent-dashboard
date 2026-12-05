@@ -52,7 +52,7 @@ function LimitCard({ provider, subtitle, rows, source, sourceTitle, refresh, now
           <h3><b>{providerName[provider]}</b>{!compact && <span>{subtitle}</span>}</h3>
           {compact && refresh}
         </div>
-        {!hasData ? <EmptyState compact title={t('limits.noDataYet')} /> : rows.map(([label, window]) => {
+        {!hasData ? <EmptyState compact live title={t('limits.noDataYet')} /> : rows.map(([label, window]) => {
           const used = window?.usedPct;
           const reset = resetTime(window?.resetsAt ?? null, now, t);
           let title = window === null ? t('limits.noSource') : undefined;

@@ -62,7 +62,8 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
     for (const size of sizes) {
       const [width, height] = size;
       await page.setViewportSize({ width, height });
-      // The stacked layout at small sizes puts the dock below the fold; bring the office canvas into view.
+      await scene.beforeShot?.(page, size);
+      // Keep the office canvas in view at small sizes.
       if (scene.name.startsWith('office')) {
         const canvas = page.locator('[data-panel="office"] canvas');
         await canvas.scrollIntoViewIfNeeded();
@@ -75,8 +76,11 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
         await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
         const header = document.querySelector('.dashboard-header');
         if (!header) throw new Error('Missing .dashboard-header');
+        const dock = document.querySelector('.dock-host');
+        if (!dock) throw new Error('Missing .dock-host');
         const { scrollWidth, clientWidth, scrollHeight, clientHeight } = document.documentElement;
         return {
+          dockTop: dock.getBoundingClientRect().top,
           headerHeight: header.getBoundingClientRect().height,
           overflowX: scrollWidth > clientWidth,
           overflowY: scrollHeight > clientHeight,
@@ -123,11 +127,12 @@ test('writes every scene at every size, language and theme', async () => {
     SHOT_SIZES.map(size => ({ scene: name, file: fileName(name, size, lang, theme), width: size[0], height: size[1], lang, theme }))));
   const recorded: typeof rows = JSON.parse(await readFile(index, 'utf8'));
   expect(recorded).toEqual(expected.map(row => expect.objectContaining({
-    ...row, headerHeight: expect.any(Number), overflowX: expect.any(Boolean), overflowY: expect.any(Boolean),
+    ...row, headerHeight: expect.any(Number), dockTop: expect.any(Number), overflowX: expect.any(Boolean), overflowY: expect.any(Boolean),
   })));
-  for (const { scene, file, width, height, headerHeight, overflowX } of recorded) {
-    if (scene !== 'start') continue;
+  for (const { scene, file, width, height, headerHeight, dockTop, overflowX } of recorded) {
     expect(overflowX, file).toBe(false);
+    expect(dockTop, file).toBeLessThan(height - 120);
+    if (scene !== 'start') continue;
     if (width === 1000 && height === 700) expect(headerHeight, file).toBeLessThanOrEqual(0.15 * height);
   }
   expect((await readdir(out)).filter(file => file.endsWith('.png')).sort()).toEqual(expected.map(row => row.file).sort());

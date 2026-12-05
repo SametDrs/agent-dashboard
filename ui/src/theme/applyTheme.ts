@@ -3,7 +3,8 @@ import type { ThemePref } from '@shared/types';
 import type { ThemeName } from './tokens';
 import { useMediaQuery } from './useMediaQuery';
 
-const CACHE_KEY = 'ad.theme';
+// `ad.theme` (pre-phase) held the resolved theme, not the preference; a new key avoids reading it as one.
+const CACHE_KEY = 'ad.themePref';
 
 export function resolveTheme(pref: ThemePref, prefersDark: boolean): ThemeName {
   if (pref === 'system') return prefersDark ? 'dark' : 'light';

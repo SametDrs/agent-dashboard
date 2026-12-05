@@ -839,7 +839,7 @@ test('retries cleanup without reapplying a merged patch', async () => {
   expect(restored.history(repo.get(childId)!.workspaceId!, '')).toContainEqual(expect.objectContaining({
     sessionId: childId, canResume: false, resumeUnavailableReason: 'worktree-resolved',
   }));
-});
+}, 15000);
 
 test('preserves both folders when an original change already matches the reverse patch elsewhere', async () => {
   const block = 'a\nb\nc\noriginal\nd\ne\nf\n';

@@ -50,6 +50,13 @@ test.each([
 });
 
 beforeEach(() => { vi.useFakeTimers(); stubDockSize(); });
+
+function workspaceItem(name: string) {
+  const button = document.querySelector<HTMLButtonElement>('[aria-controls="workspace-menu"]')!;
+  if (button.getAttribute('aria-expanded') !== 'true') fireEvent.click(button);
+  return screen.getByRole('menuitem', { name });
+}
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -155,7 +162,7 @@ test('opens history for the captured workspace and selects the resumed session w
   vi.mocked(request).mockResolvedValueOnce(history()).mockResolvedValueOnce({ ...ok, sessionId: entry.sessionId });
   const { rerender } = render(<App />);
   const otherTab = screen.getByRole('tab', { name: other.name });
-  fireEvent.click(screen.getByRole('button', { name: 'History' }));
+  fireEvent.click(workspaceItem('History'));
   expect(screen.getByRole('dialog', { name: /First workspace/ })).toBeTruthy();
   fireEvent.click(otherTab);
   await searchDelay();
@@ -341,8 +348,8 @@ const endedSession = controlledSession({ id: entry.sessionId, title: entry.title
 const reopenedSession = { ...endedSession, status: 'idle' as const, endedAt: null };
 
 function openHistory() {
-  const opener = screen.getByRole<HTMLButtonElement>('button', { name: 'History' });
-  fireEvent.click(opener);
+  const opener = document.querySelector<HTMLButtonElement>('[aria-controls="workspace-menu"]')!;
+  fireEvent.click(workspaceItem('History'));
   return opener;
 }
 
@@ -493,7 +500,7 @@ test.each(['close button', 'backdrop', 'Escape'])('closes history via %s and res
   const search = within(dialog).getByRole('searchbox');
   expect(document.activeElement).toBe(search);
   expect(opener.closest('[inert]')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Workspace' })).toBeNull();
   await searchDelay();
   const close = within(dialog).getByRole('button', { name: 'Close' });
   const resume = resumeButton();
@@ -637,17 +644,19 @@ test.each(['missing from snapshot', 'ended before reply', 'publication overdue']
 test('WorkspaceBar hides History without a workspace and disables it while disconnected or busy', async () => {
   vi.mocked(useCore).mockReturnValue({ ...appSnapshot, workspaces: [{ ...workspace, archived: true }] });
   const { rerender } = render(<App />);
-  expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
+  workspaceItem('Recent folders');
+  expect(screen.queryByRole('menuitem', { name: 'History' })).toBeNull();
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
 
   vi.mocked(useCore).mockReturnValue({ ...appSnapshot, connected: false });
   rerender(<App />);
-  const historyButton = screen.getByRole<HTMLButtonElement>('button', { name: 'History' });
+  const historyButton = screen.getByRole<HTMLButtonElement>('menuitem', { name: 'History', hidden: true });
   expect(historyButton.disabled).toBe(true);
   vi.mocked(useCore).mockReturnValue(appSnapshot);
   rerender(<App />);
   expect(historyButton.disabled).toBe(false);
   const finish = deferReply();
-  fireEvent.click(screen.getByRole('button', { name: 'Recent folders' }));
+  fireEvent.click(workspaceItem('Recent folders'));
   expect(historyButton.disabled).toBe(true);
   await finish({ ...ok, recentFolders: [] });
   expect(historyButton.disabled).toBe(false);

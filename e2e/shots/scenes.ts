@@ -8,6 +8,8 @@ export interface Scene {
   name: string;
   fixture?: 'office';
   run(page: Page): Promise<void>;
+  /** Runs after each viewport resize, before the metrics and the screenshot. */
+  beforeShot?(page: Page, size: readonly [number, number]): Promise<void>;
 }
 
 const newSession = /^(New session|Yeni oturum)$/;
@@ -84,6 +86,22 @@ export const SCENES: Scene[] = [
       await expect(page.locator('.side')).toBeVisible();
       await expect(page.locator('[data-panel="chat"] .reader-panel')).toBeVisible();
       await expect(page.locator('.card')).toHaveCount(3);
+    },
+  },
+  {
+    // Narrow (<= 900 px) windows show the rail; the shot opens the sidebar overlay from its toggle.
+    name: 'sidebar-rail',
+    async run(page) {
+      await expect(page.locator('.side')).toBeVisible();
+    },
+    async beforeShot(page, [width]) {
+      if (width > 900) {
+        await expect(page.locator('aside.side')).toBeVisible();
+        return;
+      }
+      const toggle = page.getByRole('button', { name: /^(Sessions|Oturumlar)$/ });
+      if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+      await expect(page.locator('.side-overlay aside.side')).toBeVisible();
     },
   },
   {

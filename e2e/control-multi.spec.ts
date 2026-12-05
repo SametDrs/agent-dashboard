@@ -232,7 +232,8 @@ const readerEntry = (page: Page, cwd: string, provider: string) => page.getByRol
   .getByRole('button', { name: provider }).filter({ hasText: path.basename(cwd) });
 
 async function openHistory(page: Page, cwd: string) {
-  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByRole('button', { name: 'Workspace', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'History', exact: true }).click();
   return page.getByRole('dialog', { name: `${path.basename(cwd)} history`, exact: true });
 }
 

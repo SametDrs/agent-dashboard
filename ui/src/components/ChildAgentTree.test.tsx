@@ -13,6 +13,13 @@ vi.mock('../coreStore', async importOriginal => ({
   ...await importOriginal<typeof import('../coreStore')>(), useCore: vi.fn(), request: vi.fn(), send: vi.fn(),
 }));
 
+
+function workspaceItem(name: string) {
+  const button = document.querySelector<HTMLButtonElement>('[aria-controls="workspace-menu"]')!;
+  if (button.getAttribute('aria-expanded') !== 'true') fireEvent.click(button);
+  return screen.getByRole('menuitem', { name });
+}
+
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 const states: Record<AgentState, string> = {
@@ -96,7 +103,7 @@ test('child selection stays under the parent tab and native children remain read
   rerender(<App />);
   vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 1, ok: true, history: [{ sessionId: child.id,
     parentId: parent.id, provider: 'claude', title: child.title, firstUserText: null, endedAt: 3, canResume: true }] });
-  fireEvent.click(screen.getByRole('button', { name: 'History' }));
+  fireEvent.click(workspaceItem('History'));
   const resume = await screen.findByRole('button', { name: 'Resume' });
   vi.mocked(request).mockResolvedValueOnce({ type: 'ctlReply', requestId: 2, ok: true, sessionId: child.id });
   await act(async () => { fireEvent.click(resume); });

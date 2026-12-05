@@ -6,16 +6,27 @@ import { EmptyState, ErrorNote } from './State';
 afterEach(cleanup);
 
 test('EmptyState renders title, hint and action as a status', () => {
-  render(<EmptyState title="Nothing here" hint="Start a session" action={<button type="button">Go</button>} compact />);
+  render(<EmptyState title="Nothing here" hint="Start a session" action={<button type="button">Go</button>} compact live />);
   const status = screen.getByRole('status');
   expect(status.className).toBe('state-empty compact');
   expect(status.textContent).toContain('Nothing here');
   expect(status.textContent).toContain('Start a session');
   expect(screen.getByRole('button', { name: 'Go' })).toBeTruthy();
   cleanup();
-  render(<EmptyState title="Only title" />);
+  render(<EmptyState title="Only title" live />);
   expect(screen.getByRole('status').className).toBe('state-empty');
   expect(screen.getByRole('status').querySelector('.state-hint')).toBeNull();
+});
+
+test('static EmptyState is not a live region', () => {
+  const { container } = render(<EmptyState title="Static placeholder" />);
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(container.querySelector('.state-empty')?.textContent).toBe('Static placeholder');
+});
+
+test('ErrorNote requires retryLabel together with onRetry', () => {
+  // @ts-expect-error onRetry without retryLabel would render an unnamed button
+  render(<ErrorNote onRetry={() => undefined}>Broken</ErrorNote>);
 });
 
 test('ErrorNote is an alert and calls onRetry', () => {

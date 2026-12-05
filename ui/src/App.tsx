@@ -841,7 +841,8 @@ function AppBody() {
   return <>
     <div className="app" ref={background}>
       <Sidebar active={active} filter={filter} hidden={hidden} selected={chatId ? null : selected?.session.id ?? null} connected={connected} limits={limitCards}
-        onPick={pickReader} onSettings={openSettings} showingChat={chatId !== null} />
+        onPick={pickReader} onSettings={openSettings} showingChat={chatId !== null}
+        pendingCount={pendingCount} onPending={openPendingApproval} />
       <main tabIndex={-1}>
         <div className="dashboard-header">
           <div className="dashboard-top">
@@ -851,6 +852,7 @@ function AppBody() {
               onSession={pickSession} onNew={() => changeDialog({ type: 'new', initialCwd: workspace?.path ?? '' })}
               onHistory={() => { if (workspace) changeDialog({ type: 'history', workspaceId: workspace.id }); }} />
           </div>
+          <PendingBadge count={pendingCount} onOpen={openPendingApproval} />
           <LayoutMenu layouts={layouts} loadedLayout={layouts.find(layout => layout.id === loadedLayoutId)}
             ready={restored} connected={connected} closedPanels={closedPanels}
             getDoc={getDocForSave}
@@ -876,7 +878,6 @@ function AppBody() {
       {dialog?.type === 'new' && <NewSession connected={connected} providers={providerInfo} enabledProviders={enabledProviders} initialCwd={dialog.initialCwd}
         onClose={closeDialog} onSettings={openSettings} onCreated={selectSessionFromDialog} />}
       {dialog?.type === 'usage' && <UsageModal daily={daily} now={now} onClose={closeDialog} onBack={openSettings} />}
-      <PendingBadge count={pendingCount} onOpen={openPendingApproval} />
       <div className={toast ? 'toast on' : 'toast'} id="toast" role="status">{toast}</div>
     </div>
     {dialog?.type === 'role' && launcherParent && <RoleLauncher sessionId={dialog.sessionId} roles={roles} name={dialog.name} initialTask={dialog.task}

@@ -119,7 +119,7 @@ export function SessionGrid({ entries, onPick, controlled, onPickChat }: {
   const t = useT();
   return (
     <section className="grid" id="grid">
-      {!entries.length && <EmptyState title={t('sessions.empty')} />}
+      {!entries.length && <EmptyState live title={t('sessions.empty')} />}
       {Array.from(groupSessions(entries), ([key, { workspace, entries }]) => (
         <Fragment key={key}>
           <div className="gh">📁 <span className="mono">{workspace}</span></div>
