@@ -10,6 +10,7 @@ import { DiffPanel } from '../components/panels/DiffPanel';
 import { LimitsPanel } from '../components/panels/LimitsPanel';
 import { OfficePanel } from '../components/panels/OfficePanel';
 import { PlaceholderPanel } from '../components/panels/PlaceholderPanel';
+import { EmptyState } from '../components/ui/State';
 import { DockApiContext } from './DockContext';
 import { PANEL_IDS, panelTitleKey, type PanelId } from './panels';
 import { sanitizeLayout } from './sanitize';
@@ -223,8 +224,8 @@ export function DockHost({ initial, onChange, onResize, onReady, onReset }: Dock
   return <div className="dock-host">
     <div className="dock-surface" ref={container} />
     {api && mounts.length === 0 && <div className="dock-empty">
-      <p>{t('layout.empty')}</p>
-      <button type="button" className="btn" onClick={onReset ?? (() => handle.current?.applyTemplate('mixed'))}>{t('layout.reset')}</button>
+      <EmptyState title={t('layout.empty')} action={<button type="button" className="btn primary"
+        onClick={onReset ?? (() => handle.current?.applyTemplate('mixed'))}>{t('layout.reset')}</button>} />
     </div>}
     <DockApiContext.Provider value={api}>
       {mounts.map(({ id, element }) => {

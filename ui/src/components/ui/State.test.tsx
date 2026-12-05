@@ -1,0 +1,37 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, test, vi } from 'vitest';
+import { EmptyState, ErrorNote } from './State';
+
+afterEach(cleanup);
+
+test('EmptyState renders title, hint and action as a status', () => {
+  render(<EmptyState title="Nothing here" hint="Start a session" action={<button type="button">Go</button>} compact />);
+  const status = screen.getByRole('status');
+  expect(status.className).toBe('state-empty compact');
+  expect(status.textContent).toContain('Nothing here');
+  expect(status.textContent).toContain('Start a session');
+  expect(screen.getByRole('button', { name: 'Go' })).toBeTruthy();
+  cleanup();
+  render(<EmptyState title="Only title" />);
+  expect(screen.getByRole('status').className).toBe('state-empty');
+  expect(screen.getByRole('status').querySelector('.state-hint')).toBeNull();
+});
+
+test('ErrorNote is an alert and calls onRetry', () => {
+  const onRetry = vi.fn();
+  render(<ErrorNote onRetry={onRetry} retryLabel="Try again">Load failed</ErrorNote>);
+  const alert = screen.getByRole('alert');
+  expect(alert.className).toBe('state-error');
+  expect(alert.textContent).toContain('Load failed');
+  const button = screen.getByRole('button', { name: 'Try again' });
+  expect(button.className).toBe('btn sm');
+  fireEvent.click(button);
+  expect(onRetry).toHaveBeenCalledTimes(1);
+});
+
+test('ErrorNote without onRetry has no button', () => {
+  render(<ErrorNote>Broken</ErrorNote>);
+  expect(screen.getByRole('alert').textContent).toBe('Broken');
+  expect(screen.queryByRole('button')).toBeNull();
+});

@@ -320,6 +320,15 @@ test('empty dock offers reset and reopen', () => {
   expect(screen.queryByRole('button', { name: 'Reset layout' })).toBeNull();
 });
 
+test('empty dock shows EmptyState with the reset action', () => {
+  render(<App />);
+  act(() => { for (const panel of [...dock().panels]) panel.api.close(); });
+  const status = document.querySelector('.dock-host .state-empty');
+  expect(status?.getAttribute('role')).toBe('status');
+  expect(within(status as HTMLElement).getByText('All panels are closed.')).toBeTruthy();
+  expect(within(status as HTMLElement).getByRole('button', { name: 'Reset layout' }).className).toContain('btn');
+});
+
 test('child chip shows running children and pending spawn with the agents panel closed', () => {
   const child = controlledSession({ id: 'child', parentId: first.id, title: 'Child', workspaceId: workspace.id, status: 'running' });
   const waiting: AgentRunView = { id: 'waiting', parentId: first.id, roleId: 'role', role: 'editor', provider: 'codex',

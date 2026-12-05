@@ -20,10 +20,11 @@ function fileName(scene: string, [width, height]: Size, lang: Lang, theme: Theme
   return `${scene}-${width}x${height}-${lang}${theme === 'light' ? '-light' : ''}.png`;
 }
 
-/** `SHOTS_THEMES=dark` (comma list) limits the matrix. */
+/** `SHOTS_THEMES=dark` (comma list) limits the matrix; unset or empty runs the whole matrix. */
 function selectedMatrix(): readonly Variant[] {
-  if (!process.env.SHOTS_THEMES) return SHOT_MATRIX;
-  const names = process.env.SHOTS_THEMES.split(',').map(name => name.trim());
+  const raw = process.env.SHOTS_THEMES?.trim();
+  if (!raw) return SHOT_MATRIX;
+  const names = raw.split(',').map(name => name.trim());
   const unknown = names.filter(name => !(SHOT_THEMES as readonly string[]).includes(name));
   if (unknown.length) throw new Error(`Unknown screenshot themes: ${unknown.join(', ')}`);
   return SHOT_MATRIX.filter(variant => names.includes(variant.theme));

@@ -1,6 +1,7 @@
 import { useT } from '../../i18n';
+import { EmptyState } from '../ui/State';
 
 export function PlaceholderPanel() {
   const t = useT();
-  return <p className="dock-placeholder">{t('panel.notYet')}</p>;
+  return <EmptyState compact title={t('panel.notYet')} />;
 }

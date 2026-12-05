@@ -244,7 +244,7 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
           <h5>{t('settings.appearance')}</h5>
           <div className="opt">
             <label htmlFor="theme">{t('settings.theme')}</label>
-            <select id="theme" aria-label={t('settings.theme')} disabled={serverDisabled} value={fields.theme ?? DEFAULT_SETTINGS.theme}
+            <select id="theme" disabled={serverDisabled} value={fields.theme ?? DEFAULT_SETTINGS.theme}
               onChange={event => {
                 const value = event.currentTarget.value;
                 update({ theme: value === 'dark' || value === 'light' ? value : 'system' });

@@ -46,13 +46,15 @@ export function notifyDisconnected(win: BrowserWindow | undefined): void {
   try { win.webContents.send('core-disconnected'); } catch (error) { console.error('core-disconnected:', error); }
 }
 
-export function createWindow(core: () => CoreHandle | undefined): BrowserWindow {
+export function createWindow(core: () => CoreHandle | undefined, options: { backgroundColor?: string } = {}): BrowserWindow {
   // The UI needs no browser permissions (camera, notifications, ...).
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
+    // Matches the first paint of the cached theme, so there is no white flash.
+    ...(options.backgroundColor ? { backgroundColor: options.backgroundColor } : {}),
     webPreferences: {
       preload: path.join(here, '../preload/index.cjs'),
       contextIsolation: true,

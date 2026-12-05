@@ -1,4 +1,4 @@
-import type { ClientMsg, ServerMsg } from '../../shared/types';
+import type { ClientMsg, ServerMsg, ThemePref } from '../../shared/types';
 
 declare global {
   interface CoreBridge {
@@ -8,6 +8,8 @@ declare global {
     onBeforeQuit?(cb: () => Promise<void>): () => void;
     /** Native folder picker; null when cancelled. */
     pickFolder(): Promise<string | null>;
+    /** Syncs the native theme and window background with the theme setting. */
+    setTheme?(pref: ThemePref): void;
   }
   interface Window { core?: CoreBridge }
 }

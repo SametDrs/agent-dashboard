@@ -1,4 +1,5 @@
-import { app, dialog, ipcMain, type BrowserWindow } from 'electron';
+import { app, dialog, ipcMain, nativeTheme, type BrowserWindow } from 'electron';
+import { handleSetTheme, readThemePref, THEME_CHANNEL, THEME_FILE, windowBackground, writeThemePref } from './theme';
 import path from 'node:path';
 import { APP_NAME } from '../../shared/appInfo';
 import { startCore, type CoreHandle } from './coreProcess';
@@ -65,10 +66,16 @@ if (!app.requestSingleInstanceLock()) {
       return undefined;
     });
     ipcMain.handle(PICK_FOLDER_CHANNEL, event => handlePickFolder(event, liveWindow(), (w, options) => dialog.showOpenDialog(w, options)));
+    const themeFile = path.join(app.getPath('userData'), THEME_FILE);
+    const themePref = readThemePref(themeFile);
+    nativeTheme.themeSource = themePref;
+    ipcMain.handle(THEME_CHANNEL, (event, value: unknown) => {
+      handleSetTheme(event, liveWindow(), value, { nativeTheme, save: pref => writeThemePref(themeFile, pref) });
+    });
     core = await starting;
     if (!core || quitting) return;
     console.log('core ready');
-    win = createWindow(() => core);
+    win = createWindow(() => core, { backgroundColor: windowBackground(themePref, nativeTheme.shouldUseDarkColors) });
     win.on('close', event => {
       if (closingWindow) return;
       event.preventDefault();

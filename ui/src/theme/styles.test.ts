@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { fontDeclarations, hexLiterals, legacyVars, monoSelectors, rawColors } from './cssAudit';
+import { fontDeclarations, hexLiterals, legacyVars, monoSelectors, outlineRemovals, rawColors, rawRadii } from './cssAudit';
 
 const UI = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel: string) => readFileSync(join(UI, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -60,6 +60,16 @@ describe('cssAudit', () => {
     expect(legacyVars('a{color:var(--muted);background:var(--color-bg);font-family:var(--mono)}')).toEqual(['muted', 'mono']);
   });
 
+  it('outlineRemovals flags outline none/0 without a focus-visible replacement', () => {
+    const css = 'a{outline:none}\nb:focus:not(:focus-visible){outline:none}\n.c:focus{outline:0}\n.c:focus-visible{outline:2px solid var(--color-focus)}\n.d{outline:2px solid var(--color-focus)}\n.e{outline:0;color:inherit}';
+    expect(outlineRemovals(css)).toEqual([{ line: 1, selector: 'a' }, { line: 6, selector: '.e' }]);
+  });
+
+  it('rawRadii flags radius values that are not tokens, 50% or inherit', () => {
+    const css = 'a{border-radius:var(--radius-md)}\nb{border-radius:50%}\nc{border-radius:8px}\nd{border-top-left-radius:inherit;border-radius:var(--radius-lg) var(--radius-lg) 0 0}\ne{border-radius:inherit}';
+    expect(rawRadii(css)).toEqual([{ line: 3, value: '8px' }, { line: 4, value: '0' }, { line: 4, value: '0' }]);
+  });
+
   it('hexLiterals finds hex colors but not entities', () => {
     expect(hexLiterals("const c = '#d97757'; const d = \"#fff\"; const e = '&#123;';")).toEqual(['#d97757', '#fff']);
   });
@@ -85,6 +95,30 @@ describe('styles.css', () => {
     expect(used).toContain('.mono');
     expect(used.filter((s) => !monoAllowed(s))).toEqual([]);
     expect(STYLES).toMatch(/\.mono\{font-family:var\(--font-mono\);font-variant-numeric:tabular-nums\}/);
+  });
+
+  it('global focus-visible ring uses --color-focus', () => {
+    expect(STYLES).toMatch(/(^|\n)\s*:focus-visible\{outline:2px solid var\(--color-focus\);outline-offset:2px\}/);
+    // Ad-hoc focus colors are gone.
+    expect(STYLES).not.toMatch(/outline:2px solid var\(--color-(?!focus\))/);
+  });
+
+  it('no outline removal without a focus-visible replacement', () => {
+    expect(outlineRemovals(STYLES)).toEqual([]);
+  });
+
+  it('border radii come from tokens', () => {
+    expect(rawRadii(STYLES)).toEqual([]);
+  });
+
+  it('button variants exist', () => {
+    for (const re of [
+      /(^|\n)\s*\.btn\{[^}]*min-height:var\(--control-h\)[^}]*border-radius:var\(--radius-md\)[^}]*font:var\(--text-sm\)\/1 var\(--font-ui\)/,
+      /\.btn\.primary\{[^}]*background:var\(--color-accent\)[^}]*color:var\(--color-on-accent\)/,
+      /\.btn-danger\{/, /\.btn\.ghost\{/, /\.btn\.sm\{[^}]*height:var\(--control-h-compact\)/,
+      /\.btn:disabled,\.btn\[aria-disabled="true"\]\{[^}]*opacity/,
+      /\.btn\.on,\.btn\[aria-pressed="true"\]\{/,
+    ]) expect(STYLES).toMatch(re);
   });
 
   it('tokens.css has no legacy alias block', () => {

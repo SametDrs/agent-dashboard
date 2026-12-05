@@ -125,3 +125,36 @@ export function legacyVars(css: string): string[] {
 export function hexLiterals(source: string): string[] {
   return [...source.matchAll(/(?<![\w&])#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b/gi)].map((m) => m[0]);
 }
+
+/** `outline: none|0` in a rule that is neither `:focus:not(:focus-visible)` nor has a `:focus-visible` sibling rule. */
+export function outlineRemovals(css: string): { line: number; selector: string }[] {
+  const all = rules(css);
+  const selectors = new Set(all.flatMap((r) => splitTop(r.selector, ',').map((s) => s.trim())));
+  const out: { line: number; selector: string }[] = [];
+  for (const r of all) {
+    const removes = r.decls.some((d) => (d.prop === 'outline' || d.prop === 'outline-style' || d.prop === 'outline-width')
+      && /^(?:none|0)(?:\s|$)/.test(d.value));
+    if (!removes) continue;
+    const ok = splitTop(r.selector, ',').map((s) => s.trim()).every((s) => {
+      if (s.includes(':focus:not(:focus-visible)')) return true;
+      const base = s.replace(/:focus(?![-\w])/g, '');
+      return selectors.has(`${base}:focus-visible`);
+    });
+    if (!ok) out.push({ line: r.line, selector: r.selector });
+  }
+  return out;
+}
+
+const RADIUS_OK = /^(?:var\(--radius-[\w-]+\)|50%|inherit)$/;
+
+/** `border-radius` (and longhand) values other than `var(--radius-*)`, `50%` and `inherit`. */
+export function rawRadii(css: string): { line: number; value: string }[] {
+  const out: { line: number; value: string }[] = [];
+  for (const d of decls(css)) {
+    if (!/^border(?:-[a-z]+)*-radius$/.test(d.prop)) continue;
+    for (const part of splitTop(d.value.replace(/\s*\/\s*/g, ' '), ' ').filter(Boolean)) {
+      if (!RADIUS_OK.test(part)) out.push({ line: d.line, value: part });
+    }
+  }
+  return out;
+}

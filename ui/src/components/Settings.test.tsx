@@ -258,6 +258,8 @@ test('theme select shows the current value', () => {
   const view = render(<Settings {...props} settings={{ ...snapshot, theme: 'dark' }} />);
   const select = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Theme' });
   expect(select.value).toBe('dark');
+  // Named by its <label htmlFor>, not by a duplicate aria-label.
+  expect(select.hasAttribute('aria-label')).toBe(false);
   expect([...select.options].map(option => option.textContent)).toEqual(['System', 'Dark', 'Light']);
   view.rerender(<Settings {...props} settings={{ ...snapshot, theme: 'light' }} />);
   expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Theme' }).value).toBe('light');

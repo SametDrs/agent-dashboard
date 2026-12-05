@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ClientMsg, ServerMsg } from '../../shared/types';
+import type { ClientMsg, ServerMsg, ThemePref } from '../../shared/types';
 import { FLUSH_LAYOUT, LAYOUT_FLUSHED } from '../layoutQuit';
 
 const maxQueued = 100;
@@ -110,6 +110,10 @@ contextBridge.exposeInMainWorld('core', {
   async pickFolder(): Promise<string | null> {
     const folder: unknown = await ipcRenderer.invoke('pick-folder');
     return typeof folder === 'string' ? folder : null;
+  },
+  setTheme(pref: ThemePref) {
+    if (pref !== 'system' && pref !== 'dark' && pref !== 'light') throw new TypeError('invalid theme');
+    void ipcRenderer.invoke('set-theme', pref).catch((error: unknown) => console.error('set-theme failed:', error));
   },
   onConnection(cb: (connected: boolean) => void) {
     requireFunction(cb);

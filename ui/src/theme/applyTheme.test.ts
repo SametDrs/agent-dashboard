@@ -2,7 +2,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ThemePref } from '@shared/types';
-import { applyTheme, cachedTheme, resolveTheme, useAppliedTheme } from './applyTheme';
+import { applyTheme, cachedThemePref, cachedTheme, resolveTheme, useAppliedTheme } from './applyTheme';
 
 type Listener = () => void;
 
@@ -50,35 +50,67 @@ describe('theme', () => {
     expect(resolveTheme('light', true)).toBe('light');
   });
 
-  it('applyTheme sets data-theme, color-scheme and the cache', () => {
+  it('applyTheme sets data-theme and color-scheme', () => {
     applyTheme('light');
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(document.documentElement.style.colorScheme).toBe('light');
-    expect(store.get('ad.theme')).toBe('light');
     const el = document.createElement('div');
     applyTheme('dark', el);
     expect(el.getAttribute('data-theme')).toBe('dark');
     expect(el.style.colorScheme).toBe('dark');
-    expect(store.get('ad.theme')).toBe('dark');
   });
 
   it('cached theme is applied before the first render', () => {
+    // No matchMedia (jsdom) and no cache: dark.
+    expect(cachedThemePref()).toBe('system');
     expect(cachedTheme()).toBe('dark');
     localStorage.setItem('ad.theme', 'light');
     expect(cachedTheme()).toBe('light');
     localStorage.setItem('ad.theme', 'sepia');
+    expect(cachedThemePref()).toBe('system');
     expect(cachedTheme()).toBe('dark');
     brokenStorage();
+    expect(cachedThemePref()).toBe('system');
     expect(cachedTheme()).toBe('dark');
     expect(() => applyTheme('light')).not.toThrow();
     expect(document.documentElement.dataset.theme).toBe('light');
     memoryStorage();
-    // Before settings arrive the hook keeps the cached theme.
+    // Before settings arrive the hook keeps the cached preference.
     localStorage.setItem('ad.theme', 'light');
     fakeMatchMedia(true);
     const { result } = renderHook(() => useAppliedTheme(undefined));
     expect(result.current).toBe('light');
     expect(document.documentElement.dataset.theme).toBe('light');
+  });
+
+  it('first run and a cached system preference resolve through matchMedia at startup', () => {
+    fakeMatchMedia(false);
+    expect(cachedTheme()).toBe('light');
+    localStorage.setItem('ad.theme', 'system');
+    expect(cachedTheme()).toBe('light');
+    localStorage.setItem('ad.theme', 'dark');
+    expect(cachedTheme()).toBe('dark');
+    // The OS turned dark while the app was closed: a cached system preference follows it.
+    localStorage.setItem('ad.theme', 'system');
+    fakeMatchMedia(true);
+    expect(cachedTheme()).toBe('dark');
+    const { result } = renderHook(() => useAppliedTheme(undefined));
+    expect(result.current).toBe('dark');
+  });
+
+  it('the hook caches the preference, not the resolved theme, and tells main', () => {
+    const setTheme = vi.fn();
+    vi.stubGlobal('core', { setTheme });
+    fakeMatchMedia(false);
+    const { rerender } = renderHook(({ pref }: { pref: ThemePref | undefined }) => useAppliedTheme(pref), { initialProps: { pref: undefined as ThemePref | undefined } });
+    expect(setTheme).not.toHaveBeenCalled();
+    rerender({ pref: 'system' });
+    expect(store.get('ad.theme')).toBe('system');
+    expect(setTheme).toHaveBeenLastCalledWith('system');
+    rerender({ pref: 'dark' });
+    expect(store.get('ad.theme')).toBe('dark');
+    expect(setTheme).toHaveBeenLastCalledWith('dark');
+    expect(setTheme).toHaveBeenCalledTimes(2);
   });
 
   it('system follows prefers-color-scheme changes', () => {
@@ -89,7 +121,7 @@ describe('theme', () => {
     act(() => media.set(false));
     expect(result.current).toBe('light');
     expect(document.documentElement.dataset.theme).toBe('light');
-    expect(store.get('ad.theme')).toBe('light');
+    expect(store.get('ad.theme')).toBe('system');
     act(() => media.set(true));
     expect(result.current).toBe('dark');
     unmount();
