@@ -123,6 +123,15 @@ export const SCENES: Scene[] = [
     },
   },
   {
+    name: 'settings-appearance',
+    async run(page) {
+      const dialog = await openSettings(page);
+      const theme = dialog.getByRole('combobox', { name: /^(Theme|Tema)$/ });
+      await theme.scrollIntoViewIfNeeded();
+      await expect(theme).toBeInViewport();
+    },
+  },
+  {
     name: 'layout-menu',
     async run(page) {
       const button = layoutButton(page);

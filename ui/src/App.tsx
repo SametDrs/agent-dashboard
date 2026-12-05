@@ -27,6 +27,7 @@ import { loadSoundSettings, playApprovalSound, playEventSound, saveSoundSettings
 import { loadOfficePrefs, saveOfficePrefs, type OfficePrefs } from './office/prefs';
 import { loadOfficeLayout, onEvent, onHandoffDone, requestLayout, resetOfficeLayout, saveOfficeLayout, send, useCore } from './coreStore';
 import { LanguageContext, useT } from './i18n';
+import { useAppliedTheme } from './theme/applyTheme';
 import type { MessageKey, T } from './i18n';
 import { eventMessage } from './i18n/eventText';
 
@@ -903,5 +904,6 @@ export function App() {
   const { settings } = useCore();
   const language = settings?.language === 'tr' ? 'tr' : 'en';
   useEffect(() => { document.documentElement.lang = language; }, [language]);
+  useAppliedTheme(settings?.theme);
   return <LanguageContext.Provider value={language}><AppBody /></LanguageContext.Provider>;
 }

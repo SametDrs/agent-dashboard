@@ -241,6 +241,24 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
             <Switch id="sound-running" label={t('settings.onlyRunning')} value={sound.onlyWhenRunning} disabled={!sound.snd}
               onChange={onlyWhenRunning => onSoundChange({ ...sound, onlyWhenRunning })} />
           </div>
+          <h5>{t('settings.appearance')}</h5>
+          <div className="opt">
+            <label htmlFor="theme">{t('settings.theme')}</label>
+            <select id="theme" aria-label={t('settings.theme')} disabled={serverDisabled} value={fields.theme ?? DEFAULT_SETTINGS.theme}
+              onChange={event => {
+                const value = event.currentTarget.value;
+                update({ theme: value === 'dark' || value === 'light' ? value : 'system' });
+              }}>
+              <option value="system">{t('settings.themeSystem')}</option>
+              <option value="dark">{t('settings.themeDark')}</option>
+              <option value="light">{t('settings.themeLight')}</option>
+            </select>
+          </div>
+          <div className="opt">
+            <label htmlFor="office-elevator">{t('settings.elevator')}<small>{t('settings.elevatorHint')}</small></label>
+            <Switch id="office-elevator" label={t('settings.elevator')} value={office.elevator}
+              onChange={elevator => onOfficeChange?.({ ...office, elevator })} />
+          </div>
           <h5>{t('settings.language')}</h5>
           <div className="opt">
             <label htmlFor="language">{t('settings.language')}</label>
@@ -249,12 +267,6 @@ export function Settings({ settings, connected, roles = [], sound, onSoundChange
               <option value="en">{t('lang.en')}</option>
               <option value="tr">{t('lang.tr')}</option>
             </select>
-          </div>
-          <h5>{t('settings.appearance')}</h5>
-          <div className="opt">
-            <label htmlFor="office-elevator">{t('settings.elevator')}<small>{t('settings.elevatorHint')}</small></label>
-            <Switch id="office-elevator" label={t('settings.elevator')} value={office.elevator}
-              onChange={elevator => onOfficeChange?.({ ...office, elevator })} />
           </div>
           <h5>{t('settings.integrations')}</h5>
           <div className="opt">

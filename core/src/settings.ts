@@ -22,7 +22,7 @@ function parseSidebarFolders(value: unknown): string[] | null {
 
 export function parseSettings(value: unknown, mode: 'default' | 'reject'): ServerSettings {
   const fields = typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, sidebarFolders, language, statuslineBridge,
+  const { stuckMinutes, limitPct, agyIntervalMin, agyOnlyWhenRunning, sidebarFolders, language, theme, statuslineBridge,
     claudePath, codexPath, agyPath, enabledProviders, spawnApprovalMode, concurrentAgentLimit, nativeSubagents } = fields;
   const invalid = <K extends keyof ServerSettings>(key: K): ServerSettings[K] => {
     if (mode === 'reject') throw new RangeError(`Invalid setting: ${key}`);
@@ -48,6 +48,7 @@ export function parseSettings(value: unknown, mode: 'default' | 'reject'): Serve
     sidebarFolders: mode === 'default' && !Object.hasOwn(fields, 'sidebarFolders')
       ? migrateProjectsRoot(fields.projectsRoot) : parseSidebarFolders(sidebarFolders) ?? invalid('sidebarFolders'),
     language: language === 'en' || language === 'tr' ? language : invalid('language'),
+    theme: theme === 'system' || theme === 'dark' || theme === 'light' ? theme : invalid('theme'),
     statuslineBridge: typeof statuslineBridge === 'boolean' ? statuslineBridge : invalid('statuslineBridge'),
     claudePath: binaryPath('claudePath', claudePath),
     codexPath: binaryPath('codexPath', codexPath),

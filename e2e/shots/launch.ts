@@ -1,6 +1,7 @@
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test';
 import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { ThemePref } from '../../shared/types';
 import { makeFixtureHome, makeUserData } from '../fixtureHome';
 
 const root = path.resolve(import.meta.dirname, '../..');
@@ -26,7 +27,7 @@ export function fixtureHome(page: Page): string {
 }
 
 /** `home` and `userData` reuse existing folders (a relaunch); the caller then owns and removes them. */
-export async function launchApp(opts?: { lang?: 'en' | 'tr'; fixture?: 'office'; home?: string; userData?: string }): Promise<{
+export async function launchApp(opts?: { lang?: 'en' | 'tr'; theme?: ThemePref; fixture?: 'office'; home?: string; userData?: string }): Promise<{
   app: ElectronApplication; page: Page; home: string; userData: string; close(): Promise<void>;
 }> {
   const home = opts?.home ?? await makeFixtureHome();
@@ -73,6 +74,10 @@ export async function launchApp(opts?: { lang?: 'en' | 'tr'; fixture?: 'office';
     await expect(page.locator('[data-panel="office"]')).toBeVisible();
     const lang = opts?.lang ?? 'en';
     const settings = await openSettings(page);
+    // Theme first: its label is still English before the language changes.
+    const theme = opts?.theme ?? 'dark';
+    await settings.getByLabel('Theme', { exact: true }).selectOption(theme);
+    if (theme !== 'system') await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await settings.getByLabel('Language', { exact: true }).selectOption(lang);
     await expect(page.locator('html')).toHaveAttribute('lang', lang);
     await settings.getByRole('button', { name: /^(Close|Kapat)$/ }).click();

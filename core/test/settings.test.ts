@@ -64,6 +64,26 @@ test.each([['language', 'de'], ['statuslineBridge', 'yes'], ['claudePath', 5], [
   expect(() => parseSettings({ ...DEFAULT_SETTINGS, [key]: value }, 'reject')).toThrow(`Invalid setting: ${key}`);
 });
 
+test('missing theme reads as system', () => {
+  expect(DEFAULT_SETTINGS.theme).toBe('system');
+  db.setSetting('server', JSON.stringify({ language: 'tr' }));
+  expect(loadSettings(db).theme).toBe('system');
+  expect(parseSettings({ ...DEFAULT_SETTINGS, theme: 'sepia' }, 'default').theme).toBe('system');
+});
+
+test('invalid theme is rejected in reject mode', () => {
+  for (const theme of ['sepia', 5, null, 'Dark']) {
+    expect(() => parseSettings({ ...DEFAULT_SETTINGS, theme }, 'reject')).toThrow('Invalid setting: theme');
+  }
+});
+
+test('theme round-trips', () => {
+  for (const theme of ['system', 'dark', 'light'] as const) {
+    saveSettings(db, { ...DEFAULT_SETTINGS, theme });
+    expect(loadSettings(db).theme).toBe(theme);
+  }
+});
+
 test.each(['{"stuckMinutes":', 'null', '{"stuckMinutes":"5"}'])('falls back to defaults for invalid settings %s', content => {
   db.setSetting('server', content);
   expect(loadSettings(db)).toEqual(DEFAULT_SETTINGS);

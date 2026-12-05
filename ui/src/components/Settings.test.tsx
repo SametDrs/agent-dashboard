@@ -246,6 +246,26 @@ test('the language select sends settings.language', () => {
   expect(send).toHaveBeenCalledWith({ type: 'settings', settings: { ...snapshot, language: 'tr' } });
 });
 
+test('theme select saves the chosen theme', () => {
+  render(<Settings {...props} settings={snapshot} />);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Theme' }), { target: { value: 'light' } });
+  expect(send).toHaveBeenLastCalledWith({ type: 'settings', settings: { ...snapshot, theme: 'light' } });
+  fireEvent.change(screen.getByRole('combobox', { name: 'Theme' }), { target: { value: 'system' } });
+  expect(send).toHaveBeenLastCalledWith({ type: 'settings', settings: { ...snapshot, theme: 'system' } });
+});
+
+test('theme select shows the current value', () => {
+  const view = render(<Settings {...props} settings={{ ...snapshot, theme: 'dark' }} />);
+  const select = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Theme' });
+  expect(select.value).toBe('dark');
+  expect([...select.options].map(option => option.textContent)).toEqual(['System', 'Dark', 'Light']);
+  view.rerender(<Settings {...props} settings={{ ...snapshot, theme: 'light' }} />);
+  expect(screen.getByRole<HTMLSelectElement>('combobox', { name: 'Theme' }).value).toBe('light');
+  // The Appearance section sits above Language.
+  const headings = screen.getAllByRole('heading', { level: 5 }).map(h => h.textContent);
+  expect(headings.indexOf('Appearance')).toBeLessThan(headings.indexOf('Language'));
+});
+
 test('bridge toggle is off by default', () => {
   render(<Settings {...props} settings={snapshot} />);
   expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Claude statusline bridge' }).checked).toBe(false);

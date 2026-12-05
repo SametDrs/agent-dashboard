@@ -6,14 +6,27 @@ import { SCENES, resetScene, type Scene } from './scenes';
 
 export const SHOT_SIZES = [[1400, 900], [1000, 700], [760, 500]] as const;
 export const SHOT_LANGS = ['en', 'tr'] as const;
+export const SHOT_THEMES = ['dark', 'light'] as const;
 
 type Lang = typeof SHOT_LANGS[number];
+type Theme = typeof SHOT_THEMES[number];
 type Size = typeof SHOT_SIZES[number];
+type Variant = { lang: Lang; theme: Theme };
+export const SHOT_MATRIX: readonly Variant[] = [{ lang: 'en', theme: 'dark' }, { lang: 'tr', theme: 'dark' }, { lang: 'en', theme: 'light' }];
 const root = path.resolve(import.meta.dirname, '../..');
 const out = path.resolve(root, process.env.SHOTS_DIR || 'shots');
 
-function fileName(scene: string, [width, height]: Size, lang: Lang) {
-  return `${scene}-${width}x${height}-${lang}.png`;
+function fileName(scene: string, [width, height]: Size, lang: Lang, theme: Theme = 'dark') {
+  return `${scene}-${width}x${height}-${lang}${theme === 'light' ? '-light' : ''}.png`;
+}
+
+/** `SHOTS_THEMES=dark` (comma list) limits the matrix. */
+function selectedMatrix(): readonly Variant[] {
+  if (!process.env.SHOTS_THEMES) return SHOT_MATRIX;
+  const names = process.env.SHOTS_THEMES.split(',').map(name => name.trim());
+  const unknown = names.filter(name => !(SHOT_THEMES as readonly string[]).includes(name));
+  if (unknown.length) throw new Error(`Unknown screenshot themes: ${unknown.join(', ')}`);
+  return SHOT_MATRIX.filter(variant => names.includes(variant.theme));
 }
 
 function selectedScenes() {
@@ -33,13 +46,13 @@ async function emptyOutput() {
     throw new Error('SHOTS_DIR must not be the repository or one of its parent directories');
   }
   const entries = await readdir(output, { withFileTypes: true });
-  if (entries.some(entry => !entry.isFile() || !/^(?:index\.json|[\w-]+-\d+x\d+-(?:en|tr)\.png)$/.test(entry.name))) {
+  if (entries.some(entry => !entry.isFile() || !/^(?:index\.json|[\w-]+-\d+x\d+-(?:en|tr)(?:-light)?\.png)$/.test(entry.name))) {
     throw new Error('SHOTS_DIR must be dedicated to screenshot output');
   }
   await Promise.all(entries.map(entry => rm(path.join(output, entry.name))));
 }
 
-async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: Lang, dir: string) {
+async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: Lang, dir: string, theme: Theme = 'dark') {
   try {
     await resetScene(page);
     await page.setViewportSize({ width: sizes[0][0], height: sizes[0][1] });
@@ -52,9 +65,9 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
       if (scene.name.startsWith('office')) {
         const canvas = page.locator('[data-panel="office"] canvas');
         await canvas.scrollIntoViewIfNeeded();
-        await expect(canvas, fileName(scene.name, size, lang)).toBeInViewport();
+        await expect(canvas, fileName(scene.name, size, lang, theme)).toBeInViewport();
         // An idle actor can start walking to the lounge after the scene settled; wait for it again per shot.
-        await expect(canvas, fileName(scene.name, size, lang)).toHaveAttribute('data-settled', 'true', { timeout: 15_000 });
+        await expect(canvas, fileName(scene.name, size, lang, theme)).toHaveAttribute('data-settled', 'true', { timeout: 15_000 });
       }
       const metrics = await page.evaluate(async () => {
         await document.fonts.ready;
@@ -68,13 +81,13 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
           overflowY: scrollHeight > clientHeight,
         };
       });
-      const file = fileName(scene.name, size, lang);
+      const file = fileName(scene.name, size, lang, theme);
       if (scene.name === 'start' && width <= 760) {
         expect(metrics.overflowY, file).toBe(false);
         expect(await page.locator('.dock-host').evaluate(dock => dock.clientHeight), file).toBeGreaterThan(0);
       }
       await page.screenshot({ path: path.join(dir, file), animations: 'disabled', scale: 'css' });
-      rows.push({ scene: scene.name, file, width, height, lang, ...metrics });
+      rows.push({ scene: scene.name, file, width, height, lang, theme, ...metrics });
     }
     return rows;
   } catch (cause) {
@@ -82,17 +95,18 @@ async function runScene(page: Page, scene: Scene, sizes: readonly Size[], lang: 
   }
 }
 
-test('writes every scene at every size and language', async () => {
+test('writes every scene at every size, language and theme', async () => {
   const scenes = selectedScenes();
   await emptyOutput();
   const rows = [];
-  for (const lang of SHOT_LANGS) {
+  const matrix = selectedMatrix();
+  for (const { lang, theme } of matrix) {
     let shared: Awaited<ReturnType<typeof launchApp>> | undefined;
     try {
       for (const scene of scenes) {
-        const app = scene.fixture ? await launchApp({ lang, fixture: scene.fixture }) : (shared ??= await launchApp({ lang }));
+        const app = scene.fixture ? await launchApp({ lang, theme, fixture: scene.fixture }) : (shared ??= await launchApp({ lang, theme }));
         try {
-          rows.push(...await runScene(app.page, scene, SHOT_SIZES, lang, out));
+          rows.push(...await runScene(app.page, scene, SHOT_SIZES, lang, out, theme));
         } finally {
           if (scene.fixture) await app.close();
         }
@@ -104,8 +118,8 @@ test('writes every scene at every size and language', async () => {
   const index = path.join(out, 'index.json');
   await writeFile(index, `${JSON.stringify(rows, null, 2)}\n`);
 
-  const expected = SHOT_LANGS.flatMap(lang => scenes.flatMap(({ name }) =>
-    SHOT_SIZES.map(size => ({ scene: name, file: fileName(name, size, lang), width: size[0], height: size[1], lang }))));
+  const expected = matrix.flatMap(({ lang, theme }) => scenes.flatMap(({ name }) =>
+    SHOT_SIZES.map(size => ({ scene: name, file: fileName(name, size, lang, theme), width: size[0], height: size[1], lang, theme }))));
   const recorded: typeof rows = JSON.parse(await readFile(index, 'utf8'));
   expect(recorded).toEqual(expected.map(row => expect.objectContaining({
     ...row, headerHeight: expect.any(Number), overflowX: expect.any(Boolean), overflowY: expect.any(Boolean),

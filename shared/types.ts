@@ -70,10 +70,14 @@ export interface AgentRunView extends AgentStatusResult {
   worktree?: 'review' | 'cleanup-merge' | 'cleanup-discard' | 'merged' | 'discarded' | 'partial';
 }
 
+/** Theme preference: 'system' follows the OS (prefers-color-scheme). */
+export type ThemePref = 'system' | 'dark' | 'light';
+
 export interface ServerSettings {
   stuckMinutes: number; limitPct: number; agyIntervalMin: number; agyOnlyWhenRunning: boolean;
   sidebarFolders: string[];     // empty = use open workspace folders, if any
   language: 'en' | 'tr'; statuslineBridge: boolean;
+  theme: ThemePref;              // missing or invalid stored value reads as 'system'
   claudePath: string;            // '' = search PATH; else an absolute path to the claude binary
   codexPath: string;             // same rule for the codex binary
   agyPath: string;               // same rule for the agy binary
@@ -316,7 +320,7 @@ export function migrateProjectsRoot(value: unknown): string[] {
 
 export const DEFAULT_SETTINGS: ServerSettings = {
   stuckMinutes: 5, limitPct: 80, agyIntervalMin: 2, agyOnlyWhenRunning: true,
-  sidebarFolders: [], language: 'en', statuslineBridge: false, claudePath: '', codexPath: '', agyPath: '',
+  sidebarFolders: [], language: 'en', theme: 'system', statuslineBridge: false, claudePath: '', codexPath: '', agyPath: '',
   enabledProviders: { claude: true, codex: true, agy: true },
   spawnApprovalMode: 'never', concurrentAgentLimit: 5, nativeSubagents: true,
 };
