@@ -8,7 +8,7 @@ Desktop app (Electron + TypeScript) to run Claude Code, Codex and Antigravity (`
 2. `BACKLOG.md` — where work stopped and what is next.
 3. The spec and the current phase plan:
    - Spec: `docs/superpowers/specs/2026-11-30-agent-dashboard-v2-design.md`
-   - Plan: `docs/superpowers/plans/2026-12-05-v2-phase8-office-editor.md` (phases 1-7 in the same folder, done)
+   - Plan: `docs/superpowers/plans/2026-12-05-v2-phase-design.md` (visual design phase; phases 1-8 in the same folder, done)
 
 ## Project map
 
